@@ -1,0 +1,195 @@
+% !TeX root = ../develop-note.tex
+
+\section{Boundary Conditions}
+
+For elements located on the domain boundary $\partial\Omega$, no neighboring volume element exists on the exterior side of the boundary face. Following Mengaldo et al.\cite{mengaldoGuideImplementationBoundary2014}, \textit{boundary conditions in high-order DG methods can be imposed either strongly by overwriting nodal states or weakly by modifying the boundary state used to evaluate numerical fluxes; weak imposition preserves stability and formal accuracy}. SubrosaDG enforces all physical boundary conditions weakly by constructing a boundary state $\mathbf{u}_{\mathrm{bc}}$ from the internal state $\mathbf{u}^{-}$ and the prescribed exterior state $\mathbf{u}_{\infty}$ (precomputed once for \texttt{Steady} boundaries or updated at every stage time $t^{(i-1)}$ for \texttt{TimeVarying} boundaries), and then evaluating the convective ALE boundary flux directly as
+\begin{equation}
+  \label{eq:bc-convective-flux}
+  \mathbf{h}_{\mathrm{e}}(\mathbf{u}^{-},\mathbf{u}_{\mathrm{bc}};\mathbf{n})=\mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}(\mathbf{u}_{\mathrm{bc}})=\mathbf{F}_{\mathrm{e}}(\mathbf{u}_{\mathrm{bc}})\cdot\mathbf{n}-V_{\mathrm{g}}\mathbf{u}_{\mathrm{bc}}.
+\end{equation}
+Because $\mathbf{w}_{h}^{\mathrm{vol}}$ is evaluated directly in strong form \autoref{eq:22}, boundary faces contribute no volume-gradient surface flux; only the rank-1 interface lifting jump $\mathbf{s}_{\mathrm{bc}}$ (defining $\mathbf{h}_{\mathrm{w}}^{\mathrm{int}}=\mathbf{s}_{\mathrm{bc}}\otimes\mathbf{n}$, evaluated by \texttt{computeBoundary\codebreak Gradient\codebreak Variable}) and the viscous boundary flux $\mathbf{h}_{\mathrm{v}}$ depend on the boundary type as detailed below.
+
+\subsection*{Riemann Farfield}
+
+The non-reflecting Riemann farfield boundary condition\cite{poinsotBoundaryConditionsDirect1992,blazekComputationalFluidDynamics2015} classifies the local boundary flow into four characteristic regimes using the internal normal Mach number $\mathrm{Ma}_{n}=V^{-}/c^{-}$ (illustrated in \autoref{fig:bc-characteristics}):
+\begin{itemize}
+  \item $\mathrm{Ma}_{n}<-1$: supersonic inflow, all characteristics enter the domain, $\mathbf{u}_{\mathrm{bc}}=\mathbf{u}_{\infty}$;
+  \item $-1\leqslant\mathrm{Ma}_{n}<0$: subsonic inflow, four characteristics enter and one leaves;
+  \item $0\leqslant\mathrm{Ma}_{n}\leqslant 1$: subsonic outflow, four characteristics leave and one enters;
+  \item $\mathrm{Ma}_{n}>1$: supersonic outflow, all characteristics leave the domain, $\mathbf{u}_{\mathrm{bc}}=\mathbf{u}^{-}$.
+\end{itemize}
+
+\begin{figure}[!htb]
+  \centering
+  \begin{tikzpicture}[scale=0.90, every node/.style={font=\scriptsize},
+      wlbl/.style={midway,above=1.5pt,fill=white,fill opacity=0.92,text opacity=1,inner sep=1.2pt,rounded corners=1pt}]
+    \foreach \idx/\title/\cond/\lcol/\rcol in {
+      0/{Supersonic Inflow}/{$\mathrm{Ma}_{n}<-1$}/{blue!5}/{orange!7},
+      1/{Subsonic Inflow}/{$-1\leqslant\mathrm{Ma}_{n}<0$}/{blue!5}/{orange!7},
+      2/{Subsonic Outflow}/{$0\leqslant\mathrm{Ma}_{n}\leqslant 1$}/{blue!5}/{orange!7},
+      3/{Supersonic Outflow}/{$\mathrm{Ma}_{n}>1$}/{blue!5}/{orange!7}} {
+      \begin{scope}[xshift=\idx*4.42cm]
+        \fill[\lcol] (0,0) rectangle (1.88,2.30);
+        \fill[\rcol] (1.88,0) rectangle (3.76,2.30);
+        \draw[very thick,dashed,gray!75!black] (1.88,0) -- (1.88,2.38);
+        \draw[thick,gray!60] (0,0) rectangle (3.76,2.30);
+        \node[above=2pt,font=\scriptsize\bfseries] at (1.88,2.68) {\title};
+        \node[above=1pt] at (1.88,2.34) {\cond};
+        \node[blue!75!black] at (0.56,0.24) {$\Omega\;(\mathbf{u}^{-})$};
+        \node[orange!80!black] at (3.18,0.24) {$\mathbf{u}_{\infty}$};
+      \end{scope}
+    }
+
+    % Panel 0: Supersonic inflow (all 3 arrows point left into domain)
+    \begin{scope}[xshift=0cm]
+      \draw[-{Latex[length=4.5pt]},thick,red!75!black] (3.12,1.82) -- (0.72,1.82) node[wlbl]{$V-c$};
+      \draw[-{Latex[length=4.5pt]},thick,teal!75!black] (3.12,1.26) -- (0.72,1.26) node[wlbl]{$V$ (contact)};
+      \draw[-{Latex[length=4.5pt]},thick,red!75!black] (3.12,0.70) -- (0.72,0.70) node[wlbl]{$V+c$};
+      \node[below=2pt] at (1.88,0) {$\mathbf{u}_{\mathrm{bc}}=\mathbf{u}_{\infty}$};
+    \end{scope}
+
+    % Panel 1: Subsonic inflow (V-c & V enter, V+c leaves)
+    \begin{scope}[xshift=4.42cm]
+      \draw[-{Latex[length=4.5pt]},thick,red!75!black] (3.12,1.82) -- (0.72,1.82) node[wlbl]{$R^{-}\;(V-c)$};
+      \draw[-{Latex[length=4.5pt]},thick,teal!75!black] (3.12,1.26) -- (0.72,1.26) node[wlbl]{$s,\mathbf{v}_{\mathrm{t}}\;(V)$};
+      \draw[-{Latex[length=4.5pt]},thick,blue!75!black] (0.72,0.70) -- (3.12,0.70) node[wlbl]{$R^{+}\;(V+c)$};
+      \node[below=2pt] at (1.88,0) {$R^{-},s_{\infty},\mathbf{v}_{\mathrm{t},\infty}\!\leftarrow\!\infty;\;R^{+}\!\leftarrow\!\Omega$};
+    \end{scope}
+
+    % Panel 2: Subsonic outflow (V-c enters, V & V+c leave)
+    \begin{scope}[xshift=8.84cm]
+      \draw[-{Latex[length=4.5pt]},thick,red!75!black] (3.12,1.82) -- (0.72,1.82) node[wlbl]{$R^{-}\;(V-c)$};
+      \draw[-{Latex[length=4.5pt]},thick,teal!75!black] (0.72,1.26) -- (3.12,1.26) node[wlbl]{$s,\mathbf{v}_{\mathrm{t}}\;(V)$};
+      \draw[-{Latex[length=4.5pt]},thick,blue!75!black] (0.72,0.70) -- (3.12,0.70) node[wlbl]{$R^{+}\;(V+c)$};
+      \node[below=2pt] at (1.88,0) {$R^{-}\!\leftarrow\!\infty;\;R^{+},s^{-},\mathbf{v}_{\mathrm{t}}^{-}\!\leftarrow\!\Omega$};
+    \end{scope}
+
+    % Panel 3: Supersonic outflow (all 3 arrows point right out of domain)
+    \begin{scope}[xshift=13.26cm]
+      \draw[-{Latex[length=4.5pt]},thick,blue!75!black] (0.72,1.82) -- (3.12,1.82) node[wlbl]{$V-c$};
+      \draw[-{Latex[length=4.5pt]},thick,teal!75!black] (0.72,1.26) -- (3.12,1.26) node[wlbl]{$V$ (contact)};
+      \draw[-{Latex[length=4.5pt]},thick,blue!75!black] (0.72,0.70) -- (3.12,0.70) node[wlbl]{$V+c$};
+      \node[below=2pt] at (1.88,0) {$\mathbf{u}_{\mathrm{bc}}=\mathbf{u}^{-}$};
+    \end{scope}
+  \end{tikzpicture}
+  \caption{One-dimensional normal characteristic propagation across a Riemann farfield boundary $\partial\Omega$ (outward normal $\mathbf{n}$ pointing right) for the four local Mach-number regimes.}
+  \label{fig:bc-characteristics}
+\end{figure}
+
+For \textbf{compressible ideal-gas} subsonic boundaries ($|\mathrm{Ma}_{n}|\leqslant 1$), the incoming characteristic carries the Riemann invariant $R^{-}$ from the farfield and the outgoing characteristic carries $R^{+}$ from the interior in \emph{both} subsonic inflow and subsonic outflow:
+\begin{equation}
+  \label{eq:65}
+  R^{-}=V_{\infty}-\dfrac{2c_{\infty}}{\gamma-1},\qquad R^{+}=V^{-}+\dfrac{2c^{-}}{\gamma-1}.
+\end{equation}
+Equating $R_{\mathrm{bc}}^{\pm}=V_{\mathrm{bc}}\pm\dfrac{2c_{\mathrm{bc}}}{\gamma-1}=R^{\pm}$ yields the boundary normal velocity and speed of sound:
+\begin{equation}
+  \label{eq:66}
+  V_{\mathrm{bc}}=\dfrac{1}{2}(R^{+}+R^{-}),\qquad c_{\mathrm{bc}}=\dfrac{\gamma-1}{4}(R^{+}-R^{-}).
+\end{equation}
+The tangential velocity components and entropy $s=p/\rho^{\gamma}$ travel along the contact characteristic and are therefore upwinded from the farfield on inflow and from the interior on outflow:
+\begin{equation}
+  \begin{dcases*}
+    \mathbf{v}_{\mathrm{bc}}=\mathbf{v}_{\infty}+(V_{\mathrm{bc}}-V_{\infty})\mathbf{n},\quad s_{\mathrm{bc}}=\dfrac{p_{\infty}}{\rho_{\infty}^{\gamma}}, & subsonic inflow ($\mathrm{Ma}_{n}<0$),\\
+    \mathbf{v}_{\mathrm{bc}}=\mathbf{v}^{-}+(V_{\mathrm{bc}}-V^{-})\mathbf{n},\quad s_{\mathrm{bc}}=\dfrac{p^{-}}{(\rho^{-})^{\gamma}}, & subsonic outflow ($\mathrm{Ma}_{n}\geqslant 0$).
+  \end{dcases*}
+\end{equation}
+The remaining thermodynamic and conservative variables follow from isentropic relations:
+\begin{equation}
+  \rho_{\mathrm{bc}}=\left(\dfrac{c_{\mathrm{bc}}^{2}}{\gamma s_{\mathrm{bc}}}\right)^{\frac{1}{\gamma-1}},\qquad
+  p_{\mathrm{bc}}=\dfrac{\rho_{\mathrm{bc}}c_{\mathrm{bc}}^{2}}{\gamma},\qquad
+  \rho_{\mathrm{bc}}E_{\mathrm{bc}}=\dfrac{p_{\mathrm{bc}}}{\gamma-1}+\dfrac{1}{2}\rho_{\mathrm{bc}}\|\mathbf{v}_{\mathrm{bc}}\|_{2}^{2}.
+\end{equation}
+
+For \textbf{weakly compressible} subsonic farfield boundaries ($|\mathrm{Ma}_{n}|\leqslant 1$), the two-rarefaction formula in \autoref{eq:weakcomp-trrs} determines $\rho_{\mathrm{bc}}$ and $V_{\mathrm{bc}}$:
+\begin{equation}
+  \rho_{\mathrm{bc}}=\sqrt{\rho^{-}\rho_{\infty}\exp\!\left(\dfrac{V^{-}-V_{\infty}}{c_{0}}\right)},\qquad
+  V_{\mathrm{bc}}=\dfrac{V^{-}+V_{\infty}}{2}+\dfrac{c_{0}}{2}\ln\!\left(\dfrac{\rho^{-}}{\rho_{\infty}}\right),
+\end{equation}
+with tangential velocity and internal energy upwinded as $(\mathbf{v}_{\mathrm{bc}},e_{\mathrm{bc}})=(\mathbf{v}_{\infty}+(V_{\mathrm{bc}}-V_{\infty})\mathbf{n},e_{\infty})$ for subsonic inflow and $(\mathbf{v}^{-}+(V_{\mathrm{bc}}-V^{-})\mathbf{n},e^{-})$ for subsonic outflow, and pressure $p_{\mathrm{bc}}=c_{0}^{2}(\rho_{\mathrm{bc}}-\rho_{0})+0.01\rho_{0}c_{0}^{2}$.
+
+For the viscous terms on a farfield boundary, the boundary gradient jump is neglected and the viscous flux averages the interior and boundary states using the interior primitive gradients $(\nabla\mathbf{v}^{-},\nabla T^{-})$ converted from $\mathbf{w}^{-}$ via $\mathbf{u}^{-}$:
+\begin{equation}
+  \label{eq:bc-farfield-visc}
+  \mathbf{h}_{\mathrm{w}}^{\mathrm{int}}=\mathbf{0},\qquad
+  \mathbf{h}_{\mathrm{v}}=\dfrac{1}{2}\left(\mathbf{F}_{\mathrm{v}}(\mathbf{u}^{-},\mathbf{w}^{-})+\mathbf{F}_{\mathrm{v}}(\mathbf{u}_{\mathrm{bc}},\mathbf{w}^{-})\right)\cdot\mathbf{n},
+\end{equation}
+where throughout this section $\mathbf{F}_{\mathrm{v}}(\mathbf{u}_{\mathrm{bc}},\mathbf{w}^{-})$ denotes evaluating the viscous flux with state $\mathbf{q}_{\mathrm{bc}}$ and the interior-converted primitive gradients $(\nabla\mathbf{v}^{-},\nabla T^{-})$ (with $\mathbf{w}^{-}=\mathbf{w}^{\mathrm{vol},-}+\eta_{e}\mathbf{w}_{h|e}^{\mathrm{int},-}$ under BR2, which reduces to $\mathbf{w}^{\mathrm{vol},-}$ whenever $\mathbf{h}_{\mathrm{w}}^{\mathrm{int}}=\mathbf{0}$).
+
+\subsection*{Velocity Inflow and Pressure Outflow}
+
+For internal and ducted flows, SubrosaDG provides subsonic/supersonic pipe inflow and outflow boundaries based on $\mathrm{Ma}_{n}=V^{-}/c^{-}$:
+\begin{itemize}
+  \item \textbf{Velocity Inflow}: sets $\mathbf{q}_{\mathrm{bc}}=\mathbf{q}_{\mathrm{in}}$ from the prescribed inflow profile; if the inflow is subsonic ($\mathrm{Ma}_{n}>-1$), the static pressure is extrapolated from the interior ($p_{\mathrm{bc}}=p^{-}$) and density is updated consistently with the equation of state---preserving $e_{\mathrm{in}}$ via $\rho_{\mathrm{bc}}=p^{-}/((\gamma-1)e_{\mathrm{in}})$ for an ideal gas, or setting $\rho_{\mathrm{bc}}=\rho^{-}$ for a weakly compressible fluid.
+  \item \textbf{Pressure Outflow}: extrapolates the interior state $\mathbf{q}_{\mathrm{bc}}=\mathbf{q}^{-}$; if the outflow is subsonic ($\mathrm{Ma}_{n}<1$), the static pressure is set to the prescribed back pressure ($p_{\mathrm{bc}}=p_{\mathrm{out}}$), updating internal energy via $e_{\mathrm{bc}}=p_{\mathrm{out}}/((\gamma-1)\rho^{-})$ (preserving $\rho^{-}$) for an ideal gas, or setting $\rho_{\mathrm{bc}}=\rho_{\mathrm{out}}$ for a weakly compressible fluid.
+\end{itemize}
+Both inflow and outflow boundaries employ the same zero-lifting gradient condition and averaged viscous flux as \autoref{eq:bc-farfield-visc}.
+
+\subsection*{Adiabatic Slip Wall}
+
+An adiabatic slip wall enforces zero normal relative velocity across a stationary or moving/rotating surface while allowing tangential slip:
+\begin{equation}
+  \rho_{\mathrm{bc}}=\rho^{-},\qquad
+  \mathbf{v}_{\mathrm{bc}}=\mathbf{v}^{-}-(V^{-}-V_{\mathrm{g}})\mathbf{n},\qquad
+  e_{\mathrm{bc}}=e^{-},\qquad
+  p_{\mathrm{bc}}=p^{-}.
+\end{equation}
+When used in Navier--Stokes simulations, the boundary lifting and adiabatic viscous flux are
+\begin{equation}
+  \label{eq:bc-adiabatic-visc}
+  \mathbf{h}_{\mathrm{w}}^{\mathrm{int}}=(\mathbf{u}_{\mathrm{bc}}-\mathbf{u}^{-})\otimes\mathbf{n},\qquad
+  \mathbf{h}_{\mathrm{v}}=\mathbf{F}_{\mathrm{v}}\!\left(\mathbf{u}_{\mathrm{bc}},\,\mathbf{w}^{-}\big|_{\nabla T=\mathbf{0}}\right)\cdot\mathbf{n},
+\end{equation}
+where zero wall heat transfer is enforced strictly by setting $\nabla T=\mathbf{0}$ in the viscous flux evaluation.
+
+\subsection*{Isothermal No-Slip Wall}
+
+On a no-slip isothermal wall with prescribed wall temperature $T_{\mathrm{w}}$ and wall velocity $\mathbf{v}_{\mathrm{w}}$ relative to the moving mesh, the total boundary velocity is $\mathbf{v}_{\mathrm{bc}}=\mathbf{v}_{\mathrm{w}}+\mathbf{v}_{\mathrm{g}}$ and the boundary state is
+\begin{equation}
+  \rho_{\mathrm{bc}}=\rho^{-},\qquad
+  \mathbf{v}_{\mathrm{bc}}=\mathbf{v}_{\mathrm{w}}+\mathbf{v}_{\mathrm{g}},\qquad
+  e_{\mathrm{bc}}=c_{v}T_{\mathrm{w}},\qquad
+  p_{\mathrm{bc}}=p(\rho_{\mathrm{bc}},e_{\mathrm{bc}}),
+\end{equation}
+where $p(\rho_{\mathrm{bc}},e_{\mathrm{bc}})$ is evaluated by the active equation of state (\autoref{eq:eos-idealgas} or \autoref{eq:eos-weakcomp}). Because wall temperature rather than heat flux is prescribed, the temperature gradient is left unmodified in the viscous flux:
+\begin{equation}
+  \label{eq:bc-isothermal-visc}
+  \mathbf{h}_{\mathrm{w}}^{\mathrm{int}}=(\mathbf{u}_{\mathrm{bc}}-\mathbf{u}^{-})\otimes\mathbf{n},\qquad
+  \mathbf{h}_{\mathrm{v}}=\mathbf{F}_{\mathrm{v}}(\mathbf{u}_{\mathrm{bc}},\mathbf{w}^{-})\cdot\mathbf{n}.
+\end{equation}
+
+\subsection*{Adiabatic No-Slip Wall}
+
+On a no-slip adiabatic wall, velocity matches the wall motion while density, internal energy, and pressure are extrapolated from the interior:
+\begin{equation}
+  \rho_{\mathrm{bc}}=\rho^{-},\qquad
+  \mathbf{v}_{\mathrm{bc}}=\mathbf{v}_{\mathrm{w}}+\mathbf{v}_{\mathrm{g}},\qquad
+  e_{\mathrm{bc}}=e^{-},\qquad
+  p_{\mathrm{bc}}=p^{-}.
+\end{equation}
+The gradient lifting and zero-heat-flux viscous boundary flux are identical to \autoref{eq:bc-adiabatic-visc}.
+
+\subsection*{Periodic Boundary Condition}
+
+Periodic boundaries are imposed topologically during mesh initialization rather than via ghost states. Using Gmsh's periodic entity and node correspondences in 2D and 3D (and direct endpoint pairing in 1D), each master--slave pair of periodic boundary faces is fused into a single interior adjacency face, recording both parent volume elements and the relative face rotation $r$ (matching \autoref{fig:face-orientation}). During time integration, periodic faces are processed identically to standard interior faces with zero additional runtime overhead.
+
+\begin{table}[!htb]
+  \centering
+  \caption{Summary of weak physical boundary condition formulations in SubrosaDG (strong-form $\mathbf{w}_{h}^{\mathrm{vol}}$ requires no boundary flux; $\mathbf{h}_{\mathrm{w}}^{\mathrm{int}}=\mathbf{s}_{\mathrm{bc}}\otimes\mathbf{n}$ is stored as the rank-1 jump vector $\mathbf{s}_{\mathrm{bc}}$).}
+  \label{tab:bc-summary}
+  {\footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \renewcommand{\arraystretch}{1.28}
+  \begin{tabular}{@{}l>{\raggedright\arraybackslash}p{4.6cm}l>{\raggedright\arraybackslash}p{4.9cm}@{}}
+    \toprule
+    Boundary Condition & Convective State $\mathbf{u}_{\mathrm{bc}}$ & Lifting Flux $\mathbf{h}_{\mathrm{w}}^{\mathrm{int}}$ & Viscous Flux $\mathbf{h}_{\mathrm{v}}$ \\
+    \midrule
+    \texttt{RiemannFarfield} & 1D Riemann invariant state & $\mathbf{0}$ & $\tfrac{1}{2}(\mathbf{F}_{\mathrm{v}}(\mathbf{u}^{-},\mathbf{w}^{-})+\mathbf{F}_{\mathrm{v}}(\mathbf{u}_{\mathrm{bc}},\mathbf{w}^{-}))\cdot\mathbf{n}$ \\
+    \texttt{VelocityInflow} & $\mathbf{q}_{\mathrm{in}}$ ($p_{\mathrm{bc}}=p^{-}$, EOS $\rho_{\mathrm{bc}}$ if subsonic) & $\mathbf{0}$ & $\tfrac{1}{2}(\mathbf{F}_{\mathrm{v}}(\mathbf{u}^{-},\mathbf{w}^{-})+\mathbf{F}_{\mathrm{v}}(\mathbf{u}_{\mathrm{bc}},\mathbf{w}^{-}))\cdot\mathbf{n}$ \\
+    \texttt{PressureOutflow} & $\mathbf{q}^{-}$ ($p_{\mathrm{bc}}=p_{\mathrm{out}}$, EOS $e_{\mathrm{bc}}/\rho_{\mathrm{bc}}$ if subsonic) & $\mathbf{0}$ & $\tfrac{1}{2}(\mathbf{F}_{\mathrm{v}}(\mathbf{u}^{-},\mathbf{w}^{-})+\mathbf{F}_{\mathrm{v}}(\mathbf{u}_{\mathrm{bc}},\mathbf{w}^{-}))\cdot\mathbf{n}$ \\
+    \texttt{AdiabaticSlipWall} & $\mathbf{v}_{\mathrm{bc}}=\mathbf{v}^{-}-(V^{-}-V_{\mathrm{g}})\mathbf{n}$, $e^{-}$ & $(\mathbf{u}_{\mathrm{bc}}-\mathbf{u}^{-})\otimes\mathbf{n}$ & $\mathbf{F}_{\mathrm{v}}(\mathbf{u}_{\mathrm{bc}},\mathbf{w}^{-}|_{\nabla T=\mathbf{0}})\cdot\mathbf{n}$ \\
+    \texttt{IsoThermalNonSlipWall} & $\mathbf{v}_{\mathrm{w}}+\mathbf{v}_{\mathrm{g}}$, $e_{\mathrm{bc}}=c_{v}T_{\mathrm{w}}$ & $(\mathbf{u}_{\mathrm{bc}}-\mathbf{u}^{-})\otimes\mathbf{n}$ & $\mathbf{F}_{\mathrm{v}}(\mathbf{u}_{\mathrm{bc}},\mathbf{w}^{-})\cdot\mathbf{n}$ \\
+    \texttt{AdiabaticNonSlipWall} & $\mathbf{v}_{\mathrm{w}}+\mathbf{v}_{\mathrm{g}}$, $e_{\mathrm{bc}}=e^{-}$ & $(\mathbf{u}_{\mathrm{bc}}-\mathbf{u}^{-})\otimes\mathbf{n}$ & $\mathbf{F}_{\mathrm{v}}(\mathbf{u}_{\mathrm{bc}},\mathbf{w}^{-}|_{\nabla T=\mathbf{0}})\cdot\mathbf{n}$ \\
+    \texttt{Periodic} & Merged into interior adjacency & $\tfrac{1}{2}(\mathbf{u}^{+}-\mathbf{u}^{-})\otimes\mathbf{n}$ & Standard interior BR1/BR2 flux \\
+    \bottomrule
+  \end{tabular}}
+\end{table}

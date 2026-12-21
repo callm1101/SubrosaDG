@@ -1,0 +1,176 @@
+% !TeX root = ../develop-note.tex
+
+\section{Governing Equations}
+
+We consider the three-dimensional (or general $d$-dimensional, $d\in\{1,2,3\}$) conservation laws of fluid dynamics written in Arbitrary Lagrangian--Eulerian (ALE) conservation form\cite{doneaArbitraryLagrangianEulerian2004}
+\begin{equation}
+  \label{eq:governing}
+  \mathbf{u}_{,t}+\nabla\cdot\mathbf{F}_{\mathrm{e}}^{\mathrm{ALE}}(\mathbf{u})-\nabla\cdot\mathbf{F}_{\mathrm{v}}(\mathbf{u},\nabla\mathbf{u})=\mathbf{S}(\mathbf{u},\nabla\mathbf{u})
+\end{equation}
+equipped with suitable initial and boundary conditions. Here $\mathbf{u}$ denotes the vector of conservative variables, $\mathbf{F}_{\mathrm{e}}^{\mathrm{ALE}}(\mathbf{u})$ is the ALE inviscid (convective) flux tensor, $\mathbf{F}_{\mathrm{v}}(\mathbf{u},\nabla\mathbf{u})$ is the viscous flux tensor, and $\mathbf{S}(\mathbf{u},\nabla\mathbf{u})$ is the source term.
+
+For rigid-body mesh motion with angular velocity $\bm{\omega}$ about a rotation center $\mathbf{x}_{c}$, the mesh velocity field is $\mathbf{v}_{\mathrm{g}}(\mathbf{x})=\bm{\omega}\times(\mathbf{x}-\mathbf{x}_{c})$ (with $\mathbf{v}_{\mathrm{g}}=\mathbf{0}$ in static subdomains). Because rigid-body rotation is solenoidal ($\nabla\cdot\mathbf{v}_{\mathrm{g}}=0$), element volumes remain constant in time and the Geometric Conservation Law (GCL)\cite{thomasGeometricConservationLaw1979} is satisfied identically. The ALE convective flux tensor is related to the Eulerian inviscid flux $\mathbf{F}_{\mathrm{e}}(\mathbf{u})$ by
+\begin{equation}
+  \label{eq:ale-flux}
+  \mathbf{F}_{\mathrm{e}}^{\mathrm{ALE}}(\mathbf{u})=\mathbf{F}_{\mathrm{e}}(\mathbf{u})-\mathbf{v}_{\mathrm{g}}\otimes\mathbf{u},
+\end{equation}
+whose Cartesian components are $\mathbf{f}_{\mathrm{e}}^{\mathrm{ALE}}=\mathbf{f}_{\mathrm{e}}-v_{\mathrm{g},x}\mathbf{u}$, $\mathbf{g}_{\mathrm{e}}^{\mathrm{ALE}}=\mathbf{g}_{\mathrm{e}}-v_{\mathrm{g},y}\mathbf{u}$, and $\mathbf{h}_{\mathrm{e}}^{\mathrm{ALE}}=\mathbf{h}_{\mathrm{e}}-v_{\mathrm{g},z}\mathbf{u}$.
+
+\subsection*{Compressible Euler and Navier--Stokes Equations}
+
+For the compressible Euler and Navier--Stokes equations, the conservative variables $\mathbf{u}$ and the Cartesian components $\mathbf{f}_{\mathrm{e}}(\mathbf{u})$, $\mathbf{g}_{\mathrm{e}}(\mathbf{u})$, and $\mathbf{h}_{\mathrm{e}}(\mathbf{u})$ of the inviscid flux $\mathbf{F}_{\mathrm{e}}(\mathbf{u})$ are given by
+\begin{equation}
+  \label{eq:comp-euler-flux}
+  \mathbf{u}=\begin{bNiceMatrix}
+    \rho\\
+    \rho u\\
+    \rho v\\
+    \rho w\\
+    \rho E
+  \end{bNiceMatrix},\quad\mathbf{f}_{\mathrm{e}}(\mathbf{u})=\begin{bNiceMatrix}
+    \rho u\\
+    \rho u u+p\\
+    \rho u v\\
+    \rho u w\\
+    u(\rho E+p)
+  \end{bNiceMatrix},\quad\mathbf{g}_{\mathrm{e}}(\mathbf{u})=\begin{bNiceMatrix}
+    \rho v\\
+    \rho u v\\
+    \rho v v+p\\
+    \rho v w\\
+    v(\rho E+p)
+  \end{bNiceMatrix},\quad\mathbf{h}_{\mathrm{e}}(\mathbf{u})=\begin{bNiceMatrix}
+    \rho w\\
+    \rho u w\\
+    \rho v w\\
+    \rho w w+p\\
+    w(\rho E+p)
+  \end{bNiceMatrix},
+\end{equation}
+where $\rho$ is the fluid density, $\mathbf{v}=[u,v,w]^{\mathrm{T}}$ is the velocity vector, $p$ is the static pressure, and $E=e+\frac{1}{2}(u^{2}+v^{2}+w^{2})$ is the specific total energy, with $e$ denoting the specific internal energy. For an ideal gas, the equation of state reads
+\begin{equation}
+  \label{eq:eos-idealgas}
+  p=(\gamma-1)\rho e=(\gamma-1)\rho\left(E-\dfrac{1}{2}(u^{2}+v^{2}+w^{2})\right),\quad c=\sqrt{\dfrac{\gamma p}{\rho}},
+\end{equation}
+where $\gamma$ is the ratio of specific heats and $c$ is the speed of sound.
+
+The Cartesian components $\mathbf{f}_{\mathrm{v}}(\mathbf{u},\nabla\mathbf{u})$, $\mathbf{g}_{\mathrm{v}}(\mathbf{u},\nabla\mathbf{u})$, and $\mathbf{h}_{\mathrm{v}}(\mathbf{u},\nabla\mathbf{u})$ of the viscous flux $\mathbf{F}_{\mathrm{v}}(\mathbf{u},\nabla\mathbf{u})$ are given by
+\begin{equation}
+  \label{eq:3}
+  \begin{aligned}
+    &\mathbf{f}_{\mathrm{v}}(\mathbf{u},\nabla\mathbf{u})=\begin{bNiceMatrix}
+      0\\
+      \tau_{xx}\\
+      \tau_{xy}\\
+      \tau_{xz}\\
+      \theta_{x}
+    \end{bNiceMatrix},\quad\mathbf{g}_{\mathrm{v}}(\mathbf{u},\nabla\mathbf{u})=\begin{bNiceMatrix}
+      0\\
+      \tau_{yx}\\
+      \tau_{yy}\\
+      \tau_{yz}\\
+      \theta_{y}
+    \end{bNiceMatrix},\quad\mathbf{h}_{\mathrm{v}}(\mathbf{u},\nabla\mathbf{u})=\begin{bNiceMatrix}
+      0\\
+      \tau_{zx}\\
+      \tau_{zy}\\
+      \tau_{zz}\\
+      \theta_{z}
+    \end{bNiceMatrix},\quad\bm{\theta}=\begin{bNiceMatrix}
+      u\tau_{xx}+v\tau_{xy}+w\tau_{xz}+\kappa T_{,x}\\
+      u\tau_{yx}+v\tau_{yy}+w\tau_{yz}+\kappa T_{,y}\\
+      u\tau_{zx}+v\tau_{zy}+w\tau_{zz}+\kappa T_{,z}
+    \end{bNiceMatrix},\\
+    &\bm{\tau}=\mu\left(\nabla\mathbf{v}+(\nabla\mathbf{v})^{\mathrm{T}}\right)+\lambda(\nabla\cdot\mathbf{v})\mathbf{I}\\
+    &\phantom{\bm{\tau}}=\begin{bNiceMatrix}
+      2\mu u_{,x}+\lambda(u_{,x}+v_{,y}+w_{,z})&\mu(u_{,y}+v_{,x})&\mu(u_{,z}+w_{,x})\\
+      \mu(u_{,y}+v_{,x})&2\mu v_{,y}+\lambda(u_{,x}+v_{,y}+w_{,z})&\mu(v_{,z}+w_{,y})\\
+      \mu(u_{,z}+w_{,x})&\mu(v_{,z}+w_{,y})&2\mu w_{,z}+\lambda(u_{,x}+v_{,y}+w_{,z})
+    \end{bNiceMatrix},
+  \end{aligned}
+\end{equation}
+where $\mu$ is the dynamic viscosity, $\kappa$ is the thermal conductivity, $T$ is the temperature, and by the Stokes hypothesis $\lambda=-\frac{2}{3}\mu$.
+
+Because the DG auxiliary variable approximates the gradient of the conservative variables $\nabla\mathbf{u}$, the gradients of primitive variables $(\nabla\rho,\nabla\mathbf{v},\nabla T)$ required in \autoref{eq:3} are recovered via the chain rule:
+\begin{equation}
+  \label{eq:grad-conversion-comp}
+  \nabla\mathbf{v}=\dfrac{1}{\rho}\left(\nabla(\rho\mathbf{v})-\nabla\rho\otimes\mathbf{v}\right),\quad
+  \nabla e=\dfrac{1}{\rho}\left(\nabla(\rho E)-E\nabla\rho\right)-(\nabla\mathbf{v})\cdot\mathbf{v},\quad
+  \nabla T=\dfrac{1}{c_{v}}\nabla e,
+\end{equation}
+where $c_{v}$ is the constant-volume specific heat capacity.
+
+\subsection*{Weakly Compressible (Incompressible) Formulation}
+
+For low-Mach and incompressible flows with thermal transport, SubrosaDG implements a weakly compressible (artificial-compressibility) formulation\cite{chorinNumericalMethodSolving1967,bassiArtificialCompressibilityFlux2006} in which the fifth conservative variable is the internal energy per unit volume $\rho e$ instead of total energy $\rho E$:
+\begin{equation}
+  \label{eq:weakcomp-flux}
+  \mathbf{u}=\begin{bNiceMatrix}
+    \rho\\
+    \rho u\\
+    \rho v\\
+    \rho w\\
+    \rho e
+  \end{bNiceMatrix},\quad\mathbf{f}_{\mathrm{e}}(\mathbf{u})=\begin{bNiceMatrix}
+    \rho u\\
+    \rho u u+p\\
+    \rho u v\\
+    \rho u w\\
+    \rho e u
+  \end{bNiceMatrix},\quad\mathbf{g}_{\mathrm{e}}(\mathbf{u})=\begin{bNiceMatrix}
+    \rho v\\
+    \rho u v\\
+    \rho v v+p\\
+    \rho v w\\
+    \rho e v
+  \end{bNiceMatrix},\quad\mathbf{h}_{\mathrm{e}}(\mathbf{u})=\begin{bNiceMatrix}
+    \rho w\\
+    \rho u w\\
+    \rho v w\\
+    \rho w w+p\\
+    \rho e w
+  \end{bNiceMatrix}.
+\end{equation}
+The pressure is closed by the linear weakly compressible equation of state
+\begin{equation}
+  \label{eq:eos-weakcomp}
+  p=c_{0}^{2}(\rho-\rho_{0})+0.01\rho_{0}c_{0}^{2},\quad c=c_{0},
+\end{equation}
+where $\rho_{0}$ is the reference density and $c_{0}$ is the constant artificial sound speed. In the viscous flux tensor \autoref{eq:3}, the momentum stress tensor $\bm{\tau}$ retains the same Newtonian form, while the viscous energy flux simplifies to pure heat conduction $\bm{\theta}=\kappa\nabla T$ without viscous dissipation work $\bm{\tau}\mathbf{v}$. Accordingly, the temperature gradient is directly evaluated from $\nabla(\rho e)$ as
+\begin{equation}
+  \label{eq:grad-conversion-incomp}
+  \nabla e=\dfrac{1}{\rho}\left(\nabla(\rho e)-e\nabla\rho\right),\quad \nabla T=\dfrac{1}{c_{v}}\nabla e.
+\end{equation}
+
+\subsection*{Thermodynamic and Transport Models}
+
+SubrosaDG uses a constant-specific-heat thermodynamic model with constant $c_{p}$ and $c_{v}$, giving the linear caloric relation $e=c_{v}T$. For viscous flows, two transport models are provided for the dynamic viscosity $\mu$ and thermal conductivity $\kappa$:
+\begin{itemize}
+  \item \textbf{Constant model}: $\mu=\mu_{0}$ and $\kappa=\kappa_{0}$.
+  \item \textbf{Sutherland model}\cite{sutherlandLIIViscosityGases1893}: expressed in dimensionless temperature $T$ with Sutherland constant $T_{\mathrm{S}}=110.4/273.15$,
+  \begin{equation}
+    \label{eq:sutherland}
+    \dfrac{\mu(T)}{\mu_{0}}=\dfrac{\kappa(T)}{\kappa_{0}}=T^{3/2}\dfrac{1+T_{\mathrm{S}}}{T+T_{\mathrm{S}}}.
+  \end{equation}
+\end{itemize}
+
+\subsection*{Source Terms}
+
+For thermally driven natural convection flows, the Boussinesq buoyancy approximation\cite{grayValidityBoussinesqApproximation1976} is implemented as a momentum source term acting along the vertical axis ($y$ in 2D and $z$ in 3D):
+\begin{equation}
+  \label{eq:source-boussinesq}
+  \mathbf{S}_{\mathrm{B}}(\mathbf{u})=\begin{bNiceMatrix}
+    0\\
+    0\\
+    \rho\beta(T-T_{\mathrm{ref}})g\\
+    0
+  \end{bNiceMatrix}\quad(\text{2D}),\qquad
+  \mathbf{S}_{\mathrm{B}}(\mathbf{u})=\begin{bNiceMatrix}
+    0\\
+    0\\
+    0\\
+    \rho\beta(T-T_{\mathrm{ref}})g\\
+    0
+  \end{bNiceMatrix}\quad(\text{3D}),
+\end{equation}
+where $\beta$ is the thermal expansion coefficient, $T_{\mathrm{ref}}$ is the reference temperature, and $g=1$ is the dimensionless gravitational acceleration.

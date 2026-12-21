@@ -1,0 +1,248 @@
+% !TeX root = ../develop-note.tex
+
+\section{Rotating Mesh and Sliding Interface}
+
+To simulate turbomachinery, rotors, and moving bodies in 2D and 3D, SubrosaDG partitions the computational domain into a static subdomain $\Omega_{\mathrm{s}}$ and a rigidly rotating subdomain $\Omega_{\mathrm{r}}$ coupled across a circular (2D) or axisymmetric cylindrical/endcap (3D) non-conforming sliding interface $\Gamma_{\mathrm{I}}$\cite{ferrerHighOrderDiscontinuous2012}.
+
+\subsection*{Rigid-Body Rotation Kinematics}
+
+Given a rotation center $\mathbf{x}_{c}$ and an angular velocity vector $\bm{\omega}=\omega\hat{\mathbf{k}}$ (with $\omega=\|\bm{\omega}\|_{2}$ and unit axis $\hat{\mathbf{k}}=[k_{x},k_{y},k_{z}]^{\mathrm{T}}$), the rotation angle at stage time $t$ is $\theta=\omega t$. The orthogonal rotation matrix $\mathbf{R}(\theta)\in\mathrm{SO}(d)$ is constructed directly in 2D and via Rodrigues' axis-angle formula\cite{murrayMathematicalIntroductionRobotic1994} in 3D:
+\begin{equation}
+  \label{eq:rodrigues}
+  \mathbf{R}_{2\mathrm{D}}(\theta)=\begin{bNiceMatrix}
+    \cos\theta&-\sin\theta\\
+    \sin\theta&\cos\theta
+  \end{bNiceMatrix},\qquad
+  \mathbf{R}_{3\mathrm{D}}(\hat{\mathbf{k}},\theta)=\mathbf{I}+\sin\theta\,[\hat{\mathbf{k}}]_{\times}+(1-\cos\theta)[\hat{\mathbf{k}}]_{\times}^{2},
+\end{equation}
+where the skew-symmetric cross-product matrix $[\hat{\mathbf{k}}]_{\times}$ is
+\begin{equation}
+  [\hat{\mathbf{k}}]_{\times}=\begin{bNiceMatrix}
+    0&-k_{z}&k_{y}\\
+    k_{z}&0&-k_{x}\\
+    -k_{y}&k_{x}&0
+  \end{bNiceMatrix}.
+\end{equation}
+At each Runge--Kutta stage, every Lagrange node $\mathbf{x}_{j,0}$ belonging to $\Omega_{\mathrm{r}}$ is rotated from its initial coordinate and assigned its exact nodal mesh velocity:
+\begin{equation}
+  \mathbf{x}_{j}(t)=\mathbf{x}_{c}+\mathbf{R}(\theta)(\mathbf{x}_{j,0}-\mathbf{x}_{c}),\qquad
+  \mathbf{v}_{\mathrm{g},j}(t)=\bm{\omega}\times\left(\mathbf{x}_{j}(t)-\mathbf{x}_{c}\right).
+\end{equation}
+Because $\mathbf{v}_{\mathrm{g}}(\mathbf{x})$ is linear in $\mathbf{x}$, storing $\mathbf{v}_{\mathrm{g},j}$ as Lagrange nodal coefficients reproduces the exact mesh velocity at every volume and face quadrature point via standard basis interpolation. Furthermore, because rigid-body rotation yields $[\mathbf{J}(t)]=\mathbf{R}(\theta)[\mathbf{J}_{0}]$ with $\det\mathbf{R}(\theta)=1$ and $\mathbf{R}^{-\mathrm{T}}(\theta)=\mathbf{R}(\theta)$, the determinants $|\mathbf{J}|$, $|\mathbf{J}_{\mathrm{s}}|$ and inverse mass matrices $\mathbf{M}_{E}^{-1}$ remain strictly invariant while the rotating cofactor-weighted metrics, per-element cached outward face normals (in Navier--Stokes mode), face quadrature coordinates, and adjacency unit outward normals are updated directly from their cached initial values by orthogonal multiplication (\texttt{rotateVolumeElementGeometry<HasAdjacencyNormal>} and \texttt{rotateAdjacencyElementGeometry}) without recomputing polynomial Jacobians or cross products:
+\begin{equation}
+  \label{eq:rotate-geometry-direct}
+  \begin{aligned}
+    |\mathbf{J}_{q}|[\mathbf{J}_{q}(t)]^{-\mathrm{T}}w_{q}&=\mathbf{R}(\theta)\!\left(|\mathbf{J}_{q,0}|[\mathbf{J}_{q,0}]^{-\mathrm{T}}w_{q}\right),\qquad
+    \mathbf{n}_{E,q}(t)=\mathbf{R}(\theta)\mathbf{n}_{E,q,0}\;\;(\text{NS}),\\
+    \mathbf{x}_{q_{e}}(t)&=\mathbf{x}_{c}+\mathbf{R}(\theta)(\mathbf{x}_{q_{e},0}-\mathbf{x}_{c}),\qquad
+    \mathbf{n}_{q_{e}}(t)=\mathbf{R}(\theta)\mathbf{n}_{q_{e},0}.
+  \end{aligned}
+\end{equation}
+
+\subsection*{Interface Surface Grouping, Bernstein Bounds, and Angular-Envelope Cache}
+
+During mesh reading, every face shared between $\Omega_{\mathrm{s}}$ and $\Omega_{\mathrm{r}}$ is duplicated into a static-side interface face and a rotating-side interface face. Because the two sides slide relative to one another, each quadrature point $\mathbf{x}_{q}$ on one side must locate its covering donor face on the opposite side at every RK stage. To avoid an $O(N_{\mathrm{I}}^{2})$ global search in 3D, SubrosaDG constructs a rotation-aligned orthonormal frame \texttt{InterfaceRotationFrame} $(\hat{\mathbf{e}}_{x},\hat{\mathbf{e}}_{y},\hat{\mathbf{k}})$ centered at $\mathbf{x}_{c}$ (with $\hat{\mathbf{e}}_{x}\perp\hat{\mathbf{k}}$ and $\hat{\mathbf{e}}_{y}=\hat{\mathbf{k}}\times\hat{\mathbf{e}}_{x}$) and precomputes a rotation-invariant donor candidate cache together with angular pruning envelopes at initialization (illustrated in \autoref{fig:interface-3d-envelope}):
+\begin{enumerate}
+  \item \textbf{Surface-of-revolution classification}: For each 3D quadrilateral interface face, its relative nodal coordinates $\mathbf{r}_{i}=\mathbf{x}_{i,0}-\mathbf{x}_{c}$ are projected onto the rotation axis ($z_{i}=\hat{\mathbf{k}}\cdot\mathbf{r}_{i}$) and the transverse plane ($r_{\perp,i}=\|\mathbf{r}_{i}-z_{i}\hat{\mathbf{k}}\|_{2}$). Faces with constant $z_{i}$ (within tolerance) are classified as planar endcaps (\texttt{InterfaceSurfaceEnum::Endcap}), whereas remaining faces lie on cylindrical shells of constant radius (\texttt{InterfaceSurfaceEnum::Cylinder}). A union-find pass over shared edges groups faces belonging to the same geometric surface.
+  \item \textbf{High-order Bernstein control-net bounding and angular envelope}: Because high-order curved faces can bow beyond their Lagrange interpolation nodes, the relative nodal coordinates $\mathbf{X}_{\mathrm{node}}\in\mathbb{R}^{3\times(p+1)^{2}}$ are converted to their tensor-product Bernstein--B\'ezier control net\cite{faroukiBernsteinPolynomialBasis2012}:
+  \begin{equation}
+    \label{eq:bernstein-net}
+    \mathbf{X}_{\mathrm{ctrl}}=\mathbf{X}_{\mathrm{node}}\mathbf{B}^{-\mathrm{T}},\qquad
+    B_{i,\,j(p+1)+k}=b_{j}^{p}(u_{i})\,b_{k}^{p}(v_{i}),\qquad
+    b_{j}^{p}(t)=\binom{p}{j}t^{j}(1-t)^{p-j},
+  \end{equation}
+  where $u_{i}=(\xi_{i}+1)/2$ and $v_{i}=(\eta_{i}+1)/2$. By the convex-hull property of Bernstein polynomials, the control net strictly encloses the entire curved face. On cylindrical surfaces, $[\min z_{\mathrm{ctrl}},\max z_{\mathrm{ctrl}}]$ bounds the axial range; on planar endcaps, Andrew's monotone-chain 2D convex hull\cite{andrewAnotherEfficientAlgorithm1979} of the transversely projected control points $(\hat{\mathbf{e}}_{x}\cdot\mathbf{r}_{\mathrm{ctrl}},\hat{\mathbf{e}}_{y}\cdot\mathbf{r}_{\mathrm{ctrl}})$ yields the exact minimum and maximum radial bounds $[r_{\min},r_{\max}]$. Moreover, from the largest circular gap $\Delta\theta_{\mathrm{gap}}$ among the sorted control-point azimuths, SubrosaDG precomputes a guaranteed enclosing polar angular sector $[\theta_{c}-\Delta\theta,\theta_{c}+\Delta\theta]$ stored as unit direction components and half-angle cosine $(\cos\theta_{c},\sin\theta_{c},\cos\Delta\theta)$ (\texttt{interface\_cos\_theta\_center\_}, \texttt{interface\_sin\_theta\_center\_}, \texttt{interface\_cos\_half\_angle\_}, padded by $\epsilon_{\theta}=10^{-6}$, or $\cos\Delta\theta=-1$ if $r_{\min}\leqslant\epsilon_{\mathrm{tol}}$ so the hull contains the rotation axis).
+  \item \textbf{Interval-overlap CSR cache}: Because both axial coordinate $z$ and radius $r_{\perp}$ are invariant under rotation about $\hat{\mathbf{k}}$, any opposite-side face whose bounding interval overlaps a query face's quadrature-point range forms a valid donor candidate for all rotation angles $\theta$. Matching candidate lists are sorted, deduplicated, and stored in compressed sparse row (CSR) arrays for $O(1)$ lookup during time marching.
+\end{enumerate}
+
+\begin{figure}[!htb]
+  \centering
+  \begin{tikzpicture}[scale=0.98, every node/.style={font=\scriptsize}]
+    % Left panel: 3D axisymmetric sliding interface (cylinder + endcaps)
+    \begin{scope}[xshift=0cm, yshift=0cm]
+      % Outer static cylinder wireframe (faint)
+      \draw[gray!55,dashed] (0,2.85) ellipse (2.05cm and 0.48cm);
+      \draw[gray!55,dashed] (-2.05,2.85) -- (-2.05,0.45);
+      \draw[gray!55,dashed] (2.05,2.85) -- (2.05,0.45);
+      \draw[gray!55,dashed] (-2.05,0.45) arc (180:360:2.05cm and 0.48cm);
+      \node[gray!75!black] at (1.55,3.42) {Static zone $\Omega_{\mathrm{s}}$};
+
+      % Inner rotating cylinder shell (shaded)
+      \fill[orange!12] (-1.35,0.65) arc (180:360:1.35cm and 0.34cm) -- (1.35,2.55) arc (360:180:1.35cm and 0.34cm) -- cycle;
+      % Top endcap shaded
+      \fill[teal!14] (0,2.55) ellipse (1.35cm and 0.34cm);
+      \draw[thick,teal!75!black] (0,2.55) ellipse (1.35cm and 0.34cm);
+      \draw[thick,orange!80!black] (-1.35,2.55) -- (-1.35,0.65);
+      \draw[thick,orange!80!black] (1.35,2.55) -- (1.35,0.65);
+      \draw[thick,orange!80!black] (-1.35,0.65) arc (180:360:1.35cm and 0.34cm);
+      \draw[dashed,orange!70!black] (1.35,0.65) arc (0:180:1.35cm and 0.34cm);
+
+      % Highlight one cylindrical patch band [z_min, z_max]
+      \draw[thick,red!75!black,fill=red!18]
+        (0.45,1.22) -- (1.12,1.32) -- (1.12,1.98) -- (0.45,1.88) -- cycle;
+      \node[red!80!black,right=3pt] at (1.35,1.62) {Cylinder face};
+      \draw[-{Latex[length=3.5pt]},red!75!black] (1.38,1.62) -- (1.02,1.62);
+
+      % Rotation frame axes
+      \fill[black] (0,1.45) circle (1.5pt) node[above left=2pt]{$\mathbf{x}_{c}$};
+      \draw[-{Latex[length=4.5pt]},thick,blue!75!black] (0,0.2) -- (0,3.55) node[above]{$\hat{\mathbf{k}}$};
+      \draw[-{Latex[length=4.5pt]},thick,blue!75!black] (0,1.45) -- (1.05,1.22) node[below=1pt]{$\hat{\mathbf{e}}_{x}$};
+      \draw[-{Latex[length=4.5pt]},thick,blue!75!black] (0,1.45) -- (-0.82,1.10) node[left=1pt]{$\hat{\mathbf{e}}_{y}$};
+      % Rotation arrow around k
+      \draw[-{Latex[length=4pt]},thick,red!75!black] (-0.32,3.15) arc (200:340:0.36cm and 0.14cm) node[right=2pt]{$\bm{\omega}$};
+
+      % Endcap label (clear of outer static cylinder dashed edge)
+      \node[teal!80!black,anchor=east] at (-2.22,2.75) {Endcap};
+      \draw[-{Latex[length=3.5pt]},teal!75!black] (-2.20,2.75) -- (-0.65,2.62);
+      \node[orange!85!black] at (-0.68,1.88) {$\Omega_{\mathrm{r}}$};
+      \node[below=0.25cm,font=\small] at (0,0.0) {(a) 3D surface-of-revolution frame};
+    \end{scope}
+
+    % Right panel: Transverse projection (e_x, e_y) showing Bernstein convex hull + angular envelope
+    \begin{scope}[xshift=7.8cm, yshift=0.65cm]
+      % Transverse axes
+      \draw[-{Latex[length=4.5pt]},gray!70,thick] (-0.4,0) -- (3.95,0) node[right,black]{$\hat{\mathbf{e}}_{x}$};
+      \draw[-{Latex[length=4.5pt]},gray!70,thick] (0,-0.35) -- (0,3.15) node[above,black]{$\hat{\mathbf{e}}_{y}$};
+      \fill[black] (0,0) circle (1.6pt) node[below left=1pt]{$\mathbf{x}_{c}$};
+
+      % Angular envelope wedge [theta_c - dtheta, theta_c + dtheta]
+      \fill[teal!10] (0,0) -- (14:3.60) arc (14:58:3.60) -- cycle;
+      \draw[thick,teal!75!black,dashed] (0,0) -- (14:3.60);
+      \draw[thick,teal!75!black,dashed] (0,0) -- (58:3.60);
+      \draw[thick,blue!70!black,densely dotted] (0,0) -- (36:3.50);
+
+      % Radial bounds r_min and r_max arcs
+      \draw[thick,orange!80!black,dotted] (10:1.72) arc (10:64:1.72);
+      \draw[thick,orange!80!black,dotted] (10:3.32) arc (10:64:3.32);
+      \node[orange!85!black,left=1pt] at (66:1.72) {$r_{\min}$};
+      \node[orange!85!black,above=1pt] at (60:3.36) {$r_{\max}$};
+
+      % Bernstein control-net convex hull polygon
+      \coordinate (C1) at (18:1.88);
+      \coordinate (C2) at (14:2.95);
+      \coordinate (C3) at (35:3.32);
+      \coordinate (C4) at (58:2.95);
+      \coordinate (C5) at (54:1.90);
+      \coordinate (C6) at (36:1.72);
+      \fill[orange!18,opacity=0.85] (C1) -- (C2) -- (C3) -- (C4) -- (C5) -- (C6) -- cycle;
+      \draw[thick,orange!85!black] (C1) -- (C2) -- (C3) -- (C4) -- (C5) -- (C6) -- cycle;
+
+      % Curved high-order face strictly inside the Bernstein convex hull
+      \draw[very thick,blue!80!black,fill=blue!18]
+        (20:1.95) .. controls (18:2.55) .. (20:2.92)
+        .. controls (36:3.16) .. (52:2.92)
+        .. controls (54:2.55) .. (52:1.95)
+        .. controls (36:1.82) .. (20:1.95);
+
+      % Control points
+      \foreach \p in {C1,C2,C3,C4,C5,C6} {
+        \fill[orange!85!black] (\p) circle (1.5pt);
+      }
+
+      % Query azimuths: one inside wedge, one pruned outside (left of e_y axis, clear of all lines)
+      \draw[red!65!black,densely dotted] (0,0) -- (104:2.42);
+      \fill[red!80!black] (104:2.42) circle (2pt) node[left=3pt,red!80!black]{pruned $\tilde{\mathbf{x}}_{q}$};
+      \fill[blue!80!black] (32:2.45) circle (2pt);
+
+      % Angle arcs well inside r_min (clear of hull)
+      \draw[-{Latex[length=3.5pt]},blue!75!black] (0:0.92) arc (0:36:0.92);
+      \node[blue!75!black] at (18:1.18) {$\theta_{c}$};
+      \draw[{Latex[length=3pt]}-{Latex[length=3pt]},teal!80!black] (36:1.22) arc (36:58:1.22);
+      \node[teal!80!black] at (47:1.48) {$\Delta\theta$};
+
+      % Legend notes on right
+      \node[align=left,anchor=west] at (3.75,1.85)
+        {\textcolor{blue!80!black}{---} Curved face $e_{\mathrm{opp}}$\\
+         \textcolor{orange!85!black}{---} Bernstein hull\\
+         \textcolor{teal!75!black}{- -} Angular sector\\
+         \quad $\cos(\theta_{q}-\theta_{c})\geqslant\cos\Delta\theta$};
+
+      \node[below=0.25cm,font=\small] at (2.4,-0.65) {(b) Transverse Bernstein hull \& angular pruning};
+    \end{scope}
+  \end{tikzpicture}
+  \caption{(a) 3D axisymmetric sliding-interface decomposition into cylindrical shells and planar endcaps in \texttt{InterfaceRotationFrame} $(\hat{\mathbf{e}}_{x},\hat{\mathbf{e}}_{y},\hat{\mathbf{k}})$, and (b) transverse Bernstein control-net convex hull yielding exact radial bounds $[r_{\min},r_{\max}]$ and the $O(1)$ angular pruning sector $[\theta_{c}-\Delta\theta,\theta_{c}+\Delta\theta]$.}
+  \label{fig:interface-3d-envelope}
+\end{figure}
+
+\subsection*{Donor Lookup and Warm-Started Inverse Isoparametric Mapping}
+
+At each RK stage, opposite-side states $\mathbf{u}^{+}$ (and gradients $\mathbf{w}^{+}$ for Navier--Stokes) are reconstructed at every interface quadrature point $\mathbf{x}_{q}$ through three steps (illustrated in \autoref{fig:sliding-interface}):
+\begin{enumerate}
+  \item \textbf{Inverse-rotation donor selection with trigonometric-free angular pruning}: For queries from $\Omega_{\mathrm{s}}$ into $\Omega_{\mathrm{r}}$, the query coordinate is rotated back to the initial configuration via $\tilde{\mathbf{x}}_{q}=\mathbf{x}_{c}+\mathbf{R}^{\mathrm{T}}(\theta)(\mathbf{x}_{q}-\mathbf{x}_{c})$, allowing lookup against static precomputed face geometry without rebuilding search trees; queries from $\Omega_{\mathrm{r}}$ into $\Omega_{\mathrm{s}}$ use $\tilde{\mathbf{x}}_{q}=\mathbf{x}_{q}$ directly. Within the face's CSR candidate list, the donor face $e_{\mathrm{opp}}$ is identified by nearest midpoint in 2D. In 3D, normalizing the transverse query projection $(x_{\perp},y_{\perp})=(\hat{\mathbf{e}}_{x}\cdot(\tilde{\mathbf{x}}_{q}-\mathbf{x}_{c}),\,\hat{\mathbf{e}}_{y}\cdot(\tilde{\mathbf{x}}_{q}-\mathbf{x}_{c}))$ by $r_{\perp}^{-1}$ (\texttt{sycl::rsqrt} on device) gives $(\cos\theta_{q},\sin\theta_{q})$ without evaluating \texttt{atan2}, \texttt{cos}, or \texttt{sin}; each candidate is then pruned in $O(1)$ via the dot-product test $\cos\theta_{q}\cos\theta_{c}+\sin\theta_{q}\sin\theta_{c}<\cos\Delta\theta$ (\texttt{isOutsideAngularSpan}). Surviving candidates are tested by planar projection and edge inward half-space inequalities, falling back to curved reference-domain projection if needed.
+  \item \textbf{Warm-started inverse isoparametric mapping}: To recover the face-local reference coordinates $\bm{\xi}_{\mathrm{face}}$ of $\mathbf{x}_{q}$ on the curved donor face $e_{\mathrm{opp}}$ (iterated up to $N_{\max}=20$ steps with convergence tolerance $\epsilon_{\mathrm{tol}}$ and stagnation guard $10\epsilon_{\mathrm{tol}}$):
+  \begin{itemize}
+    \item \textbf{2D line faces}: An analytical chord projection onto the two endpoint nodes (\texttt{solveLinearInverse}, clamped to $[-2,2]$) provides the initial guess $\xi^{(0)}$, which is refined by 1D Gauss--Newton iteration\cite{nocedalNumericalOptimization2006}:
+    \begin{equation}
+      \label{eq:gauss-newton}
+      \mathbf{t}=\dfrac{\partial\mathbf{x}}{\partial\xi},\qquad
+      \xi^{(k+1)}=\xi^{(k)}-\dfrac{\mathbf{t}\cdot\left(\mathbf{x}(\xi^{(k)})-\mathbf{x}_{q}\right)}{\|\mathbf{t}\|_{2}^{2}}.
+    \end{equation}
+    \item \textbf{3D quadrilateral faces}: Both the four corner nodes and the query point $\mathbf{x}_{q}$ are projected into a 2D surface-intrinsic chart $(u,v)$: transverse Cartesian coordinates $(\hat{\mathbf{e}}_{x}\cdot\mathbf{r},\,\hat{\mathbf{e}}_{y}\cdot\mathbf{r})$ on planar endcaps, or face-centered local azimuth and axial height $(\operatorname{atan2}(\hat{\mathbf{t}}\cdot\mathbf{r},\,\hat{\mathbf{r}}\cdot\mathbf{r}),\,\hat{\mathbf{k}}\cdot\mathbf{r})$ on cylindrical shells (where the local radial/tangent pair $(\hat{\mathbf{r}},\hat{\mathbf{t}})$ aligns zero azimuth with the face's mean radial direction to eliminate any $\pm\pi$ branch cut after rotation). An exact closed-form bilinear inverse\cite{huaInverseTransformationQuadrilateral1990} (\texttt{solveBilinearInverse}, clamped to $[-2,2]^{2}$) provides $\bm{\xi}^{(0)}$, followed by exact $2\times 2$ parametric Newton--Raphson iteration:
+    \begin{equation}
+      \label{eq:newton-parametric-3d}
+      \mathbf{r}_{\mathrm{param}}(\bm{\xi})=\begin{bNiceMatrix}u(\bm{\xi})-u_{q}\\v(\bm{\xi})-v_{q}\end{bNiceMatrix},\qquad
+      \mathbf{J}_{\mathrm{param}}(\bm{\xi})\Delta\bm{\xi}=\mathbf{r}_{\mathrm{param}}(\bm{\xi}),\qquad
+      \bm{\xi}^{(k+1)}=\bm{\xi}^{(k)}-\Delta\bm{\xi},
+    \end{equation}
+    solved by closed-form $2\times 2$ inversion (using the analytical derivative $\hat{\nabla}\operatorname{atan2}(v_{\mathrm{loc}},u_{\mathrm{loc}})=(u_{\mathrm{loc}}\hat{\nabla}v_{\mathrm{loc}}-v_{\mathrm{loc}}\hat{\nabla}u_{\mathrm{loc}})/(u_{\mathrm{loc}}^{2}+v_{\mathrm{loc}}^{2})$ on cylindrical faces), and checked against the reference-element containment test $\|\bm{\xi}_{\mathrm{face}}\|_{\infty}\leqslant 1+\epsilon_{\mathrm{tol}}$.
+  \end{itemize}
+  \item \textbf{Direct tensor-product face-Lagrange evaluation, caching, and face-node gather}: Exploiting the nodal face-trace restriction \autoref{eq:face-trace-zero} ($\phi_{j}^{p}(\bm{\xi})=0$ for $j\notin\mathcal{I}_{e_{\mathrm{opp}}}$), no face-to-volume lifting or 3D volume/Bergot evaluation is needed. Instead, the $(d-1)$-dimensional face Lagrange basis vector $\bm{\phi}_{\mathrm{face}}^{p}(\bm{\xi}_{\mathrm{face}})\in\mathbb{R}^{N_{p}^{\mathrm{face}}}$ is evaluated directly via the division-free 1D equispaced tensor-product \texttt{Lagrange<PolynomialOrder>} formulation \autoref{eq:tensor-lagrange} on the donor face $e_{\mathrm{opp}}$. Both the matched donor face index and $\bm{\phi}_{\mathrm{face}}^{p}(\bm{\xi}_{\mathrm{face}})$ are cached per quadrature point during conservative-state interpolation and reused directly for Navier--Stokes gradient interpolation without repeating donor search or Newton iteration. Interpolation gathers only the $N_{p}^{\mathrm{face}}$ face-node columns $\mathcal{I}_{e_{\mathrm{opp}}}$ of the donor parent element:
+  \begin{equation}
+    \mathbf{u}^{+}=\mathbf{U}_{E_{\mathrm{opp}}}(:,\mathcal{I}_{e_{\mathrm{opp}}})\bm{\phi}_{\mathrm{face}}^{p}(\bm{\xi}_{\mathrm{face}}),\qquad
+    \mathbf{w}^{+}=\mathbf{G}_{E_{\mathrm{opp}},e_{\mathrm{opp}}}^{\mathrm{face}}\bm{\phi}_{\mathrm{face}}^{p}(\bm{\xi}_{\mathrm{face}}),
+  \end{equation}
+  where $\mathbf{G}_{E_{\mathrm{opp}},e_{\mathrm{opp}}}^{\mathrm{face}}$ reads $\mathbf{W}_{E_{\mathrm{opp}}}(:,\mathcal{I}_{e_{\mathrm{opp}}})$ for BR1 and directly reads the pre-merged stabilized face-trace gradient $\mathbf{W}_{E_{\mathrm{opp}}}^{\mathrm{vol}}(:,\mathcal{I}_{e_{\mathrm{opp}}})+\eta_{\mathrm{I}}\mathbf{W}_{E_{\mathrm{opp}}|e_{\mathrm{opp}}}^{\mathrm{int}}(:,\mathcal{I}_{e_{\mathrm{opp}}})$ stored in \texttt{variable\_\codebreak interface\_\codebreak gradient\_\codebreak basis\_\codebreak function\_\codebreak coefficient\_} for BR2 (with fixed interface factor $\eta_{\mathrm{I}}=c_{\mathrm{BR2}}N_{\mathrm{f},\max}$), unifying sliding-interface, interior, and boundary gradient readers. Numerical convective and viscous fluxes are then computed with the same interior formulas as conforming faces.
+\end{enumerate}
+
+\begin{figure}[!htb]
+  \centering
+  \begin{tikzpicture}[scale=0.96, every node/.style={font=\scriptsize}]
+    % Static and rotating subdomains
+    \begin{scope}[xshift=0cm, yshift=-0.15cm]
+      % Outer static annulus arc
+      \draw[thick,fill=blue!6] (2.65,0) arc (0:90:2.65) -- (0,1.62) arc (90:0:1.62) -- cycle;
+      % Inner rotating disk sector
+      \draw[thick,fill=orange!10] (0,0) -- (1.50,0) arc (0:90:1.50) -- cycle;
+      % Radial mesh lines (non-conforming)
+      \draw[gray!65] (0,0) -- (32:1.50);
+      \draw[gray!65] (0,0) -- (64:1.50);
+      \draw[gray!65] (22:1.62) -- (22:2.65);
+      \draw[gray!65] (50:1.62) -- (50:2.65);
+      \draw[gray!65] (75:1.62) -- (75:2.65);
+      % Highlight sliding interface
+      \draw[very thick,blue!75!black] (1.62,0) arc (0:90:1.62);
+      \draw[very thick,red!75!black] (1.50,0) arc (0:90:1.50);
+      % Rotation arrow
+      \draw[-{Latex[length=4pt]},thick,red!75!black] (20:0.75) arc (20:68:0.75) node[midway,above right=1pt]{$\bm{\omega}$};
+      \fill[black] (0,0) circle (1.4pt) node[below left=1pt]{$\mathbf{x}_{c}$};
+      % Quadrature point x_q placed cleanly with callout
+      \coordinate (Xq) at (38:1.62);
+      \fill[blue!80!black] (Xq) circle (2pt);
+      \draw[-{Latex[length=4pt]},thick] (Xq) -- (38:1.50);
+      \node[blue!80!black,fill=blue!6,inner sep=1pt] at (36:2.12) {$\mathbf{x}_{q}$};
+      \draw[thin,blue!70!black] (36:1.93) -- (Xq);
+      \node[blue!80!black] at (63:2.15) {$\Omega_{\mathrm{s}}$};
+      \node[red!75!black] at (76:1.05) {$\Omega_{\mathrm{r}}$};
+      \node[below=0.25cm] at (1.35,0) {Non-Conforming Interface $\Gamma_{\mathrm{I}}$};
+    \end{scope}
+
+    % Mapping chain (generous spacing so labels never touch box borders)
+    \begin{scope}[xshift=3.8cm, yshift=0.35cm]
+      \node[draw,rounded corners=3pt,fill=blue!8,minimum width=2.05cm,minimum height=0.88cm,align=center] (xq) at (1.05,1.35) {Query point\\$\mathbf{x}_{q}\in e$};
+      \node[draw,rounded corners=3pt,fill=orange!12,minimum width=2.30cm,minimum height=0.88cm,align=center] (xif) at (5.55,1.35) {Donor face\\$\bm{\xi}_{\mathrm{face}}\in\hat{e}_{\mathrm{opp}}$};
+      \node[draw,rounded corners=3pt,fill=green!10,minimum width=2.45cm,minimum height=0.88cm,align=center] (phi) at (10.35,1.35) {Cached face basis\\$\bm{\phi}_{\mathrm{face}}^{p}(\bm{\xi}_{\mathrm{face}})$};
+      \node[draw,rounded corners=3pt,fill=gray!10,minimum width=4.4cm,minimum height=0.80cm,align=center] (state) at (9.35,-0.25) {Face-node gather $\mathcal{I}_{e_{\mathrm{opp}}}$ $\Rightarrow$ $\mathbf{u}^{+},\,\mathbf{w}^{+}$};
+
+      \draw[-{Latex[length=5pt]},thick] (xq) -- (xif)
+        node[midway,above=3pt]{Inverse map}
+        node[midway,below=3pt]{Eqs.\,\eqref{eq:gauss-newton}--\eqref{eq:newton-parametric-3d}};
+      \draw[-{Latex[length=5pt]},thick] (xif) -- (phi)
+        node[midway,above=3pt]{Tensor Lagrange}
+        node[midway,below=3pt]{Eq.\,\eqref{eq:tensor-lagrange}};
+      \draw[-{Latex[length=5pt]},thick] (phi.south) -- (phi.south |- state.north)
+        node[midway,right=4pt]{reuse for $\mathbf{w}^{+}$};
+    \end{scope}
+  \end{tikzpicture}
+  \caption{Sliding-interface geometry and direct face-Lagrange interpolation pipeline from a quadrature point $\mathbf{x}_{q}$ to donor-element state and gradient evaluation.}
+  \label{fig:sliding-interface}
+\end{figure}

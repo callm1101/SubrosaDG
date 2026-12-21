@@ -1,0 +1,233 @@
+% !TeX root = ../develop-note.tex
+
+\section{Time Integration}
+
+After spatial discretization and Gaussian quadrature, \autoref{eq:35} takes the form of a semi-discrete system of ordinary differential equations on each element $E$:
+\begin{equation}
+  \label{eq:ode-system}
+  \mathbf{M}_{E}\dfrac{\mathrm{d}\mathbf{u}_{E}}{\mathrm{d}t}=\mathbf{R}_{E}(\mathbf{u},t),
+\end{equation}
+where $\mathbf{M}_{E}$ is the symmetric positive-definite local mass matrix and $\mathbf{R}_{E}$ is the spatial residual operator combining volume fluxes, numerical interface fluxes, and source terms. Because the DG mass matrix is block-diagonal across elements, $\mathbf{M}_{E}^{-1}$ is precomputed once per element, making explicit time integration highly efficient on both multi-core CPUs and GPUs.
+
+\subsection*{Explicit Strong-Stability-Preserving Runge--Kutta Schemes}
+
+SubrosaDG implements a family of explicit $s$-stage Runge--Kutta methods\cite{shuEfficientImplementationEssentially1988a,gottliebTotalVariationDiminishing1998,gottliebStrongStabilityPreserving2001} expressed in a unified three-coefficient low-storage form:
+\begin{equation}
+  \label{eq:rk-unified}
+  \begin{aligned}
+    \mathbf{u}^{(0)}&=\mathbf{u}^{n},\\
+    \mathbf{u}^{(i)}&=c_{i,0}\mathbf{u}^{(0)}+c_{i,1}\mathbf{u}^{(i-1)}+c_{i,2}\Delta t\,\mathbf{M}^{-1}\mathbf{R}\!\left(\mathbf{u}^{(i-1)},\,t^{(i-1)}\right),\quad 1\leqslant i\leqslant s,\\
+    \mathbf{u}^{n+1}&=\mathbf{u}^{(s)},
+  \end{aligned}
+\end{equation}
+where the intermediate stage time used to evaluate time-varying boundary conditions and rigid-body mesh rotation is
+\begin{equation}
+  t^{(i-1)}=t^{n}+\hat{c}_{i-1}\Delta t.
+\end{equation}
+The stage coefficients $(c_{i,0},c_{i,1},c_{i,2})$ and stage-time abscissae $\hat{c}_{i-1}$ for the three implemented schemes (\texttt{ForwardEuler}, \texttt{HeunRK2}, and \texttt{SSPRK3}) are listed in \autoref{tab:rk-coefficients}.
+
+\begin{table}[!htb]
+  \centering
+  \caption{Coefficients of explicit Runge--Kutta schemes implemented in SubrosaDG.}
+  \label{tab:rk-coefficients}
+  \begin{tabular}{@{}lcccccc@{}}
+    \toprule
+    Scheme & Order & Stage $i$ & $c_{i,0}$ & $c_{i,1}$ & $c_{i,2}$ & $\hat{c}_{i-1}$ \\
+    \midrule
+    \texttt{ForwardEuler} & 1 & 1 & $1$ & $0$ & $1$ & $0$ \\
+    \midrule
+    \texttt{HeunRK2} (SSP-RK2) & 2 & 1 & $1$ & $0$ & $1$ & $0$ \\
+                               &   & 2 & $1/2$ & $1/2$ & $1/2$ & $1$ \\
+    \midrule
+    \texttt{SSPRK3} & 3 & 1 & $1$ & $0$ & $1$ & $0$ \\
+                    &   & 2 & $3/4$ & $1/4$ & $1/4$ & $1$ \\
+                    &   & 3 & $1/3$ & $2/3$ & $2/3$ & $1/2$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection*{Anisotropic Metric-Based ALE Time-Step Control}
+
+For explicit time integration, a global time step $\Delta t$ is computed from the initial flow field (or supplied explicitly). Moving beyond isotropic element-diameter scaling\cite{brazellHighOrderDiscontinuousGalerkin2015,klocknerViscousShockCapturing2011}, SubrosaDG evaluates directional advective and diffusive frequencies directly from the precomputed quadrature-point cofactor metrics and combines them with calibrated 1D upwind Legendre DG stability limits\cite{cockburnRungeKuttaDiscontinuous2001,kubatkoTimeStepRestrictions2008,gassnerComparisonDispersionDissipation2011}, 1D Legendre BR1/BR2 diffusion spectral radii\cite{warburtonConstantsHpFiniteElement2003,hesthavenNodalDiscontinuousGalerkin2007}, and the explicit RK negative-real-axis stability radius\cite{hairerSolvingOrdinaryDifferential1996}.
+
+At each volume quadrature point $q\in\{1,\dots,N_{q}\}$ of element $E$, the $m$th column ($m\in\{1,\dots,d\}$) of the stored cofactor-weighted metric $|\mathbf{J}_{q}|[\mathbf{J}_{q}]^{-\mathrm{T}}w_{q}$ equals $|\mathbf{J}_{q}|w_{q}\nabla_{\mathbf{x}}\xi_{m}$. Dividing by $|\mathbf{J}_{q}|w_{q}$ and the Gmsh reference-domain axis length $\ell_{\mathrm{ref},m}$ (\texttt{VolumeElementTrait::kReferenceAxisLength}, taking value $2$ on $[-1,1]$ axes and $1$ on $[0,1]$ axes---i.e., $(2)$ for lines, $(1,1)$ for triangles, $(2,2)$ for quadrangles, $(1,1,1)$ for tetrahedra, $(2,2,1)$ for pyramids, and $(2,2,2)$ for hexahedra) defines the normalized inverse metric vectors
+\begin{equation}
+  \label{eq:cfl-metric-vector}
+  \mathbf{m}_{q,m}=\dfrac{1}{|\mathbf{J}_{q}|\,w_{q}\,\ell_{\mathrm{ref},m}}\left(|\mathbf{J}_{q}|[\mathbf{J}_{q}]^{-\mathrm{T}}w_{q}\right)_{:,m}=\dfrac{1}{\ell_{\mathrm{ref},m}}\nabla_{\mathbf{x}}\xi_{m},\qquad m=1,\dots,d,
+\end{equation}
+whose Euclidean norm $\|\mathbf{m}_{q,m}\|_{2}\approx 1/h_{E,m}$ measures the local inverse spacing along reference direction $m$ and naturally resolves stretched boundary-layer and curved elements. The elemental maximum relative ALE advective frequency $\omega_{\mathrm{adv},E}$ and kinematic diffusive frequency $\omega_{\mathrm{visc},E}$ are then evaluated over all quadrature points as
+\begin{equation}
+  \label{eq:cfl-frequencies}
+  \begin{aligned}
+    \omega_{\mathrm{adv},E}&=\max_{q=1,\dots,N_{q}}\sum_{m=1}^{d}\left(\left|(\mathbf{v}_{q}-\mathbf{v}_{\mathrm{g},q})\cdot\mathbf{m}_{q,m}\right|+c_{q}\|\mathbf{m}_{q,m}\|_{2}\right),\\
+    \omega_{\mathrm{visc},E}&=\begin{dcases*}
+      0, & Euler equations,\\
+      \max_{q=1,\dots,N_{q}}\left[\max\!\left(\dfrac{4\mu_{q}}{3\rho_{q}},\;\dfrac{\kappa_{q}}{\rho_{q}c_{v}}\right)\sum_{m=1}^{d}\|\mathbf{m}_{q,m}\|_{2}^{2}\right], & Navier--Stokes equations.
+    \end{dcases*}
+  \end{aligned}
+\end{equation}
+Here $\kappa/(\rho c_{v})$ reflects the thermal diffusivity of the energy equation formulated in terms of $e=c_{v}T$. Because upwind advection and BR1/BR2 diffusion share negative-real checkerboard eigenmodes, SubrosaDG couples their inverse step rates additively ($L^{1}$ coupling):
+\begin{equation}
+  \label{eq:cfl-diffusive}
+  \Delta t=\min_{E\in\mathscr{E}_{h}}\left(\dfrac{\mathrm{CFL}}{\dfrac{\omega_{\mathrm{adv},E}}{C_{\mathrm{adv}}(\mathrm{RK},p)}+\dfrac{\rho_{\mathrm{visc}}(p,\eta_{E})}{r_{\mathbb{R}}(\mathrm{RK})}\,\omega_{\mathrm{visc},E}}\right),
+\end{equation}
+where $C_{\mathrm{adv}}(\mathrm{RK},p)$ is the calibrated 1D upwind Legendre DG advective CFL limit, $r_{\mathbb{R}}(\mathrm{RK})$ is the negative-real-axis stability radius of the RK scheme ($r_{\mathbb{R}}=2.0$ for \texttt{ForwardEuler} and \texttt{HeunRK2}; $r_{\mathbb{R}}=2.512745$ for \texttt{SSPRK3}), and $\rho_{\mathrm{visc}}(p,\eta_{E})$ is the unit-cell ($h=1$, $\nu=1$) 1D Legendre diffusion spectral radius:
+\begin{equation}
+  \label{eq:visc-spectral-radius}
+  \rho_{\mathrm{visc}}(p,\eta_{E})=\begin{dcases*}
+    \rho_{\mathrm{BR1}}(p), & BR1 scheme,\\
+    \max\!\left(\rho_{1,p},\;s_{p}\,\eta_{E}-b_{p}\right), & BR2 scheme.
+  \end{dcases*}
+\end{equation}
+The BR2 formula is exact at $\eta_{E}=1$ and provides a tight upper bound (within $+0.3\%$ maximum) for all $\eta_{E}\geqslant 2$. For uniform-face-count meshes (or element types attaining the maximum face count $N_{\mathrm{f},\max}$), $\eta_{E}=c_{\mathrm{BR2}}N_{\mathrm{f},E}$; on hybrid meshes where $N_{\mathrm{f},E}<N_{\mathrm{f},\max}$, SubrosaDG reads the precomputed maximum per-face multiplier $\eta_{E}=c_{\mathrm{BR2}}\max_{e\in\partial E}m_{E,e}$ directly from \texttt{br2\_face\_multiplier\_} before evaluating \autoref{eq:visc-spectral-radius}. All calibrated constants implemented in \texttt{TimeIntegration.cpp} are tabulated in \autoref{tab:cfl-spectral-constants}, and the anisotropic metric geometry and explicit RK stability regions are illustrated in \autoref{fig:cfl-metric-stability}.
+
+\begin{table}[!htb]
+  \centering
+  \caption{Calibrated 1D upwind Legendre DG advective CFL limits $C_{\mathrm{adv}}(\mathrm{RK},p)$, RK negative-real stability radii $r_{\mathbb{R}}$, and unit-cell BR1/BR2 diffusion spectral-radius parameters for $p=1,\dots,5$.}
+  \label{tab:cfl-spectral-constants}
+  {\small
+  \setlength{\tabcolsep}{5pt}
+  \begin{tabular}{@{}cccccccc@{}}
+    \toprule
+    Order $p$ & \texttt{ForwardEuler}\textsuperscript{\dag} & \texttt{HeunRK2}\textsuperscript{\dag} & \texttt{SSPRK3} & $\rho_{\mathrm{BR1}}(p)$ & $\rho_{1,p}$ & $s_{p}$ & $b_{p}$ \\
+    & ($r_{\mathbb{R}}=2.0$) & ($r_{\mathbb{R}}=2.0$) & ($r_{\mathbb{R}}=2.512745$) & (BR1) & \multicolumn{3}{c}{(BR2: $\max(\rho_{1,p},\,s_{p}\eta_{E}-b_{p})$)} \\
+    \midrule
+    1 & $1/6\approx 0.166667$ & $1/3\approx 0.333333$ & $0.409590$ & $16.0000$  & $13.3485$  & $24.0$   & $12.0000$ \\
+    2 & $0.083476$            & $0.166952$            & $0.209754$ & $65.3067$  & $60.0000$  & $108.0$  & $69.8531$ \\
+    3 & $0.051773$            & $0.103547$            & $0.130094$ & $176.2805$ & $170.1249$ & $320.0$  & $220.0000$ \\
+    4 & $0.035693$            & $0.071386$            & $0.089687$ & $387.1915$ & $380.2351$ & $750.0$  & $524.0533$ \\
+    5 & $0.026306$            & $0.052612$            & $0.066100$ & $746.7009$ & $738.9049$ & $1512.0$ & $1059.5918$ \\
+    \bottomrule
+  \end{tabular}
+  \par\smallskip
+  {\footnotesize\textsuperscript{\dag}Pure inviscid DG is linearly unstable for \texttt{ForwardEuler} ($p\geqslant 1$) and \texttt{HeunRK2} ($p\geqslant 2$); \texttt{HeunRK2} at $p=1$ matches the exact 1D upwind DG limit $1/3$, while unstable entries provide conservative fallback scales.}}
+\end{table}
+
+\begin{figure}[!htb]
+  \centering
+  \begin{tikzpicture}[scale=1.0, every node/.style={font=\scriptsize}]
+    % Left panel: Anisotropic curved physical element and normalized inverse metric vectors
+    \begin{scope}[xshift=0cm, yshift=0.45cm]
+      % Curved stretched quad element
+      \fill[blue!6]
+        (0.0,0.45) .. controls (2.2,0.20) .. (4.4,0.70)
+        -- (4.55,1.72) .. controls (2.3,1.32) .. (0.15,1.42) -- cycle;
+      % Interior isoparametric coordinate curves (xi=const, eta=const)
+      \draw[gray!55,dashed] (0.075,0.935) .. controls (2.25,0.76) .. (4.475,1.21);
+      \draw[gray!55,dashed] (1.45,0.37) -- (1.58,1.40);
+      \draw[gray!55,dashed] (2.95,0.44) -- (3.08,1.50);
+      % Boundary
+      \draw[thick,blue!75!black]
+        (0.0,0.45) .. controls (2.2,0.20) .. (4.4,0.70)
+        -- (4.55,1.72) .. controls (2.3,1.32) .. (0.15,1.42) -- cycle;
+
+      % Quadrature point q
+      \coordinate (Qq) at (2.15,0.88);
+      \fill[black] (Qq) circle (1.8pt);
+      \node[below left=2pt] at (Qq) {$\mathbf{x}_{q}$};
+
+      % Inverse metric vectors: short along stretched xi, long along thin wall-normal eta
+      \draw[-{Latex[length=5pt]},very thick,teal!75!black] (Qq) -- ++(0.95,0.06) coordinate (M1end);
+      \node[teal!80!black,anchor=west] (M1lbl) at (2.42,2.08) {$\mathbf{m}_{q,1}=\ell_{\mathrm{ref},1}^{-1}\nabla\xi$};
+      \draw[-{Latex[length=3.5pt]},teal!75!black] (3.25,1.88) -- (2.92,1.02);
+      \draw[-{Latex[length=5pt]},very thick,red!75!black] (Qq) -- ++(-0.14,1.72)
+        node[above=2pt,align=center]{$\mathbf{m}_{q,2}=\ell_{\mathrm{ref},2}^{-1}\nabla\eta$\\[-2pt]($\|\mathbf{m}_{q,2}\|_{2}\gg\|\mathbf{m}_{q,1}\|_{2}$)};
+
+      % Relative velocity vector (pointing down-right with clearance above dimension line)
+      \draw[-{Latex[length=4.5pt]},thick,orange!85!black] (Qq) -- ++(1.15,-0.25)
+        node[below right=0pt,fill=white,fill opacity=0.85,text opacity=1,inner sep=1pt]{$\mathbf{v}_{q}-\mathbf{v}_{\mathrm{g},q}$};
+
+      % Spacing annotations well below element
+      \draw[{Latex[length=3.5pt]}-{Latex[length=3.5pt]},gray!80!black] (0.0,-0.45) -- (4.4,-0.20)
+        node[midway,below=2pt]{$h_{E,1}\approx\|\mathbf{m}_{q,1}\|_{2}^{-1}$};
+      \draw[{Latex[length=3.5pt]}-{Latex[length=3.5pt]},gray!80!black] (4.85,0.70) -- (5.00,1.72)
+        node[midway,right=2pt]{$h_{E,2}$};
+    \end{scope}
+
+    % Right panel: Exact stability regions of ForwardEuler, HeunRK2, SSPRK3 in complex z-plane
+    \begin{scope}[xshift=11.1cm, yshift=1.45cm, scale=0.92]
+      % Axes
+      \draw[-{Latex[length=4.5pt]},gray!70,thick] (-3.25,0) -- (0.75,0) node[right,black]{$\operatorname{Re}(z)$};
+      \draw[-{Latex[length=4.5pt]},gray!70,thick] (0,-2.55) -- (0,2.55) node[above,black]{$\operatorname{Im}(z)$};
+
+      % SSPRK3 stability region (exact boundary)
+      \draw[thick,teal!75!black,fill=teal!12] plot[smooth cycle,tension=0.6] coordinates {
+        (0.000,0.000) (0.000,0.199) (0.001,0.415) (0.007,0.673) (0.027,1.027) (0.039,1.266)
+        (0.032,1.544) (-0.026,1.822) (-0.147,2.060) (-0.321,2.237) (-0.534,2.343) (-0.766,2.374)
+        (-1.000,2.330) (-1.218,2.216) (-1.407,2.047) (-1.562,1.853) (-1.689,1.664) (-1.800,1.496)
+        (-1.998,1.216) (-2.176,0.965) (-2.329,0.710) (-2.443,0.438) (-2.505,0.148) (-2.513,0.000)
+        (-2.505,-0.148) (-2.443,-0.438) (-2.329,-0.710) (-2.176,-0.965) (-1.998,-1.216) (-1.800,-1.496)
+        (-1.689,-1.664) (-1.562,-1.853) (-1.407,-2.047) (-1.218,-2.216) (-1.000,-2.330) (-0.766,-2.374)
+        (-0.534,-2.343) (-0.321,-2.237) (-0.147,-2.060) (-0.026,-1.822) (0.032,-1.544) (0.039,-1.266)
+        (0.027,-1.027) (0.007,-0.673) (0.001,-0.415) (0.000,-0.199)
+      };
+
+      % HeunRK2 stability region (exact boundary)
+      \draw[thick,orange!85!black,fill=orange!15] plot[smooth cycle,tension=0.6] coordinates {
+        (0.000,0.000) (-0.000,0.228) (-0.006,0.479) (-0.035,0.770) (-0.125,1.097) (-0.319,1.414)
+        (-0.624,1.647) (-1.000,1.732) (-1.376,1.647) (-1.681,1.414) (-1.875,1.097) (-1.965,0.770)
+        (-1.994,0.479) (-2.000,0.228) (-2.000,0.000) (-2.000,-0.228) (-1.994,-0.479) (-1.965,-0.770)
+        (-1.875,-1.097) (-1.681,-1.414) (-1.376,-1.647) (-1.000,-1.732) (-0.624,-1.647) (-0.319,-1.414)
+        (-0.125,-1.097) (-0.035,-0.770) (-0.006,-0.479) (-0.000,-0.228)
+      };
+
+      % ForwardEuler stability region (exact unit disk centered at -1)
+      \draw[thick,blue!75!black,fill=blue!16] (-1,0) circle (1);
+
+      % Negative real axis viscous spectrum highlight
+      \draw[ultra thick,red!75!black] (-2.513,0) -- (0,0);
+      \fill[red!75!black] (-2.513,0) circle (1.7pt);
+      \fill[blue!75!black] (-2.0,0) circle (1.7pt);
+      \node[below left=2pt,red!75!black] at (-2.50,-0.02) {$-2.513$};
+      \node[above=3pt,blue!75!black,fill=teal!12,inner sep=1pt] at (-2.0,0.06) {$-2$};
+
+      % Region labels
+      \node[blue!80!black] at (-1.0,0.48) {\texttt{FE}};
+      \node[orange!85!black] at (-1.0,1.35) {\texttt{HeunRK2}};
+      \node[teal!80!black] at (-0.95,2.04) {\texttt{SSPRK3}};
+      \node[red!75!black,anchor=west,align=left] at (0.28,-0.98) {BR1/BR2 real\\[-2pt]viscous modes};
+      \draw[-{Latex[length=3.5pt]},red!75!black] (0.24,-0.78) to[bend right=14] (-0.65,-0.07);
+    \end{scope}
+
+    % Aligned subcaptions on common baseline
+    \node[font=\small] at (2.4,-1.28) {(a) Anisotropic inverse reference metrics};
+    \node[font=\small] at (10.1,-1.28) {(b) Explicit RK stability regions ($z=\lambda\Delta t$)};
+  \end{tikzpicture}
+  \caption{(a) Normalized inverse reference metric vectors $\mathbf{m}_{q,m}=\ell_{\mathrm{ref},m}^{-1}\nabla_{\mathbf{x}}\xi_{m}$ on a curved anisotropic element, and (b) exact linear stability regions of \texttt{ForwardEuler} (\texttt{FE}), \texttt{HeunRK2}, and \texttt{SSPRK3} showing the negative-real viscous stability radii $r_{\mathbb{R}}=2.0$ and $2.512745$.}
+  \label{fig:cfl-metric-stability}
+\end{figure}
+
+\subsection*{Convergence Residual Metric}
+
+To monitor steady-state convergence and detect non-finite instabilities during time marching, SubrosaDG computes the element-averaged $L^{1}$ mean absolute residual for each conservative variable component $m\in\{1,\dots,N_{\mathrm{var}}\}$:
+\begin{equation}
+  \label{eq:mean-abs-residual}
+  \bar{r}_{m}=\dfrac{1}{N_{E}}\sum_{E=1}^{N_{E}}\dfrac{1}{V_{E}}\int_{E}\left|\left(\mathbf{u}_{h,t}\right)_{m}(\mathbf{x})\right|\mathrm{d}\Omega\approx\dfrac{1}{N_{E}}\sum_{E=1}^{N_{E}}\dfrac{\sum_{q=1}^{N_{q}}|\mathbf{J}_{q}|\,w_{q}\left|\left(\mathbf{M}_{E}^{-1}\mathbf{R}_{E}\right)_{m}(\bm{\xi}_{q})\right|}{\sum_{q=1}^{N_{q}}|\mathbf{J}_{q}|\,w_{q}},
+\end{equation}
+where $N_{E}=|\mathscr{E}_{h}|$ is the total number of volume elements across all element types in the mesh.
+
+\subsection*{Single-Step Execution Pipeline}
+
+The sequence of operations executed within one complete Runge--Kutta time step is summarized in \autoref{alg:step-solver}.
+
+\begin{algorithm}[!htb]
+  \caption{Explicit Runge--Kutta time-step execution (\texttt{Solver::stepSolver} / \texttt{SolverDevice::stepSolver}).}
+  \label{alg:step-solver}
+  \DontPrintSemicolon
+  Save initial stage coefficients: $\mathbf{U}_{E}^{(0)}\leftarrow\mathbf{U}_{E}^{n}$ for all $E\in\mathscr{E}_{h}$\;
+  \For{$i\leftarrow 1$ \KwTo $s$}{
+    Compute stage time $t^{(i-1)}=t^{n}+\hat{c}_{i-1}\Delta t$\;
+    Rotate rotating-zone nodes to angle $\theta=\omega t^{(i-1)}$, update $\mathbf{v}_{\mathrm{g}}$, and directly rotate cached initial metrics $|\mathbf{J}_{0}|[\mathbf{J}_{0}]^{-\mathrm{T}}w$, per-element face normals $\mathbf{n}_{E,0}$ (NS), face quadrature coordinates $\mathbf{x}_{q_{e},0}$, and face normals $\mathbf{n}_{q_{e},0}$ via $\mathbf{R}(\theta)$\;
+    \If{time-varying boundary conditions are enabled}{
+      Update boundary dummy states $\mathbf{u}_{\mathrm{right}}$ at $t^{(i-1)}$\;
+    }
+    Locate opposite-side donors (via CSR + trigonometric-free angular-envelope cache) and interpolate $\mathbf{u}^{+}$ at all sliding-interface quadrature points (caching donor face indices and 1D tensor-product face-Lagrange basis vectors)\;
+    \If{Navier--Stokes equations (\texttt{if constexpr (IsNS)})}{
+      Compute strong-form volume gradient residual $\mathbf{R}_{E}^{\mathrm{vol,grad}}$ and rank-1 face gradient jumps $\mathbf{S}_{E,e}$\;
+      Execute fused BR1/BR2 gradient lifting to assemble total gradient $\mathbf{W}_{E}$ (and pre-merged stabilized face-trace gradients $\mathbf{G}_{E,e}^{\mathrm{face}}$ for BR2)\;
+      Interpolate opposite-side gradients $\mathbf{w}^{+}$ at all sliding-interface quadrature points using cached donor indices and face basis vectors\;
+    }
+    Compute fused volume flux/source residuals and interior, boundary, and interface numerical flux quadratures\;
+    Assemble $\mathbf{R}_{E}$ and update $\mathbf{U}_{E}^{(i)}\leftarrow c_{i,0}\mathbf{U}_{E}^{(0)}+c_{i,1}\mathbf{U}_{E}^{(i-1)}+c_{i,2}\Delta t\,\mathbf{M}_{E}^{-1}\mathbf{R}_{E}$\;
+  }
+\end{algorithm}

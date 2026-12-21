@@ -1,0 +1,260 @@
+% !TeX root = ../develop-note.tex
+
+\section{Convective Flux}
+
+In the ALE formulation, the interface convective numerical flux $\mathbf{h}_{\mathrm{e}}(\mathbf{u}^{-},\mathbf{u}^{+};\mathbf{n})$ approximates the normal ALE flux $\mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}(\mathbf{u})=\mathbf{F}_{\mathrm{e}}(\mathbf{u})\cdot\mathbf{n}-V_{\mathrm{g}}\mathbf{u}$. Let $V=\mathbf{v}\cdot\mathbf{n}=u n_{x}+v n_{y}+w n_{z}$ be the fluid normal velocity, $V_{\mathrm{g}}=\mathbf{v}_{\mathrm{g}}\cdot\mathbf{n}$ the mesh normal velocity, and $V_{\mathrm{rel}}=V-V_{\mathrm{g}}$ the relative normal velocity. For the compressible and weakly compressible models, the normal ALE flux vectors are
+\begin{equation}
+  \label{eq:normal-ale-flux}
+  \mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}(\mathbf{u})=\begin{bNiceMatrix}
+    \rho V_{\mathrm{rel}}\\
+    \rho u V_{\mathrm{rel}}+p n_{x}\\
+    \rho v V_{\mathrm{rel}}+p n_{y}\\
+    \rho w V_{\mathrm{rel}}+p n_{z}\\
+    V_{\mathrm{rel}}(\rho E+p)+p V_{\mathrm{g}}
+  \end{bNiceMatrix}\quad(\text{compressible}),\qquad
+  \mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}(\mathbf{u})=\begin{bNiceMatrix}
+    \rho V_{\mathrm{rel}}\\
+    \rho u V_{\mathrm{rel}}+p n_{x}\\
+    \rho v V_{\mathrm{rel}}+p n_{y}\\
+    \rho w V_{\mathrm{rel}}+p n_{z}\\
+    \rho e V_{\mathrm{rel}}
+  \end{bNiceMatrix}\quad(\text{weakly compressible}).
+\end{equation}
+
+\subsection*{Central Scheme}
+
+The central numerical flux is the unweighted arithmetic average of the left and right ALE normal fluxes:
+\begin{equation}
+  \label{eq:flux-central}
+  \mathbf{h}_{\mathrm{e}}(\mathbf{u}^{-},\mathbf{u}^{+};\mathbf{n})=\dfrac{1}{2}\left(\mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}(\mathbf{u}^{-})+\mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}(\mathbf{u}^{+})\right).
+\end{equation}
+Because it introduces no numerical dissipation, it is primarily used for smooth verification problems or alongside explicit dissipative mechanisms.
+
+\subsection*{Lax--Friedrichs Scheme}
+
+The local Lax--Friedrichs (Rusanov) flux\cite{rusanovCalculationInteractionNonStationary1962,toroRiemannSolversNumerical2009a} adds isotropic upwind dissipation proportional to the maximum local wave speed in the moving frame:
+\begin{equation}
+  \label{eq:flux-lf}
+  \mathbf{h}_{\mathrm{e}}(\mathbf{u}^{-},\mathbf{u}^{+};\mathbf{n})=\dfrac{1}{2}\left(\mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}(\mathbf{u}^{-})+\mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}(\mathbf{u}^{+})\right)-\dfrac{1}{2}\alpha(\mathbf{u}^{+}-\mathbf{u}^{-}),
+\end{equation}
+where the spectral radius $\alpha$ of the ALE normal flux Jacobian $\mathbf{A}_{\mathrm{e},n}^{\mathrm{ALE}}=\partial\mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}/\partial\mathbf{u}$ (whose eigenvalues are $V_{\mathrm{rel}}-c$, $V_{\mathrm{rel}}$ repeated three times, and $V_{\mathrm{rel}}+c$) is estimated locally as
+\begin{equation}
+  \alpha=\max\!\left(|V^{-}-V_{\mathrm{g}}|+c^{-},\;|V^{+}-V_{\mathrm{g}}|+c^{+}\right).
+\end{equation}
+
+\subsection*{HLLC Scheme}
+
+The HLLC approximate Riemann solver\cite{toroRestorationContactSurface1994,battenChoiceWavespeedsHLLC1997,toroRiemannSolversNumerical2009a} restores the contact discontinuity missing from the two-wave HLL solver. Following Davis\cite{davisSimplifiedSecondOrderGodunovType1988}, Einfeldt\cite{einfeldtGodunovTypeMethodsGas1988}, and Batten et al.\cite{battenChoiceWavespeedsHLLC1997}, SubrosaDG estimates the left and right acoustic wave speeds in the ALE moving frame using Roe-averaged states:
+\begin{equation}
+  \label{eq:hllc-roe-avg}
+  \begin{aligned}
+    \tilde{\mathbf{v}}&=\dfrac{\sqrt{\rho^{-}}\mathbf{v}^{-}+\sqrt{\rho^{+}}\mathbf{v}^{+}}{\sqrt{\rho^{-}}+\sqrt{\rho^{+}}},\qquad
+    \tilde{H}=\dfrac{\sqrt{\rho^{-}}H^{-}+\sqrt{\rho^{+}}H^{+}}{\sqrt{\rho^{-}}+\sqrt{\rho^{+}}},\\
+    \tilde{V}&=\tilde{\mathbf{v}}\cdot\mathbf{n},\qquad
+    \tilde{c}=\sqrt{(\gamma-1)\left(\tilde{H}-\dfrac{1}{2}\|\tilde{\mathbf{v}}\|_{2}^{2}\right)},
+  \end{aligned}
+\end{equation}
+where $H^{\pm}=E^{\pm}+p^{\pm}/\rho^{\pm}$ is the specific total enthalpy.
+
+\textbf{Step 1}: Compute the left and right relative wave speeds $S^{-}$ and $S^{+}$:
+\begin{equation}
+  \label{eq:hllc-wavespeeds}
+  S^{-}=\min\!\left(V_{\mathrm{rel}}^{-}-c^{-},\;\tilde{V}-V_{\mathrm{g}}-\tilde{c}\right),\qquad
+  S^{+}=\max\!\left(V_{\mathrm{rel}}^{+}+c^{+},\;\tilde{V}-V_{\mathrm{g}}+\tilde{c}\right).
+\end{equation}
+
+\textbf{Step 2}: Compute the relative contact wave speed $S^{*}$ and star-region pressure $p^{*}$:
+\begin{equation}
+  \label{eq:hllc-sstar}
+  \begin{aligned}
+    S^{*}&=\dfrac{p^{+}-p^{-}+\rho^{-}V_{\mathrm{rel}}^{-}(S^{-}-V_{\mathrm{rel}}^{-})-\rho^{+}V_{\mathrm{rel}}^{+}(S^{+}-V_{\mathrm{rel}}^{+})}{\rho^{-}(S^{-}-V_{\mathrm{rel}}^{-})-\rho^{+}(S^{+}-V_{\mathrm{rel}}^{+})},\\
+    p^{*}&=p^{-}+\rho^{-}(V_{\mathrm{rel}}^{-}-S^{-})(V_{\mathrm{rel}}^{-}-S^{*})=p^{+}+\rho^{+}(V_{\mathrm{rel}}^{+}-S^{+})(V_{\mathrm{rel}}^{+}-S^{*}).
+  \end{aligned}
+\end{equation}
+
+\textbf{Step 3}: Evaluate the ALE HLLC numerical flux:
+\begin{equation}
+  \label{eq:hllc-ale}
+  \mathbf{h}_{\mathrm{e}}(\mathbf{u}^{-},\mathbf{u}^{+};\mathbf{n})=
+  \begin{dcases*}
+    \mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}(\mathbf{u}^{-}), & if $0\leqslant S^{-}$,\\
+    \mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}(\mathbf{u}^{-})+S^{-}(\mathbf{u}^{*,-}-\mathbf{u}^{-})=S^{*}\mathbf{u}^{*,-}+\mathbf{p}^{*}, & if $S^{-}<0\leqslant S^{*}$,\\
+    \mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}(\mathbf{u}^{+})+S^{+}(\mathbf{u}^{*,+}-\mathbf{u}^{+})=S^{*}\mathbf{u}^{*,+}+\mathbf{p}^{*}, & if $S^{*}<0<S^{+}$,\\
+    \mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}(\mathbf{u}^{+}), & if $S^{+}\leqslant 0$,
+  \end{dcases*}
+\end{equation}
+where the star-region pressure flux vector $\mathbf{p}^{*}$ and intermediate conserved states $\mathbf{u}^{*,\pm}$ satisfying the ALE Rankine--Hugoniot jump conditions across $S^{\pm}$ are given by
+\begin{equation}
+  \label{eq:hllc-ustar}
+  \mathbf{p}^{*}=\begin{bNiceMatrix}
+    0\\
+    p^{*}n_{x}\\
+    p^{*}n_{y}\\
+    p^{*}n_{z}\\
+    p^{*}(S^{*}+V_{\mathrm{g}})
+  \end{bNiceMatrix},\qquad
+  \mathbf{u}^{*,\pm}=\dfrac{1}{S^{\pm}-S^{*}}\begin{bNiceMatrix}
+    \rho^{\pm}(S^{\pm}-V_{\mathrm{rel}}^{\pm})\\
+    \rho^{\pm}u^{\pm}(S^{\pm}-V_{\mathrm{rel}}^{\pm})+(p^{*}-p^{\pm})n_{x}\\
+    \rho^{\pm}v^{\pm}(S^{\pm}-V_{\mathrm{rel}}^{\pm})+(p^{*}-p^{\pm})n_{y}\\
+    \rho^{\pm}w^{\pm}(S^{\pm}-V_{\mathrm{rel}}^{\pm})+(p^{*}-p^{\pm})n_{z}\\
+    \rho^{\pm}E^{\pm}(S^{\pm}-V_{\mathrm{rel}}^{\pm})-p^{\pm}V^{\pm}+p^{*}(S^{*}+V_{\mathrm{g}})
+  \end{bNiceMatrix}.
+\end{equation}
+In the star region ($S^{-}<0<S^{+}$), evaluating $\mathbf{h}_{\mathrm{e}}=S^{*}\mathbf{u}^{*,\pm}+\mathbf{p}^{*}$ directly avoids computing $\mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}(\mathbf{u}^{\pm})$ separately while remaining algebraically identical to the Rankine--Hugoniot form. The three-wave ALE Riemann fan structure is shown in \autoref{fig:hllc-wave-fan}.
+
+\begin{figure}[!htb]
+  \centering
+  \begin{tikzpicture}[scale=1.02, every node/.style={font=\scriptsize}]
+    % Regions in relative (x_rel, t) space-time plane
+    \fill[blue!6] (-4.4,0) -- (0,0) -- (-3.4,3.1) -- (-4.4,3.1) -- cycle;
+    \fill[teal!10] (0,0) -- (-3.4,3.1) -- (0.85,3.1) -- cycle;
+    \fill[orange!10] (0,0) -- (0.85,3.1) -- (3.6,3.1) -- cycle;
+    \fill[red!6] (0,0) -- (3.6,3.1) -- (4.4,3.1) -- (4.4,0) -- cycle;
+
+    % Axes
+    \draw[-{Latex[length=5pt]},thick] (-4.6,0) -- (4.7,0) node[right]{$x_{\mathrm{rel}} = x_{n} - V_{\mathrm{g}} t$};
+    \draw[-{Latex[length=5pt]},thick,dashed,gray!75!black] (0,0) -- (0,3.55);
+    \node[above left=1pt,black,align=right] at (0,3.42) {$t$\\[-2pt](moving face $x_{\mathrm{rel}}=0$)};
+
+    % Wave rays
+    \draw[very thick,blue!75!black] (0,0) -- (-3.4,3.1) node[above left=2pt]{$S^{-}$};
+    \draw[very thick,teal!75!black,densely dashed] (0,0) -- (0.85,3.1) node[above=2pt]{$S^{*}$};
+    \draw[very thick,red!75!black] (0,0) -- (3.6,3.1) node[above right=2pt]{$S^{+}$};
+
+    % State labels in each fan wedge
+    \node[blue!80!black,font=\small] at (-3.3,1.25) {$\mathbf{u}^{-}$};
+    \node[teal!80!black,font=\small] at (-1.05,2.05) {$\mathbf{u}^{*,-}$};
+    \node[orange!85!black,font=\small] at (1.55,2.05) {$\mathbf{u}^{*,+}$};
+    \node[red!80!black,font=\small] at (3.35,1.25) {$\mathbf{u}^{+}$};
+
+    % Sampling callout on moving face ray
+    \fill[black] (0,1.25) circle (1.8pt);
+    \node[draw=teal!70!black,rounded corners=2pt,fill=white,inner sep=3pt,align=center] at (-0.15,-0.68)
+      {Subsonic star sampling ($S^{-}<0\leqslant S^{*}$): $\mathbf{h}_{\mathrm{e}}=S^{*}\mathbf{u}^{*,-}+\mathbf{p}^{*}$};
+    \draw[-{Latex[length=4pt]},teal!70!black] (-0.15,-0.32) -- (0,1.15);
+
+    % Continuity annotation across S* placed cleanly above-right
+    \node[draw=gray!50,rounded corners=2pt,fill=white,inner sep=2.5pt,align=left,anchor=west] at (1.55,3.72)
+      {Contact wave $S^{*}$: $p^{*},V^{*}$ continuous; $\rho,\mathbf{v}_{\mathrm{t}},E$ jump};
+    \draw[-{Latex[length=4pt]},gray!75!black] (1.55,3.62) -- (0.92,3.12);
+  \end{tikzpicture}
+  \caption{Space--time wave-fan structure of the ALE HLLC approximate Riemann solver in the face-relative coordinate $x_{\mathrm{rel}}=x_{n}-V_{\mathrm{g}}t$.}
+  \label{fig:hllc-wave-fan}
+\end{figure}
+
+\subsection*{Roe Scheme}
+
+Following Roe\cite{roeApproximateRiemannSolvers1981}, Blazek\cite{blazekComputationalFluidDynamics2015}, and Toro\cite{toroRiemannSolversNumerical2009a}, the ALE Roe flux linearizes the Riemann problem around the Roe-averaged state $\tilde{\mathbf{u}}$:
+\begin{equation}
+  \label{eq:flux-roe-ale}
+  \begin{aligned}
+    \mathbf{h}_{\mathrm{e}}(\mathbf{u}^{-},\mathbf{u}^{+};\mathbf{n})&=\dfrac{1}{2}\left(\mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}(\mathbf{u}^{-})+\mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}(\mathbf{u}^{+})\right)-\dfrac{1}{2}\left|\tilde{\mathbf{A}}_{\mathrm{e},n}^{\mathrm{ALE}}\right|(\mathbf{u}^{+}-\mathbf{u}^{-})\\
+    &=\dfrac{1}{2}\left(\mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}(\mathbf{u}^{-})+\mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}(\mathbf{u}^{+})\right)-\dfrac{1}{2}\sum_{i=1}^{5}\tilde{\alpha}_{i}|\tilde{\lambda}_{i}|\tilde{\mathbf{K}}_{i}.
+  \end{aligned}
+\end{equation}
+Because $\mathbf{A}_{\mathrm{e},n}^{\mathrm{ALE}}=\partial(\mathbf{F}_{\mathrm{e},n}-V_{\mathrm{g}}\mathbf{u})/\partial\mathbf{u}=\mathbf{A}_{\mathrm{e},n}-V_{\mathrm{g}}\mathbf{I}$, the mesh velocity shifts all eigenvalues by $-V_{\mathrm{g}}$ while leaving the right eigenvectors $\mathbf{K}_{i}$ and wave strengths $\tilde{\alpha}_{i}$ unchanged (since $V_{\mathrm{g}}$ is continuous across the interface and $\Delta V_{\mathrm{rel}}=\Delta V$). Denoting $\tilde{V}_{\mathrm{rel}}=\tilde{V}-V_{\mathrm{g}}$, the Roe-averaged eigenvalues are
+\begin{equation}
+  \tilde{\lambda}_{1}=\tilde{V}_{\mathrm{rel}}-\tilde{c},\qquad
+  \tilde{\lambda}_{2}=\tilde{\lambda}_{3}=\tilde{\lambda}_{4}=\tilde{V}_{\mathrm{rel}},\qquad
+  \tilde{\lambda}_{5}=\tilde{V}_{\mathrm{rel}}+\tilde{c},
+\end{equation}
+with $\tilde{\rho}=\sqrt{\rho^{-}\rho^{+}}$ and $\tilde{\mathbf{v}}, \tilde{H}, \tilde{c}$ defined in \autoref{eq:hllc-roe-avg}.
+
+The right eigenvectors follow from a similarity transformation to primitive variables $\mathbf{q}=[\rho,u,v,w,p]^{\mathrm{T}}$, where $\mathbf{M}=\partial\mathbf{u}/\partial\mathbf{q}$, $\mathbf{a}_{\mathrm{e},n}^{\mathrm{ALE}}=\mathbf{M}^{-1}\mathbf{A}_{\mathrm{e},n}^{\mathrm{ALE}}\mathbf{M}$, and $\mathbf{K}=\mathbf{M}\mathbf{k}$:
+\begin{equation}
+  \begin{aligned}
+    &\tilde{\mathbf{K}}_{1}=\begin{bNiceMatrix}
+      1\\
+      \tilde{u}-\tilde{c}n_{x}\\
+      \tilde{v}-\tilde{c}n_{y}\\
+      \tilde{w}-\tilde{c}n_{z}\\
+      \tilde{H}-\tilde{c}\tilde{V}
+    \end{bNiceMatrix},\quad
+    \tilde{\mathbf{K}}_{2}=\begin{bNiceMatrix}
+      1\\
+      \tilde{u}\\
+      \tilde{v}\\
+      \tilde{w}\\
+      \frac{1}{2}\|\tilde{\mathbf{v}}\|_{2}^{2}
+    \end{bNiceMatrix},\quad
+    \tilde{\mathbf{K}}_{3}=\begin{bNiceMatrix}
+      0\\
+      -n_{y}/n_{x}\\
+      1\\
+      0\\
+      \tilde{v}-\tilde{u}n_{y}/n_{x}
+    \end{bNiceMatrix},\\
+    &\tilde{\mathbf{K}}_{4}=\begin{bNiceMatrix}
+      0\\
+      -n_{z}/n_{x}\\
+      0\\
+      1\\
+      \tilde{w}-\tilde{u}n_{z}/n_{x}
+    \end{bNiceMatrix},\quad
+    \tilde{\mathbf{K}}_{5}=\begin{bNiceMatrix}
+      1\\
+      \tilde{u}+\tilde{c}n_{x}\\
+      \tilde{v}+\tilde{c}n_{y}\\
+      \tilde{w}+\tilde{c}n_{z}\\
+      \tilde{H}+\tilde{c}\tilde{V}
+    \end{bNiceMatrix}.
+  \end{aligned}
+\end{equation}
+Solving $\sum_{i=1}^{5}\tilde{\alpha}_{i}\tilde{\mathbf{K}}_{i}=\Delta\mathbf{u}=\mathbf{u}^{+}-\mathbf{u}^{-}$ gives the wave strengths (with $\Delta(\cdot)=(\cdot)^{+}-(\cdot)^{-}$):
+\begin{equation}
+  \begin{aligned}
+    \tilde{\alpha}_{1}&=\dfrac{\Delta p-\tilde{\rho}\tilde{c}\Delta V}{2\tilde{c}^{2}},\qquad
+    \tilde{\alpha}_{2}=\Delta\rho-\dfrac{\Delta p}{\tilde{c}^{2}},\qquad
+    \tilde{\alpha}_{5}=\dfrac{\Delta p+\tilde{\rho}\tilde{c}\Delta V}{2\tilde{c}^{2}},\\
+    \tilde{\alpha}_{3}&=\tilde{\rho}(\Delta v-\Delta V n_{y}),\qquad
+    \tilde{\alpha}_{4}=\tilde{\rho}(\Delta w-\Delta V n_{z}).
+  \end{aligned}
+\end{equation}
+To eliminate the coordinate singularity at $n_{x}=0$, the two shear waves sharing eigenvalue $\tilde{\lambda}_{3}=\tilde{\lambda}_{4}=\tilde{V}_{\mathrm{rel}}$ are combined into the rotationally invariant form
+\begin{equation}
+  \tilde{\alpha}_{3}\tilde{\mathbf{K}}_{3}+\tilde{\alpha}_{4}\tilde{\mathbf{K}}_{4}=\tilde{\rho}\begin{bNiceMatrix}
+    0\\
+    \Delta u-\Delta V n_{x}\\
+    \Delta v-\Delta V n_{y}\\
+    \Delta w-\Delta V n_{z}\\
+    \tilde{\mathbf{v}}\cdot\Delta\mathbf{v}-\tilde{V}\Delta V
+  \end{bNiceMatrix}.
+\end{equation}
+To prevent unphysical expansion shocks near sonic points, Harten's entropy fix\cite{hartenHymanSelfAdjustingGrid1983,blazekComputationalFluidDynamics2015} is applied to the acoustic eigenvalues $\tilde{\lambda}_{c}\in\{\tilde{V}_{\mathrm{rel}}-\tilde{c},\,\tilde{V}_{\mathrm{rel}}+\tilde{c}\}$ with threshold $\delta=\tilde{c}/20$:
+\begin{equation}
+  |\tilde{\lambda}_{c}|_{\mathrm{fix}}=\begin{dcases*}
+    |\tilde{\lambda}_{c}|, & if $|\tilde{\lambda}_{c}|>\delta$,\\
+    \dfrac{\tilde{\lambda}_{c}^{2}+\delta^{2}}{2\delta}, & if $|\tilde{\lambda}_{c}|\leqslant\delta$.
+  \end{dcases*}
+\end{equation}
+
+\subsection*{TRRS Scheme for Weakly Compressible Fluid}
+
+Under the linear weakly compressible equation of state \autoref{eq:eos-weakcomp} with constant sound speed $c_{0}$, the normal mass and momentum equations decouple from the internal energy equation and form a constant-sound-speed isothermal Euler subsystem whose ALE characteristic speeds are $V_{\mathrm{rel}}-c_{0}$, $V_{\mathrm{rel}}$ (repeated), and $V_{\mathrm{rel}}+c_{0}$.
+
+In the \textbf{exact} isothermal Riemann problem, each acoustic wave ($K\in\{-,+\}$) is either a rarefaction wave ($0<\rho^{*}\leqslant\rho_{K}$), across which the Riemann invariants $R^{+}=V+c_{0}\ln\rho$ (left wave) and $R^{-}=V-c_{0}\ln\rho$ (right wave) remain constant, or a compression (shock) wave ($\rho^{*}>\rho_{K}$), across which the Rankine--Hugoniot jump conditions for mass and momentum eliminate the shock speed $s_{K}=(\rho^{*}V^{*}-\rho_{K}V_{K})/(\rho^{*}-\rho_{K})$ to give $(V^{*}-V_{K})^{2}=(p^{*}-p_{K})(\rho_{K}^{-1}-(\rho^{*})^{-1})=c_{0}^{2}(\rho^{*}-\rho_{K})^{2}/(\rho^{*}\rho_{K})$. Combining both wave curves yields the exact nonlinear scalar equation for the star-region state $(\rho^{*},V^{*})$:
+\begin{equation}
+  \label{eq:weakcomp-exact-full}
+  f_{K}(r)=\begin{dcases*}
+    c_{0}\ln(r/\rho_{K}), & $0<r\leqslant\rho_{K}$ (rarefaction),\\
+    c_{0}\dfrac{r-\rho_{K}}{\sqrt{r\rho_{K}}}, & $r>\rho_{K}$ (shock),
+  \end{dcases*}
+  \qquad f_{-}(\rho^{*})+f_{+}(\rho^{*})+V^{+}-V^{-}=0,
+\end{equation}
+with $V^{*}=V^{-}-f_{-}(\rho^{*})=V^{+}+f_{+}(\rho^{*})$. In the ALE moving frame, the exact Riemann solution must then be sampled along the moving interface ray $\xi=x/t=V_{\mathrm{g}}$ by comparing $V_{\mathrm{g}}$ with the left and right shock speeds $s_{K}$ or rarefaction fan bounds $V_{K}\mp c_{0}$ and $V^{*}\mp c_{0}$ to distinguish the outer states, transonic rarefaction fans, and the intermediate star region.
+
+Tailored to the low-Mach-number weakly compressible setting ($\mathrm{Ma}\ll 1$, where density variations $|\rho^{+}-\rho^{-}|/\rho_{0}\ll 1$ are small and the flow remains subsonic relative to the moving interface), SubrosaDG's \texttt{computeTRRSFlux} replaces the iterative solver \autoref{eq:weakcomp-exact-full} with the \textbf{Two-Rarefaction Riemann Solver (TRRS)} closed-form approximation\cite{toroRiemannSolversNumerical2009a,bassiArtificialCompressibilityFlux2006}. Assuming both acoustic waves follow the rarefaction branch, equating $R^{+}(*)=R^{+}(-)$ and $R^{-}(*)=R^{-}(+)$ yields the explicit exponential/logarithmic star state:
+\begin{equation}
+  \label{eq:weakcomp-trrs}
+  \rho^{*}=\sqrt{\rho^{-}\rho^{+}\exp\!\left(\dfrac{V^{-}-V^{+}}{c_{0}}\right)},\qquad
+  V^{*}=\dfrac{V^{-}+V^{+}}{2}+\dfrac{c_{0}}{2}\ln\!\left(\dfrac{\rho^{-}}{\rho^{+}}\right).
+\end{equation}
+Because the shock and rarefaction branches in \autoref{eq:weakcomp-exact-full} have $C^{2}$ contact at $r=\rho_{K}$ ($f_{K}(\rho_{K})=0$, $f_{K}'(\rho_{K})=c_{0}/\rho_{K}$, $f_{K}''(\rho_{K})=-c_{0}/\rho_{K}^{2}$), the TRRS closed form agrees with the exact star-region solution up to $O((\Delta\rho/\rho)^{3})$ in smooth weakly compressible flows while avoiding Newton iterations. Assuming further that the moving interface ray $\xi=V_{\mathrm{g}}$ falls inside the subsonic star region (left acoustic wave speed $<V_{\mathrm{g}}<$ right acoustic wave speed), the contact discontinuity moves at relative speed $V_{\mathrm{rel}}^{*}=V^{*}-V_{\mathrm{g}}$, and the tangential velocity and specific internal energy are upwinded by the sign of $V_{\mathrm{rel}}^{*}$:
+\begin{equation}
+  (\mathbf{v}^{*},e^{*})=\begin{dcases*}
+    \left(\mathbf{v}^{-}+(V^{*}-V^{-})\mathbf{n},\;e^{-}\right), & if $V_{\mathrm{rel}}^{*}\geqslant 0$,\\
+    \left(\mathbf{v}^{+}+(V^{*}-V^{+})\mathbf{n},\;e^{+}\right), & if $V_{\mathrm{rel}}^{*}<0$.
+  \end{dcases*}
+\end{equation}
+Finally, the star-region pressure is evaluated from \autoref{eq:eos-weakcomp}, $p^{*}=c_{0}^{2}(\rho^{*}-\rho_{0})+0.01\rho_{0}c_{0}^{2}$, and the ALE numerical flux is computed as $\mathbf{h}_{\mathrm{e}}(\mathbf{u}^{-},\mathbf{u}^{+};\mathbf{n})=\mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}(\mathbf{u}^{*})$. Note that for finite-amplitude compression waves or transonic/supersonic moving-face states where $\xi=V_{\mathrm{g}}$ leaves the star region, this TRRS star-region sampling deviates from the full exact Riemann solution \autoref{eq:weakcomp-exact-full}.

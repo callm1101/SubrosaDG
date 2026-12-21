@@ -1,0 +1,49 @@
+% !TeX root = ../develop-note.tex
+
+\section{Numerical Integration}
+
+All elemental and facial integrals in \autoref{eq:35} are evaluated numerically by Gaussian quadrature. Cockburn et al.\cite{cockburnRungeKuttaLocalProjection1990} established the classical baseline accuracy requirements for straight-sided elements: \textit{if the quadrature rule over edges is exact for polynomials of degree $2p+1$ and the quadrature rule over elements is exact for polynomials of degree $2p$, then the RKDG method achieves formal $(p+1)$th-order accuracy in space and time}.
+
+In the presence of high-order curved isoparametric Jacobians and nonlinear Euler/Navier--Stokes fluxes, exact integration of higher-degree products helps prevent aliasing instabilities\cite{kirbyDeAliasingNonUniformGrids2003}. SubrosaDG therefore adopts an \textbf{over-integration} policy across all dimensions and element types:
+\begin{equation}
+  \label{eq:quad-order}
+  q_{\mathrm{vol}}(p)=2p+2,\qquad q_{\mathrm{face}}(p)=2p+3.
+\end{equation}
+Quadrature points and weights for every 1D, 2D, and 3D reference element are retrieved from Gmsh using \texttt{Gauss}$q$ rules\cite{geuzaineGmsh3DFinite2009}, which combine 1D Gauss--Legendre rules, tensor products on quadrangles, pyramids, and hexahedra, and symmetric Dunavant/Lyness-type rules on triangles and tetrahedra\cite{lynessModerateDegreeSymmetric1975,dunavantHighDegreeEfficient1985}. \autoref{tab:quadrature-points} lists the resulting quadrature point counts for $p=1,\dots,5$.
+
+\begin{table}[!htb]
+  \centering
+  \caption{Number of quadrature points per element under SubrosaDG's over-integration orders $q_{\mathrm{vol}}=2p+2$ and $q_{\mathrm{face}}=2p+3$.}
+  \label{tab:quadrature-points}
+  \begin{tabular}{@{}cccccccc@{}}
+    \toprule
+    Order $p$ & $q_{\mathrm{vol}}$ / $q_{\mathrm{face}}$ & Line (vol/face) & Tri (vol/face) & Quad (vol/face) & Tet (vol) & Pyr (vol) & Hex (vol) \\
+    \midrule
+    1 & 4 / 5   & 3 / 3 & 6 / 7   & 9 / 9   & 11  & 27  & 27  \\
+    2 & 6 / 7   & 4 / 4 & 12 / 13 & 16 / 16 & 24  & 64  & 64  \\
+    3 & 8 / 9   & 5 / 5 & 16 / 19 & 25 / 25 & 43  & 125 & 125 \\
+    4 & 10 / 11 & 6 / 6 & 25 / 27 & 36 / 36 & 126 & 216 & 216 \\
+    5 & 12 / 13 & 7 / 7 & 33 / 37 & 49 / 49 & 210 & 343 & 343 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection*{One-Dimensional and Tensor-Product Gaussian Quadrature}
+
+Following Solin\cite{solinHigherOrderFiniteElement2003}, an $n$-point Gaussian quadrature rule on the reference segment $\hat{E}_{l}=(-1,1)$ takes the form
+\begin{equation}
+  \int_{-1}^{1}f(\xi)\,\mathrm{d}\xi\approx\sum_{i=1}^{n}w_{n,i}f(\xi_{n,i}),
+\end{equation}
+which integrates polynomials of degree up to $2n-1$ exactly when $\xi_{n,i}$ are chosen as the roots of the Legendre polynomial $L_{n}(\xi)=P_{n}^{(0,0)}(\xi)$, with weights
+\begin{equation}
+  w_{n,i}=\dfrac{2}{(1-\xi_{n,i}^{2})[L_{n}'(\xi_{n,i})]^{2}},\qquad i=1,\dots,n.
+\end{equation}
+For the reference quadrangle $\hat{E}_{q}=(-1,1)^{2}$, the Cartesian tensor product of two 1D rules reads
+\begin{equation}
+  \int_{\hat{E}_{q}}f(\xi_{1},\xi_{2})\,\mathrm{d}\xi_{1}\mathrm{d}\xi_{2}\approx\sum_{i=1}^{M_{a}}\sum_{j=1}^{M_{b}}w_{a,i}w_{b,j}f(\xi_{a,i},\xi_{b,j}),
+\end{equation}
+and extends analogously to three dimensions on the reference hexahedron $(-1,1)^{3}$. For the reference triangle $\hat{E}_{t}=\{(\xi_{1},\xi_{2}):\xi_{1},\xi_{2}\geqslant 0,\;\xi_{1}+\xi_{2}\leqslant 1\}$, symmetric rules of the form
+\begin{equation}
+  \int_{0}^{1}\int_{0}^{1-\xi_{1}}f(\xi_{1},\xi_{2})\,\mathrm{d}\xi_{2}\mathrm{d}\xi_{1}\approx\sum_{i=1}^{n}w_{i}f(\xi_{1,i},\xi_{2,i})
+\end{equation}
+are mapped from Dunavant's symmetric equilateral-triangle rules\cite{dunavantHighDegreeEfficient1985} by an affine transformation. In the implementation (\texttt{src/Mesh/Quadrature.cpp}), all 1D, 2D, and 3D volume and face quadrature nodes and weights are queried uniformly from Gmsh's \texttt{Gauss}$q$ rules at startup and stored per reference element trait in \texttt{ElementQuadrature}.

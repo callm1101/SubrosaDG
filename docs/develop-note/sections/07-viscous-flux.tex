@@ -1,0 +1,102 @@
+% !TeX root = ../develop-note.tex
+
+\section{Viscous Flux}
+
+The discretization of the viscous flux $\mathbf{F}_{\mathrm{v}}(\mathbf{u},\nabla\mathbf{u})$ requires reconstructing a consistent discontinuous gradient $\mathbf{w}_{h}$ that accounts for both the broken elemental gradient $\mathbf{w}_{h}^{\mathrm{vol}}$ and the jump of $\mathbf{u}_{h}$ across element interfaces. Once $\mathbf{w}_{h}$ is evaluated at a volume or face quadrature point, it is converted to primitive gradients $(\nabla\rho,\nabla\mathbf{v},\nabla T)$ via \autoref{eq:grad-conversion-comp} (compressible) or \autoref{eq:grad-conversion-incomp} (weakly compressible) before forming $\bm{\tau}$ and $\bm{\theta}$ in \autoref{eq:3}.
+
+\subsection*{BR1 Scheme}
+
+In the BR1 scheme\cite{bassiHighOrderAccurateDiscontinuous1997a}, the strong-form broken gradient $\mathbf{w}_{h}^{\mathrm{vol}}$ and the global interface lifting $\mathbf{w}_{h}^{\mathrm{int}}$ from \autoref{eq:22} are assembled into a single total lifted gradient $\mathbf{w}_{h}=\mathbf{w}_{h}^{\mathrm{vol}}+\mathbf{w}_{h}^{\mathrm{int}}$. At internal and sliding-interface faces, the rank-1 interface lifting flux and centered viscous numerical flux are
+\begin{equation}
+  \label{eq:viscous-br1}
+  \begin{aligned}
+    \mathbf{h}_{\mathrm{w}}^{\mathrm{int}}(\mathbf{u}^{-},\mathbf{u}^{+};\mathbf{n})&=\mathbf{s}_{\mathrm{w}}\otimes\mathbf{n},\qquad\mathbf{s}_{\mathrm{w}}=\dfrac{1}{2}(\mathbf{u}^{+}-\mathbf{u}^{-}),\\
+    \mathbf{h}_{\mathrm{v}}(\mathbf{u}^{-},\mathbf{w}^{-},\mathbf{u}^{+},\mathbf{w}^{+};\mathbf{n})&=\dfrac{1}{2}\Big(\mathbf{F}_{\mathrm{v}}(\mathbf{u}^{-},\mathbf{w}^{-})+\mathbf{F}_{\mathrm{v}}(\mathbf{u}^{+},\mathbf{w}^{+})\Big)\cdot\mathbf{n}.
+  \end{aligned}
+\end{equation}
+Because $(\mathbf{u}^{-}-\mathbf{u}^{+})\otimes(-\mathbf{n})=(\mathbf{u}^{+}-\mathbf{u}^{-})\otimes\mathbf{n}$, SubrosaDG stores only the $N_{\mathrm{var}}$-component weighted scalar jump $\mathbf{s}_{L}=+\mathbf{s}_{\mathrm{w}}|\mathbf{J}_{\mathrm{s}}|w$ on $E^{-}$ and $\mathbf{s}_{R}=-\mathbf{s}_{L}$ on $E^{+}$; during lifting projection, multiplying each element's scalar jump by its own cached outward normal ($\mathbf{n}_{R}=-\mathbf{n}_{L}$) reproduces the exact identical interface gradient contribution on both parents while reducing quadrature storage by a factor of $d$.
+
+\subsection*{BR2 Scheme}
+
+The BR2 scheme\cite{bassiDiscontinuousGalerkinSolution2005,arnoldUnifiedAnalysisDiscontinuous2002} preserves a compact nearest-neighbor stencil by substituting the global lifting $\mathbf{w}_{h}^{\mathrm{int}}$ in the interface viscous flux with the face-local lifting $\mathbf{w}_{h|e}^{\mathrm{int}}$ defined in \autoref{eq:br2-lift}:
+\begin{equation}
+  \label{eq:viscous-br2}
+  \begin{aligned}
+    \mathbf{h}_{\mathrm{w}}^{\mathrm{int}}(\mathbf{u}^{-},\mathbf{u}^{+};\mathbf{n})&=\mathbf{s}_{\mathrm{w}}\otimes\mathbf{n},\qquad\mathbf{s}_{\mathrm{w}}=\dfrac{1}{2}(\mathbf{u}^{+}-\mathbf{u}^{-}),\\
+    \mathbf{h}_{\mathrm{v}}(\mathbf{u}^{-},\mathbf{w}^{-},\mathbf{u}^{+},\mathbf{w}^{+};\mathbf{n})&=\dfrac{1}{2}\Big(\mathbf{F}_{\mathrm{v}}(\mathbf{u}^{-},\mathbf{w}_{h|e}^{\mathrm{face},-})+\mathbf{F}_{\mathrm{v}}(\mathbf{u}^{+},\mathbf{w}_{h|e}^{\mathrm{face},+})\Big)\cdot\mathbf{n},
+  \end{aligned}
+\end{equation}
+where $\mathbf{w}_{h|e}^{\mathrm{face},\pm}=\mathbf{w}_{h}^{\mathrm{vol},\pm}+\eta_{e}\mathbf{w}_{h|e}^{\mathrm{int},\pm}$ denotes the stabilized face-trace gradient, while the volume viscous integral continues to use the total lifted gradient $\mathbf{w}_{h}=\mathbf{w}_{h}^{\mathrm{vol}}+\sum_{e\in\partial E}\mathbf{w}_{h|e}^{\mathrm{int}}$. Using the configurable multiplier $c_{\mathrm{BR2}}=\texttt{kBR2StabilizationMultiplier}$ (default $1.0$), SubrosaDG precomputes the integer face multiplier $m_{E,e}$ once at mesh initialization (\texttt{computeVolumeElementBR2FaceMultiplier}, stored in \texttt{uint8\_t} \texttt{br2\_face\_multiplier\_} only for hybrid-mesh element types with $N_{\mathrm{f},E}<N_{\mathrm{f},\max}$): $m_{E,e}=\max(N_{\mathrm{f},E^{-}},N_{\mathrm{f},E^{+}})$ on conforming interior faces, $m_{E,e}=N_{\mathrm{f},E^{-}}$ on physical boundaries, and $m_{E,e}=N_{\mathrm{f},\max}$ on sliding interfaces. Setting $\eta_{E,e}=c_{\mathrm{BR2}}m_{E,e}$ enables the fused BR2 lifting operator to emit the pre-merged stabilized face-trace gradient $\mathbf{w}_{h|e}^{\mathrm{face}}|_{\mathcal{I}_{e}}$ directly without persisting $\mathbf{w}_{h}^{\mathrm{vol}}$ globally, unifying interior, boundary, and sliding-interface flux readers while keeping numerical fluxes strictly conservative. The resulting coupling-stencil contrast between BR1 and BR2 is illustrated in \autoref{fig:br1-br2-stencil}.
+
+\begin{figure}[!htb]
+  \centering
+  \begin{tikzpicture}[scale=0.92, every node/.style={font=\scriptsize}]
+    % Left panel: BR1 (extended stencil)
+    \begin{scope}[xshift=0cm]
+      % Background 3x3 grid of quads (outer neighbors = light gray)
+      \foreach \ix in {0,1,2,3,4} {
+        \foreach \iy in {0,1,2,3,4} {
+          \fill[gray!6] (\ix,\iy) rectangle ++(1,1);
+        }
+      }
+      % Next-nearest neighbors coupled by BR1 (distance 2 in Manhattan metric)
+      \foreach \ix/\iy in {2/0, 1/1, 3/1, 0/2, 4/2, 1/3, 3/3, 2/4} {
+        \fill[orange!22] (\ix,\iy) rectangle ++(1,1);
+      }
+      % Immediate face neighbors (distance 1)
+      \foreach \ix/\iy in {2/1, 1/2, 3/2, 2/3} {
+        \fill[blue!18] (\ix,\iy) rectangle ++(1,1);
+      }
+      % Target element E
+      \fill[blue!45] (2,2) rectangle ++(1,1);
+      % Grid lines
+      \draw[gray!65] (0,0) grid (5,5);
+      \draw[very thick,blue!80!black] (2,2) rectangle (3,3);
+      % Arrows showing two-hop coupling through neighbor global lifting
+      \draw[-{Latex[length=4pt]},thick,orange!85!black] (4.5,2.5) to[bend right=24] (3.5,2.65);
+      \draw[-{Latex[length=4pt]},thick,blue!80!black] (3.5,2.65) to[bend right=20] (2.82,2.65);
+
+      \node[white,font=\small\bfseries] at (2.5,2.5) {$E$};
+      \node[blue!80!black] at (3.5,2.22) {$E^{+}$};
+      \node[orange!80!black] at (4.5,2.22) {$E^{++}$};
+      \node[below=0.22cm,align=center,font=\small] at (2.5,0) {\textbf{BR1} (Extended Stencil)\\\scriptsize $\mathbf{h}_{\mathrm{v}}$ uses global $\mathbf{w}_{h}^{\mathrm{int}}$ of $E^{+}$};
+    \end{scope}
+
+    % Right panel: BR2 (compact stencil)
+    \begin{scope}[xshift=7.4cm]
+      \foreach \ix in {0,1,2,3,4} {
+        \foreach \iy in {0,1,2,3,4} {
+          \fill[gray!6] (\ix,\iy) rectangle ++(1,1);
+        }
+      }
+      % Immediate face neighbors only
+      \foreach \ix/\iy in {2/1, 1/2, 3/2, 2/3} {
+        \fill[teal!20] (\ix,\iy) rectangle ++(1,1);
+      }
+      % Target element E
+      \fill[teal!55] (2,2) rectangle ++(1,1);
+      \draw[gray!65] (0,0) grid (5,5);
+      \draw[very thick,teal!80!black] (2,2) rectangle (3,3);
+      % Highlight shared face e
+      \draw[ultra thick,red!75!black] (3,2) -- (3,3);
+      \node[red!75!black,right=2pt,fill=white,inner sep=0.8pt] at (3,2.78) {$e$};
+      \draw[-{Latex[length=4pt]},thick,teal!80!black] (3.55,2.35) to[bend left=18] (2.82,2.35);
+
+      \node[white,font=\small\bfseries] at (2.5,2.5) {$E$};
+      \node[teal!85!black] at (3.62,2.78) {$E^{+}$};
+      \node[below=0.22cm,align=center,font=\small] at (2.5,0) {\textbf{BR2} (Compact Stencil)\\\scriptsize $\mathbf{h}_{\mathrm{v}}$ uses face-local $\eta_{e}\mathbf{w}_{h|e}^{\mathrm{int}}$ on $e$};
+    \end{scope}
+
+    % Shared legend below (generous vertical clearance below 2-line captions)
+    \begin{scope}[yshift=-2.15cm, xshift=0.95cm]
+      \fill[blue!45] (0,0) rectangle (0.32,0.24); \draw[gray!70] (0,0) rectangle (0.32,0.24);
+      \node[right] at (0.38,0.12) {Target element $E$};
+      \fill[blue!18] (3.35,0) rectangle (3.67,0.24); \draw[gray!70] (3.35,0) rectangle (3.67,0.24);
+      \node[right] at (3.73,0.12) {Face neighbors (1-hop)};
+      \fill[orange!22] (7.25,0) rectangle (7.57,0.24); \draw[gray!70] (7.25,0) rectangle (7.57,0.24);
+      \node[right] at (7.63,0.12) {Next-nearest neighbors (BR1 only)};
+    \end{scope}
+  \end{tikzpicture}
+  \caption{Comparison of the viscous coupling stencil for element $E$ on a 2D quadrilateral mesh: BR1 couples two-hop neighbors through the neighbor's global lifting $\mathbf{w}_{h}^{\mathrm{int}}$, whereas BR2 restricts coupling to immediate face neighbors via the face-local lifting $\mathbf{w}_{h|e}^{\mathrm{int}}$.}
+  \label{fig:br1-br2-stencil}
+\end{figure}

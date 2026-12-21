@@ -1,0 +1,194 @@
+% !TeX root = ../develop-note.tex
+
+\section{Matrix Formulation and Variable Storage}
+
+\subsection*{Transposed GEMM-Form Discrete Operators}
+
+Because both Eigen matrices and device buffers use column-major storage within each element, the elemental weak form \autoref{eq:35} is transposed so that row indices run over conservative variables ($m=1,\dots,N_{\mathrm{var}}$) and column indices run over basis functions ($i=1,\dots,N_{p}$). Let $\mathbf{U}_{E}\in\mathbb{R}^{N_{\mathrm{var}}\times N_{p}}$ be the matrix of elemental nodal basis coefficients, $\bm{\Phi}\in\mathbb{R}^{N_{q}\times N_{p}}$ the volume basis matrix ($\Phi_{qi}=\phi_{i}^{p}(\bm{\xi}_{q})$), $\hat{\nabla}\bm{\Phi}\in\mathbb{R}^{(d N_{q})\times N_{p}}$ the stacked reference gradient matrix, and $\bm{\Phi}_{e}\in\mathbb{R}^{N_{q,e}\times N_{p}^{\mathrm{face}}}$ the face-trace basis block on face $e\in\partial E$.
+
+The local inverse mass matrix is precomputed once per element as
+\begin{equation}
+  \label{eq:mass-inv-matrix}
+  \mathbf{M}_{E}^{-1}=\left(\bm{\Phi}^{\mathrm{T}}\mathbf{W}_{E}\bm{\Phi}\right)^{-1}\in\mathbb{R}^{N_{p}\times N_{p}},\qquad
+  \mathbf{W}_{E}=\operatorname{diag}\!\left(|\mathbf{J}_{1}|w_{1},\dots,|\mathbf{J}_{N_{q}}|w_{N_{q}}\right).
+\end{equation}
+Define the quadrature-weighted volume flux matrix $\mathbf{Q}_{E}^{\mathrm{vol}}\in\mathbb{R}^{N_{\mathrm{var}}\times(d N_{q})}$ (stored direction-major with column $a N_{q}+q$ holding the $a$th reference-direction component of $\big(\mathbf{F}_{\mathrm{e}}^{\mathrm{ALE}}(\mathbf{u}_{q})-\mathbf{F}_{\mathrm{v}}(\mathbf{u}_{q},\mathbf{w}_{q})\big)^{\mathrm{T}}\big(|\mathbf{J}_{q}|[\mathbf{J}_{q}]^{-\mathrm{T}}w_{q}\big)$, matching $\hat{\nabla}\bm{\Phi}$), the face flux block $\mathbf{Q}_{E,e}^{\mathrm{face}}\in\mathbb{R}^{N_{\mathrm{var}}\times N_{q,e}}$ whose $q_{e}$th column is $(\mathbf{h}_{\mathrm{e},q_{e}}-\mathbf{h}_{\mathrm{v},q_{e}})|\mathbf{J}_{\mathrm{s},q_{e}}|w_{q_{e}}$, and the source quadrature matrix $\mathbf{Q}_{E}^{\mathrm{src}}\in\mathbb{R}^{N_{\mathrm{var}}\times N_{q}}$ with columns $\mathbf{S}_{q}|\mathbf{J}_{q}|w_{q}$. Then the elemental residual assembly and explicit RK update take the compact matrix form
+\begin{equation}
+  \label{eq:gemm-residual}
+  \begin{aligned}
+    \mathbf{R}_{E}&=\mathbf{Q}_{E}^{\mathrm{vol}}\hat{\nabla}\bm{\Phi}-\sum_{e\in\partial E}\mathcal{S}_{e}\!\left(\mathbf{Q}_{E,e}^{\mathrm{face}}\bm{\Phi}_{e}\right)+\mathbf{Q}_{E}^{\mathrm{src}}\bm{\Phi},\\
+    \mathbf{U}_{E}^{(i)}&=c_{i,0}\mathbf{U}_{E}^{(0)}+c_{i,1}\mathbf{U}_{E}^{(i-1)}+c_{i,2}\Delta t\,\mathbf{R}_{E}\mathbf{M}_{E}^{-1},
+  \end{aligned}
+\end{equation}
+where the scatter operator $\mathcal{S}_{e}$ adds the $N_{p}^{\mathrm{face}}$ projected columns of face $e$ into the corresponding face-node columns $\mathcal{I}_{e}$ of $\mathbf{R}_{E}$. In the solver implementation, neither $\mathbf{Q}_{E}^{\mathrm{vol}}$ nor $\mathbf{Q}_{E}^{\mathrm{src}}$ is materialized in global per-element arrays: the volume kernel computes fluxes and sources on the fly (into a thread-local temporary on host, or a quadrature-tiled shared-memory buffer using $(\hat{\nabla}\bm{\Phi})^{\mathrm{T}}$ on device) and contracts them directly into $\mathbf{R}_{E}$ (\texttt{variable\_residual\_}).
+
+For Navier--Stokes viscous fluxes (and host-side Euler post-processing), the strong-form volume gradient residual $\mathbf{R}_{E}^{\mathrm{vol,grad}}\in\mathbb{R}^{(d N_{\mathrm{var}})\times N_{p}}$, rank-1 compressed face lifting jumps $\mathbf{S}_{E,e}\in\mathbb{R}^{N_{\mathrm{var}}\times N_{q,e}}$, and fused BR1/BR2 gradient assembly follow the factored matrix structure
+\begin{equation}
+  \label{eq:gemm-gradient}
+  \begin{aligned}
+    \mathbf{R}_{E}^{\mathrm{vol,grad}}&=\mathbf{G}_{E}^{\mathrm{strong}}\bm{\Phi},\qquad
+    \bigl(\mathbf{G}_{E}^{\mathrm{strong}}\bigr)_{:,q}=\operatorname{vec}\!\left(\mathbf{J}_{q}^{w}\,\hat{\nabla}\mathbf{u}_{h}(\bm{\xi}_{q})\right),\qquad
+    \bigl(\mathbf{G}_{E,e}^{\mathrm{int}}\bigr)_{:,q_{e}}=\mathbf{s}_{E,q_{e}}\otimes\mathbf{n}_{E,q_{e}},\\
+    \mathbf{W}_{E}&=\left(\mathbf{R}_{E}^{\mathrm{vol,grad}}+\sum_{e\in\partial E}\mathcal{S}_{e}\!\left(\mathbf{G}_{E,e}^{\mathrm{int}}\bm{\Phi}_{e}\right)\right)\mathbf{M}_{E}^{-1}\quad(\text{BR1}),\\
+    \mathbf{W}_{E}^{\mathrm{vol}}&=\mathbf{R}_{E}^{\mathrm{vol,grad}}\mathbf{M}_{E}^{-1},\qquad
+    \mathbf{W}_{E|e}^{\mathrm{int}}=\left(\mathbf{G}_{E,e}^{\mathrm{int}}\bm{\Phi}_{e}\right)\mathbf{M}_{E}^{-1}(\mathcal{I}_{e},:),\\
+    \mathbf{W}_{E}&=\mathbf{W}_{E}^{\mathrm{vol}}+\sum_{e\in\partial E}\mathbf{W}_{E|e}^{\mathrm{int}},\qquad
+    \mathbf{G}_{E,e}^{\mathrm{face}}=\mathbf{W}_{E}^{\mathrm{vol}}(:,\mathcal{I}_{e})+\eta_{E,e}\mathbf{W}_{E|e}^{\mathrm{int}}(:,\mathcal{I}_{e})\quad(\text{BR2}),
+  \end{aligned}
+\end{equation}
+where $\mathbf{J}_{q}^{w}=|\mathbf{J}_{q}|[\mathbf{J}_{q}]^{-\mathrm{T}}w_{q}$ is the cofactor-weighted metric and $\mathbf{s}_{E,q_{e}}$ is the $q_{e}$th column of $\mathbf{S}_{E,e}$. Evaluating $\mathbf{R}_{E}^{\mathrm{vol,grad}}$ in strong form completely eliminates the weak-form surface buffer $\mathbf{G}_{E,e}^{\mathrm{vol}}$. Storing only the rank-1 jump vector $\mathbf{S}_{E,e}$ (\texttt{variable\_gradient\_adjacency\_quadrature\_}) instead of the expanded $(d N_{\mathrm{var}})\times N_{q,e}$ tensor $\mathbf{G}_{E,e}^{\mathrm{int}}$ compresses face-gradient storage by $d\times$; during face projection, $\mathbf{G}_{E,e}^{\mathrm{int}}\bm{\Phi}_{e}$ is formed on the fly by pairing $\mathbf{S}_{E,e}$ with the element's precomputed outward unit normals $\mathbf{n}_{E,q_{e}}$ (\texttt{adjacency\_normal\_vector\_}). Both BR1 and BR2 fuse base-gradient inversion and face lifting into a single operator without persisting $\mathbf{W}_{E}^{\mathrm{vol}}$ globally (holding it only in stack temporaries on host or work-group shared memory on device). BR1 outputs only the total lifted gradient $\mathbf{W}_{E}$ and allocates no face-gradient buffer; BR2 outputs $\mathbf{W}_{E}$ for volume viscous fluxes together with the pre-merged stabilized face-trace gradients $\mathbf{G}_{E,e}^{\mathrm{face}}$ packed across all faces into a $(d N_{\mathrm{var}})\times N_{p,\partial}$ array (\texttt{variable\_interface\_gradient\_basis\_function\_coefficient\_}, with $N_{p,\partial}=\sum_{e\in\partial E}N_{p,e}^{\mathrm{face}}$), using the precomputed per-face integer multiplier \texttt{br2\_face\_multiplier\_} on hybrid meshes.
+
+\subsection*{Host (Eigen AoS) and Device (SYCL AoSoA and Face-Contiguous) Memory Layouts}
+
+Scientific array layouts balance two competing hardware objectives: spatial cache locality per element (favored by Array-of-Structures, AoS) versus SIMD/SIMT coalesced memory access across batches of elements (favored by Structure-of-Arrays, SoA), while avoiding both catastrophic multi-megabyte column strides in pure SoA and partial-sector Read-For-Ownership (RFO) traffic on unstructured face writes. SubrosaDG pairs an AoS host layout with a \textbf{three-tier device USM layout} (\autoref{fig:memory-layout}):
+\begin{itemize}
+  \item \textbf{Host backend (CPU, oneTBB + Eigen)}: Elemental quantities are stored as an array of fixed-size column-major Eigen matrices, \texttt{Eigen::Array<Eigen::Matrix<Real, R, C>, Eigen::Dynamic, 1>}. Keeping an entire $R\times C$ elemental matrix contiguous in L1/L2 cache minimizes cache misses while enabling Eigen's SIMD-vectorized GEMM kernels, with oneTBB parallelizing across element ranges.
+  \item \textbf{Device Tier 1 --- Blocked AoSoA (\texttt{Device::Array<ScalarType, R, C>})}: In global Unified Shared Memory (USM), move-only \texttt{Device::UsmBuffer} wrappers track 64-bit (\texttt{std::size\_t}) counts and byte sizes while kernels capture lightweight non-owning \texttt{Device::ArrayView}, \texttt{Device::MatrixView}, and \texttt{Device::VectorView} descriptors by value (\texttt{src/Utils/MatrixDevice.cpp}). All non-scalar per-element matrices use a blocked Array-of-Structures-of-Arrays (\textbf{AoSoA}, \texttt{LayoutEnum::BlockedSoA}) with compile-time block width $B=\texttt{kAoSoABlockSize}=4$. Storage is padded to a multiple of $4$ elements with zeroed tail lanes, placing entry $(r,c)$ of element $b\in\{0,\dots,N_{E}-1\}$ at linear offset
+  \begin{equation}
+    \label{eq:aosoa-offset}
+    \mathrm{offset}(b,r,c)=\lfloor b/4\rfloor\cdot 4RC + (r+cR)\cdot 4 + (b\bmod 4).
+  \end{equation}
+  Within every 4-element block, consecutive elements occupy one $32\,\text{B}$ FP64 sector (perfect coalescing across $B_{\mathrm{blk}}=4$ work-items), while four consecutive rows of the same element span exactly one $128\,\text{B}$ cache line---collapsing pure-SoA multi-megabyte column strides into compact intra-block strides (\texttt{inner\_stride}$=4$, \texttt{outer\_stride}$=4R$) encoded at compile time inside single-pointer \texttt{BlockedSoA} views (superseding runtime \texttt{Strided} views).
+  \item \textbf{Device Tier 2 --- Sector-aligned face-contiguous layout (\texttt{Device::FaceContiguousArray})}: Per-element face quadrature buffers (\texttt{variable\_adjacency\_quadrature\_}, \texttt{variable\_gradient\_adjacency\_quadrature\_}, and \texttt{adjacency\_normal\_vector\_} / \texttt{\_initial\_}) are stored in \texttt{(element, face, component, q\_local)} row-major order, exposed via \texttt{Device::FaceContiguousArrayView} and \texttt{Device::FaceMatrixView}. Each face's $N_{\mathrm{comp}}N_{q,e}$ scalars are padded up to \texttt{kFaceSectorBytes}$=32\,\text{B}$ ($4$ FP64 or $8$ FP32 scalars), and face flux writers (\texttt{storeQuadrature} / \texttt{storeNegatedQuadrature}) explicitly zero trailing alignment scalars so every $32\,\text{B}$ L2/DRAM sector is overwritten in full with zero RFO read amplification.
+  \item \textbf{Device Tier 3 --- Linear scalar arrays (\texttt{Device::Array<ScalarType>})}: Scalar per-element metadata and index arrays (e.g., \texttt{left\_parent\_}, \texttt{right\_parent\_}, \texttt{boundary\_condition\_type\_}, CSR candidate tables) remain linearly contiguous.
+\end{itemize}
+Host--device transfers (\texttt{Utils::transferToDevice} and \texttt{Utils::transferToHost} in \texttt{src/Utils/Transformation.cpp}) centralize parallel AoS$\leftrightarrow$AoSoA, linear, and face-contiguous repacking. The 2D multi-element work-group mapping, target-derived shared-memory budgeting, and operator-level GPU execution design are detailed in \autoref{sec:sycl-gpu-optimization}.
+
+\begin{figure}[!htb]
+  \centering
+  \begin{tikzpicture}[scale=0.92, every node/.style={font=\scriptsize}]
+    % Tier 0: Host AoS
+    \node[anchor=west,font=\small\bfseries] at (0,6.72) {Host (Eigen AoS, per-element column-major):};
+    \foreach \idx/\lbl/\col in {
+      0/{$a_{00}^{(0)}$}/blue!16, 1/{$a_{10}^{(0)}$}/blue!16, 2/{$a_{01}^{(0)}$}/blue!16, 3/{$a_{11}^{(0)}$}/blue!16,
+      4/{$a_{00}^{(1)}$}/orange!18, 5/{$a_{10}^{(1)}$}/orange!18, 6/{$a_{01}^{(1)}$}/orange!18, 7/{$a_{11}^{(1)}$}/orange!18,
+      8/{$\cdots$}/gray!12,
+      9/{$a_{00}^{(E-1)}$}/green!16, 10/{$a_{10}^{(E-1)}$}/green!16, 11/{$a_{01}^{(E-1)}$}/green!16, 12/{$a_{11}^{(E-1)}$}/green!16} {
+      \draw[fill=\col] (\idx*1.12,5.82) rectangle ++(1.12,0.62);
+      \node at (\idx*1.12+0.56,6.13) {\lbl};
+    }
+    \draw[thick,blue!70!black] (0,5.74) -- (0,5.64) -- (4.48,5.64) -- (4.48,5.74);
+    \node[below=1pt,blue!70!black] at (2.24,5.64) {Element $b=0$ (contiguous in L1/L2)};
+    \draw[thick,orange!80!black] (4.48,5.74) -- (4.48,5.64) -- (8.96,5.64) -- (8.96,5.74);
+    \node[below=1pt,orange!80!black] at (6.72,5.64) {Element $b=1$};
+
+    % Tier 1: Device AoSoA (B = 4)
+    \node[anchor=west,font=\small\bfseries] at (0,4.82) {Device Tier 1 (SYCL \texttt{BlockedSoA} / AoSoA $B=4$, \texttt{inner}$=4$, \texttt{outer}$=4R$, padded to $4\lceil E/4\rceil$):};
+    \foreach \idx/\lbl/\col in {
+      0/{$a_{00}^{(0)}$}/blue!16, 1/{$a_{00}^{(1)}$}/orange!18, 2/{$a_{00}^{(2)}$}/teal!16, 3/{$a_{00}^{(3)}$}/green!16,
+      4/{$a_{10}^{(0)}$}/blue!16, 5/{$a_{10}^{(1)}$}/orange!18, 6/{$a_{10}^{(2)}$}/teal!16, 7/{$a_{10}^{(3)}$}/green!16,
+      8/{$a_{01}^{(0)}$}/blue!16, 9/{$\cdots$}/gray!12, 10/{$a_{11}^{(3)}$}/green!16,
+      11/{$a_{00}^{(4)}$}/purple!14, 12/{$\cdots$}/gray!12} {
+      \draw[fill=\col] (\idx*1.12,2.42) rectangle ++(1.12,0.62);
+      \node at (\idx*1.12+0.56,2.73) {\lbl};
+    }
+    % Bold divider between Block 0 (elements 0..3) and Block 1 (elements 4..7)
+    \draw[very thick,purple!75!black] (12.32,2.30) -- (12.32,3.16);
+    \draw[-{Latex[length=4.5pt]},thick,blue!70!black,rounded corners=3pt] (0.72,3.08) |- (5.04,3.44) -- (5.04,3.08);
+    \node[blue!70!black,above=1pt] at (2.88,3.44) {$+4$ (\texttt{inner}, compile-time)};
+    \draw[-{Latex[length=4.5pt]},thick,purple!75!black,rounded corners=3pt] (0.36,3.08) |- (9.52,4.00) -- (9.52,3.08);
+    \node[purple!75!black,above=1pt] at (4.94,4.00) {$+4R$ (\texttt{outer}, compile-time)};
+    \draw[thick,teal!80!black] (0,2.34) -- (0,2.24) -- (4.48,2.24) -- (4.48,2.34);
+    \node[below=1pt,teal!80!black] at (2.24,2.24) {$32\,\text{B}$ sector (lanes $0$--$3$)};
+    \draw[thick,gray!70!black] (0,1.76) -- (0,1.66) -- (12.32,1.66) -- (12.32,1.76);
+    \node[below=1pt,gray!65!black] at (6.16,1.66) {AoSoA Block $0$: elements $b\in\{0,1,2,3\}$ ($4RC$ scalars, $4$ adjacent rows $= 128\,\text{B}$ cache line)};
+    \node[below=1pt,purple!75!black] at (13.44,2.24) {Block $1$ ($b\in\{4..7\}$)};
+
+    % Tier 2: Device FaceContiguousArray (32 B sector-aligned face blocks)
+    \node[anchor=west,font=\small\bfseries] at (0,0.62) {Device Tier 2 (\texttt{FaceContiguousArray}: \texttt{(elem, face, comp, q\_local)}, $32\,\text{B}$ sector-aligned per face):};
+    \foreach \idx/\lbl/\col in {
+      0/{$c_{0},q_{0}$}/blue!15, 1/{$c_{0},q_{1}$}/blue!15, 2/{$\cdots$}/blue!10, 3/{$c_{0},q_{24}$}/blue!15,
+      4/{$c_{1},q_{0}$}/teal!15, 5/{$\cdots$}/teal!10, 6/{$c_{4},q_{24}$}/orange!16, 7/{$0$}/gray!22, 8/{$0$}/gray!22, 9/{$0$}/gray!22,
+      10/{$c_{0},q_{0}$}/green!15, 11/{$c_{0},q_{1}$}/green!15, 12/{$\cdots$}/green!10} {
+      \draw[fill=\col] (\idx*1.12,-0.28) rectangle ++(1.12,0.62);
+      \node at (\idx*1.12+0.56,0.03) {\lbl};
+    }
+    \draw[very thick,green!55!black] (11.20,-0.40) -- (11.20,0.46);
+    \draw[thick,blue!75!black] (0,-0.36) -- (0,-0.46) -- (7.84,-0.46) -- (7.84,-0.36);
+    \node[below=1pt,blue!75!black] at (3.92,-0.46) {Elem.\ $b$, Face $e$: $5\times 25=125$ FP64};
+    \draw[thick,gray!70!black] (7.84,-0.36) -- (7.84,-0.46) -- (11.20,-0.46) -- (11.20,-0.36);
+    \node[below=1pt,gray!65!black] at (9.52,-0.46) {$3$ zero pad};
+    \node[below=1pt,green!55!black] at (12.88,-0.46) {Face $e+1$ (aligned)};
+    \draw[thick,teal!75!black] (0,-0.92) -- (0,-1.02) -- (11.20,-1.02) -- (11.20,-0.92);
+    \node[below=1pt,teal!75!black] at (5.60,-1.02) {Padded face block: $128\times 8\,\text{B}=32\times 32\,\text{B}$ full sectors (zero RFO)};
+  \end{tikzpicture}
+  \caption{Comparison of Host Eigen AoS and the Device SYCL memory layouts: Tier~1 blocked AoSoA ($B=4$, \texttt{BlockedSoA}) for $2\times 2$ elemental matrices and Tier~2 $32\,\text{B}$ sector-aligned \texttt{FaceContiguousArray} (illustrated for $p=3$ Hex with $5$ components $\times 25$ face quadrature points padded to $128$ FP64 scalars $=32$ full sectors, eliminating RFO).}
+  \label{fig:memory-layout}
+\end{figure}
+
+\subsection*{Core Mesh and Solver Matrix Dimensions}
+
+\autoref{tab:matrix-dimensions} summarizes the dimensions of the principal reference and per-element matrices stored in \texttt{VolumeElementMesh}, \texttt{AdjacencyElementMesh}, \texttt{VolumeElementSolver}, and \texttt{AdjacencyElementSolver}. The shorthand symbols denote the compile-time trait constants:
+\begin{itemize}
+  \item $d=\texttt{kDimension}$, $N_{p}=\texttt{kBasisFunctionNumber}$, $N_{q}=\texttt{kQuadratureNumber}$,
+  \item $N_{p,\partial}=\texttt{kAllAdjacencyNodeNumber}$, $N_{q,\partial}=\texttt{kAllAdjacencyQuadratureNumber}$, $N_{\mathrm{f}}=\texttt{kAdjacencyNumber}$,
+  \item $N_{\mathrm{var}}=\texttt{kConservedVariableNumber}$, and $N_{\mathrm{comp}}=\texttt{kComputationalVariableNumber}$.
+\end{itemize}
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Core precomputed reference matrices and per-element solver arrays with their compile-time dimensions and host/device layout notes.}
+  \label{tab:matrix-dimensions}
+  {\scriptsize
+  \setlength{\tabcolsep}{3.5pt}
+  \renewcommand{\arraystretch}{1.08}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.40cm}>{\raggedright\arraybackslash}p{5.55cm}>{\raggedright\arraybackslash}p{2.95cm}>{\raggedright\arraybackslash}p{5.20cm}@{}}
+    \toprule
+    Structure & Member Name & Per-Element Dimension & Description / Host--Device Notes \\
+    \midrule
+    {\scriptsize\texttt{ElementQuadrature}} & {\scriptsize\texttt{quadrature\_\codebreak local\_\codebreak coordinate\_}}, {\scriptsize\texttt{quadrature\_\codebreak weight\_}} & $d\times N_{q}$, $N_{q}\times 1$ & Reference quadrature coordinates $\bm{\xi}_{q}$ and weights $w_{q}$ \\
+    {\scriptsize\texttt{VolumeElement\codebreak BasisFunction}} & {\scriptsize\texttt{nodal\_\codebreak basis\_\codebreak function\_}} & $N_{q}\times N_{p}$ & Volume basis $\bm{\Phi}$ (device also stores $N_{p}\times N_{q}$ \texttt{\_transpose\_}) \\
+    {\scriptsize\texttt{VolumeElement\codebreak BasisFunction}} & {\scriptsize\texttt{nodal\_\codebreak gradient\_\codebreak basis\_\codebreak function\_}} & $(d N_{q})\times N_{p}$ & Direction-major $\hat{\nabla}\bm{\Phi}$ (\texttt{dir}${\cdot}N_{q}{+}q$; device adds $N_{p}\times d N_{q}$ transpose) \\
+    {\scriptsize\texttt{VolumeElement\codebreak BasisFunction}} & {\scriptsize\texttt{nodal\_\codebreak adjacency\_\codebreak basis\_\codebreak function\_}} & ${\textstyle\sum_{e}}N_{q,e}N_{p,e}^{\mathrm{face}}\times 1$ & Packed column-major face-trace blocks $\bm{\Phi}_{e}$ \\
+    {\scriptsize\texttt{VolumeElement\codebreak BasisFunction}} & {\scriptsize\texttt{nodal\_\codebreak least\_\codebreak squares\_\codebreak inverse\_}} & $N_{p}\times N_{p}$ & Least-squares projection inverse $(\bm{\Phi}^{\mathrm{T}}\bm{\Phi})^{-1}$ (host init only) \\
+    {\scriptsize\texttt{AdjacencyElement\codebreak BasisFunction}} & {\scriptsize\texttt{lagrange\_\codebreak tensor\_\codebreak index\_}} & $(d{-}1)\times N_{p}^{\mathrm{face}}$ & 1D tensor indices for Line/Quad sliding faces (only member on device; host keeps $\bm{\Phi},\hat{\nabla}\bm{\Phi}$) \\
+    {\scriptsize\texttt{ElementMesh}} & {\scriptsize\texttt{jacobian\_\codebreak determinant\_\codebreak multiply\_\codebreak weight\_}} & $N_{q}\times 1$ & Weighted Jacobian determinants $|\mathbf{J}_{q}|w_{q}$ (or $|\mathbf{J}_{\mathrm{s},q_{e}}|w_{q_{e}}$) \\
+    {\scriptsize\texttt{VolumeElementMesh}} & {\scriptsize\texttt{jacobian\_\codebreak transpose\_\codebreak inverse\_\codebreak multiply\_\codebreak determinant\_\codebreak and\_\codebreak weight\_}} & $d\times(d N_{q})$ & Cofactor metric $|\mathbf{J}_{q}|[\mathbf{J}_{q}]^{-\mathrm{T}}w_{q}$ (plus \texttt{\_initial\_} sized by \texttt{rotate\_number\_}) \\
+    {\scriptsize\texttt{VolumeElementMesh}} & {\scriptsize\texttt{local\_\codebreak mass\_\codebreak matrix\_\codebreak inverse\_}} & $N_{p}\times N_{p}$ & Local inverse mass matrix $\mathbf{M}_{E}^{-1}$ (AoSoA $B=4$ on device) \\
+    {\scriptsize\texttt{VolumeElementMesh}} & {\scriptsize\texttt{adjacency\_\codebreak normal\_\codebreak vector\_}} & $d\times N_{q,\partial}$ & Per-element outward face normals $\mathbf{n}_{E,q}$ (NS only; device \texttt{FaceContiguousArray}; \texttt{\_initial\_} for rotating zone) \\
+    {\scriptsize\texttt{VolumeElementMesh}} & {\scriptsize\texttt{br2\_\codebreak face\_\codebreak multiplier\_}} & $N_{\mathrm{f}}\times 1$ (\texttt{uint8\_t}) & Precomputed per-face $m_{E,e}$ (only hybrid NS BR2 types with $N_{\mathrm{f}}<N_{\mathrm{f},\max}$) \\
+    {\scriptsize\texttt{VolumeElementMesh}} & {\scriptsize\texttt{node\_\codebreak coordinate\_\codebreak initial\_}} & $d\times N_{p}$ & Initial rotating-zone nodal coordinates (sized by \texttt{rotate\_number\_} only) \\
+    {\scriptsize\texttt{AdjacencyElementMesh}} & {\scriptsize\texttt{normal\_\codebreak vector\_}}, {\scriptsize\texttt{quadrature\_\codebreak node\_\codebreak coordinate\_}} & $d\times N_{q,e}$ & Outward normals $\mathbf{n}_{q_{e}}$ and face quadrature points (plus \texttt{\_initial\_} sized by \texttt{rotate\_number\_}) \\
+    {\scriptsize\texttt{AdjacencyElementMesh}} & {\scriptsize\texttt{interface\_\codebreak cos\_/\codebreak sin\_\codebreak theta\_\codebreak center\_}}, {\scriptsize\texttt{interface\_\codebreak cos\_\codebreak half\_\codebreak angle\_}}, {\scriptsize\texttt{interface\_\codebreak surface\_\codebreak type\_}} & scalar per face & 3D sliding-interface dot-product angular envelope $(\cos\theta_{c},\sin\theta_{c},\cos\Delta\theta)$ and surface class \\
+    {\scriptsize\texttt{AdjacencyElementMesh}} & {\scriptsize\texttt{interface\_\codebreak opposite\_\codebreak element\_\codebreak index\_}}, {\scriptsize\texttt{interface\_\codebreak basis\_\codebreak function\_}} & $N_{q,e}\times 1$, $N_{p}^{\mathrm{face}}\times N_{q,e}$ & Cached sliding-interface donor face indices and 1D tensor-product face-Lagrange basis $\bm{\phi}_{\mathrm{face}}^{p}$ \\
+    {\scriptsize\texttt{VolumeElementSolver}} & {\scriptsize\texttt{variable\_\codebreak basis\_\codebreak function\_\codebreak coefficient\_}} & $N_{\mathrm{var}}\times N_{p}$ & Solution coefficients $\mathbf{U}_{E}$ (and \texttt{\_last\_}) \\
+    {\scriptsize\texttt{VolumeElementSolver}} & {\scriptsize\texttt{variable\_\codebreak gradient\_\codebreak basis\_\codebreak function\_\codebreak coefficient\_}} & $(d N_{\mathrm{var}})\times N_{p}$ & Total lifted gradient $\mathbf{W}_{E}$ (NS only) \\
+    {\scriptsize\texttt{VolumeElementSolver}} & {\scriptsize\texttt{variable\_\codebreak adjacency\_\codebreak quadrature\_}} & $N_{\mathrm{var}}\times N_{q,\partial}$ & Face flux quadrature $\mathbf{Q}_{E}^{\mathrm{face}}$ (device \texttt{FaceContiguousArray}) \\
+    {\scriptsize\texttt{VolumeElementSolver}} & {\scriptsize\texttt{variable\_\codebreak residual\_}}, {\scriptsize\texttt{variable\_\codebreak rotation\_\codebreak velocity\_\codebreak coefficient\_}} & $N_{\mathrm{var}}\times N_{p}$, $d\times N_{p}$ & Elemental spatial residual $\mathbf{R}_{E}$ and nodal mesh velocity $\mathbf{v}_{\mathrm{g}}$ \\
+    {\scriptsize\texttt{VolumeElement\codebreak GradientSolver}} & {\scriptsize\texttt{variable\_\codebreak volume\_\codebreak gradient\_\codebreak residual\_}} & $(d N_{\mathrm{var}})\times N_{p}$ & Strong-form volume gradient residual $\mathbf{R}_{E}^{\mathrm{vol,grad}}$ (NS host/device; Euler host only) \\
+    {\scriptsize\texttt{VolumeElement\codebreak GradientSolver}} & {\scriptsize\texttt{variable\_\codebreak volume\_\codebreak gradient\_\codebreak basis\_\codebreak function\_\codebreak coefficient\_}} & $(d N_{\mathrm{var}})\times N_{p}$ & Strong-form $\mathbf{W}_{E}^{\mathrm{vol}}$ on \textbf{host Euler (\texttt{None}) only} for post-processing (device \texttt{None} is empty) \\
+    {\scriptsize\texttt{VolumeElement\codebreak GradientSolver}} & {\scriptsize\texttt{variable\_\codebreak gradient\_\codebreak adjacency\_\codebreak quadrature\_}} & $N_{\mathrm{var}}\times N_{q,\partial}$ & Rank-1 face gradient jumps $\mathbf{S}_{E,e}$ (NS only; device \texttt{FaceContiguousArray}) \\
+    {\scriptsize\texttt{VolumeElement\codebreak GradientSolver}} & {\scriptsize\texttt{variable\_\codebreak interface\_\codebreak gradient\_\codebreak basis\_\codebreak function\_\codebreak coefficient\_}} & $(d N_{\mathrm{var}})\times N_{p,\partial}$ & \textbf{BR2 only}: pre-merged stabilized face-trace gradients $\mathbf{G}_{E,e}^{\mathrm{face}}$ (omitted for BR1) \\
+    {\scriptsize\texttt{AdjacencyElementSolver}} & {\scriptsize\texttt{boundary\_\codebreak dummy\_\codebreak right\_\codebreak computational\_\codebreak variable\_}} & $N_{\mathrm{comp}}\times N_{q,e}$ & Boundary exterior computational states \\
+    {\scriptsize\texttt{AdjacencyElementSolver}} & {\scriptsize\texttt{interface\_\codebreak right\_\codebreak conserved\_\codebreak variable\_}} & $N_{\mathrm{var}}\times N_{q,e}$ & Sliding-interface interpolated state $\mathbf{u}^{+}$ (plus \texttt{\_gradient\_}, $(d N_{\mathrm{var}})\times N_{q,e}$, NS only) \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+As concrete illustrations for 2D elements ($d=2$) and 3D compressible flow ($N_{\mathrm{var}}=5$), the entry layouts of \texttt{nodal\_basis\_function\_}, \texttt{variable\_basis\_function\_coefficient\_}, and \texttt{nodal\_gradient\_basis\_function\_} are:
+\begin{equation}
+  \bm{\Phi}=\begin{bNiceMatrix}[margin=3pt]
+    \phi_{1}^{p}(\bm{\xi}_{1})&\phi_{2}^{p}(\bm{\xi}_{1})&\Cdots[shorten-start=4pt,shorten-end=4pt]&\phi_{N_{p}}^{p}(\bm{\xi}_{1})\\
+    \phi_{1}^{p}(\bm{\xi}_{2})&\phi_{2}^{p}(\bm{\xi}_{2})&\Cdots[shorten-start=4pt,shorten-end=4pt]&\phi_{N_{p}}^{p}(\bm{\xi}_{2})\\
+    \Vdots&\Vdots&&\Vdots\\
+    \phi_{1}^{p}(\bm{\xi}_{N_{q}})&\phi_{2}^{p}(\bm{\xi}_{N_{q}})&\Cdots[shorten-start=4pt,shorten-end=4pt]&\phi_{N_{p}}^{p}(\bm{\xi}_{N_{q}})
+  \end{bNiceMatrix}_{\scriptstyle N_{q}\times N_{p}},\qquad
+  \mathbf{U}_{E}=\begin{bNiceMatrix}[margin=3pt]
+    a_{\rho,1}&a_{\rho,2}&\Cdots[shorten-start=4pt,shorten-end=4pt]&a_{\rho,N_{p}}\\
+    a_{\rho u,1}&a_{\rho u,2}&\Cdots[shorten-start=4pt,shorten-end=4pt]&a_{\rho u,N_{p}}\\
+    a_{\rho v,1}&a_{\rho v,2}&\Cdots[shorten-start=4pt,shorten-end=4pt]&a_{\rho v,N_{p}}\\
+    a_{\rho w,1}&a_{\rho w,2}&\Cdots[shorten-start=4pt,shorten-end=4pt]&a_{\rho w,N_{p}}\\
+    a_{\rho E,1}&a_{\rho E,2}&\Cdots[shorten-start=4pt,shorten-end=4pt]&a_{\rho E,N_{p}}
+  \end{bNiceMatrix}_{\scriptstyle N_{\mathrm{var}}\times N_{p}},
+\end{equation}
+and for a 2D element, the stacked reference gradient matrix is organized in \textbf{direction-major} order (\texttt{direction * N\_q + q}) so quadrature points remain stride-1 contiguous per reference direction and basis function in column-major storage:
+\begin{equation}
+  \hat{\nabla}\bm{\Phi}=\begin{bNiceMatrix}[margin=3pt]
+    \dfrac{\partial\phi_{1}^{p}}{\partial\xi}(\bm{\xi}_{1})&\dfrac{\partial\phi_{2}^{p}}{\partial\xi}(\bm{\xi}_{1})&\Cdots[shorten-start=4pt,shorten-end=4pt]&\dfrac{\partial\phi_{N_{p}}^{p}}{\partial\xi}(\bm{\xi}_{1})\\
+    \Vdots&\Vdots&&\Vdots\\
+    \dfrac{\partial\phi_{1}^{p}}{\partial\xi}(\bm{\xi}_{N_{q}})&\dfrac{\partial\phi_{2}^{p}}{\partial\xi}(\bm{\xi}_{N_{q}})&\Cdots[shorten-start=4pt,shorten-end=4pt]&\dfrac{\partial\phi_{N_{p}}^{p}}{\partial\xi}(\bm{\xi}_{N_{q}})\\
+    \dfrac{\partial\phi_{1}^{p}}{\partial\eta}(\bm{\xi}_{1})&\dfrac{\partial\phi_{2}^{p}}{\partial\eta}(\bm{\xi}_{1})&\Cdots[shorten-start=4pt,shorten-end=4pt]&\dfrac{\partial\phi_{N_{p}}^{p}}{\partial\eta}(\bm{\xi}_{1})\\
+    \Vdots&\Vdots&&\Vdots\\
+    \dfrac{\partial\phi_{1}^{p}}{\partial\eta}(\bm{\xi}_{N_{q}})&\dfrac{\partial\phi_{2}^{p}}{\partial\eta}(\bm{\xi}_{N_{q}})&\Cdots[shorten-start=4pt,shorten-end=4pt]&\dfrac{\partial\phi_{N_{p}}^{p}}{\partial\eta}(\bm{\xi}_{N_{q}})
+  \end{bNiceMatrix}_{\scriptstyle (2 N_{q})\times N_{p}}.
+\end{equation}

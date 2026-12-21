@@ -1,0 +1,163 @@
+% !TeX root = ../develop-note.tex
+
+\section{Basis Functions}
+
+The discrete function space on the mesh $\mathscr{E}_{h}$ is defined as the broken polynomial space
+\begin{equation}
+  \mathbb{V}_{h}^{p}:=\left\{\phi^{p}\in L^{2}(\Omega_{h}):\phi^{p}\big|_{E}\in\mathcal{P}^{p}(E),\quad\forall E\in\mathscr{E}_{h}\right\},
+\end{equation}
+where $\mathcal{P}^{p}(E)$ denotes the appropriate complete, tensor-product, or pyramidal approximation space of order $p$ on element $E$. Basis functions for $\mathbb{V}_{h}^{p}$ fall broadly into two families: \textbf{nodal} bases (interpolatory at predefined element nodes, e.g., Lagrange or Gauss--Lobatto--Legendre bases\cite{hesthavenNodalDiscontinuousGalerkin2007}) and \textbf{modal} bases (hierarchical polynomial sets such as Legendre, Lobatto, or Taylor bases\cite{solinHigherOrderFiniteElement2003}).
+
+While modal bases offer hierarchical nesting across orders, nodal Lagrange basis functions provide direct physical values at element nodes, simplify isoparametric curved geometry representation, enable zero-overhead high-order VTK Lagrange visualization, and admit an exact face-trace sparsity optimization because non-face nodal basis functions vanish identically on every element face. Accordingly, SubrosaDG consistently uses \textbf{nodal Lagrange basis functions} for polynomial orders $p\in\{1,2,3,4,5\}$ across all supported element families, with node distributions and reference elements defined by Gmsh\cite{geuzaineGmsh3DFinite2009}.
+
+\subsection*{Reference Elements and Polynomial Spaces}
+
+SubrosaDG supports uniform and hybrid meshes in 1D (\texttt{Line}), 2D (\texttt{Triangle}, \texttt{Quadrangle}, and \texttt{TriangleQuadrangle}), and 3D (\texttt{Tetrahedron}, \texttt{Hexahedron}, and \texttt{TetrahedronPyramidHexahedron}, where pyramids serve as transitional elements in hybrid meshes). The reference domains, polynomial spaces, and nodal degree-of-freedom counts $N_{p}$ follow Gmsh conventions and are summarized in \autoref{tab:reference-elements}.
+
+\begin{table}[!htb]
+  \centering
+  \caption{Reference domains, monomial index sets, and nodal basis counts $N_{p}$ for supported volume elements ($p\in\{1,\dots,5\}$).}
+  \label{tab:reference-elements}
+  \begin{tabular}{@{}llll@{}}
+    \toprule
+    Element Type & Reference Domain $\hat{E}$ & Monomial Index Set & Basis Count $N_{p}$ \\
+    \midrule
+    Line (1D) & $[-1,1]$ & $0\leqslant i\leqslant p$ & $p+1$ \\
+    Triangle (2D) & $\{(\xi,\eta):\xi,\eta\geqslant 0,\;\xi+\eta\leqslant 1\}$ & $i+j\leqslant p$ & $(p+1)(p+2)/2$ \\
+    Quadrangle (2D) & $[-1,1]^{2}$ & $0\leqslant i,j\leqslant p$ & $(p+1)^{2}$ \\
+    Tetrahedron (3D) & $\{(\xi,\eta,\zeta):\xi,\eta,\zeta\geqslant 0,\;\xi+\eta+\zeta\leqslant 1\}$ & $i+j+k\leqslant p$ & $(p+1)(p+2)(p+3)/6$ \\
+    Pyramid (3D) & $\{(\xi,\eta,\zeta):|\xi|,|\eta|\leqslant 1-\zeta,\;0\leqslant\zeta\leqslant 1\}$ & $0\leqslant k\leqslant p,\;0\leqslant i,j\leqslant p-k$ & $(p+1)(p+2)(2p+3)/6$ \\
+    Hexahedron (3D) & $[-1,1]^{3}$ & $0\leqslant i,j,k\leqslant p$ & $(p+1)^{3}$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The Gmsh Lagrange node distributions for 2D reference triangles and quadrangles of orders $p=1,2,3$ are illustrated in \autoref{fig:ref-elements-2d}, where primary vertices are numbered first, followed by edge nodes and interior nodes.
+
+\begin{figure}[!htb]
+  \centering
+  \begin{tikzpicture}[scale=1.9, every node/.style={font=\scriptsize}]
+    % Triangle P1
+    \begin{scope}[xshift=0cm]
+      \draw[-{Latex[length=4pt]},gray!65] (-0.1,0) -- (1.28,0) node[right,black]{$\xi$};
+      \draw[-{Latex[length=4pt]},gray!65] (0,-0.1) -- (0,1.28) node[above,black]{$\eta$};
+      \draw[thick,fill=blue!4] (0,0) -- (1,0) -- (0,1) -- cycle;
+      \foreach \x/\y/\lbl/\pos in {0/0/0/below left, 1/0/1/below right, 0/1/2/above left} {
+        \fill[blue!75!black] (\x,\y) circle (0.036);
+        \node[\pos=1pt] at (\x,\y) {$\lbl$};
+      }
+      \node[below=0.38cm] at (0.5,0) {Triangle $p=1$ ($N_{1}=3$)};
+    \end{scope}
+
+    % Triangle P2
+    \begin{scope}[xshift=2.3cm]
+      \draw[-{Latex[length=4pt]},gray!65] (-0.1,0) -- (1.28,0) node[right,black]{$\xi$};
+      \draw[-{Latex[length=4pt]},gray!65] (0,-0.1) -- (0,1.28) node[above,black]{$\eta$};
+      \draw[thick,fill=blue!4] (0,0) -- (1,0) -- (0,1) -- cycle;
+      \foreach \x/\y/\lbl/\pos in {0/0/0/below left, 1/0/1/below right, 0/1/2/above left,
+                                   0.5/0/3/below, 0.5/0.5/4/above right, 0/0.5/5/left} {
+        \fill[blue!75!black] (\x,\y) circle (0.036);
+        \node[\pos=1pt] at (\x,\y) {$\lbl$};
+      }
+      \node[below=0.38cm] at (0.5,0) {Triangle $p=2$ ($N_{2}=6$)};
+    \end{scope}
+
+    % Triangle P3
+    \begin{scope}[xshift=4.6cm]
+      \draw[-{Latex[length=4pt]},gray!65] (-0.1,0) -- (1.28,0) node[right,black]{$\xi$};
+      \draw[-{Latex[length=4pt]},gray!65] (0,-0.1) -- (0,1.28) node[above,black]{$\eta$};
+      \draw[thick,fill=blue!4] (0,0) -- (1,0) -- (0,1) -- cycle;
+      \foreach \x/\y/\lbl/\pos in {0/0/0/below left, 1/0/1/below right, 0/1/2/above left,
+                                   0.333/0/3/below, 0.667/0/4/below,
+                                   0.667/0.333/5/above right, 0.333/0.667/6/above right,
+                                   0/0.667/7/left, 0/0.333/8/left, 0.333/0.333/9/right} {
+        \fill[blue!75!black] (\x,\y) circle (0.036);
+        \node[\pos=1pt] at (\x,\y) {$\lbl$};
+      }
+      \node[below=0.38cm] at (0.5,0) {Triangle $p=3$ ($N_{3}=10$)};
+    \end{scope}
+
+    % Quadrangle P1
+    \begin{scope}[xshift=0.52cm, yshift=-2.05cm, scale=0.52]
+      \fill[blue!4] (-1,-1) rectangle (1,1);
+      \draw[-{Latex[length=4pt]},gray!55,dashed] (-1.25,0) -- (1.52,0) node[right,black]{$\xi$};
+      \draw[-{Latex[length=4pt]},gray!55,dashed] (0,-1.25) -- (0,1.52) node[above,black]{$\eta$};
+      \draw[thick] (-1,-1) rectangle (1,1);
+      \foreach \x/\y/\lbl/\pos in {-1/-1/0/below left, 1/-1/1/below right, 1/1/2/above right, -1/1/3/above left} {
+        \fill[blue!75!black] (\x,\y) circle (0.068);
+        \node[\pos=1pt] at (\x,\y) {$\lbl$};
+      }
+      \node[below=0.68cm] at (0,-1) {Quadrangle $p=1$ ($N_{1}=4$)};
+    \end{scope}
+
+    % Quadrangle P2
+    \begin{scope}[xshift=2.82cm, yshift=-2.05cm, scale=0.52]
+      \fill[blue!4] (-1,-1) rectangle (1,1);
+      \draw[-{Latex[length=4pt]},gray!55,dashed] (-1.25,0) -- (1.52,0) node[right,black]{$\xi$};
+      \draw[-{Latex[length=4pt]},gray!55,dashed] (0,-1.25) -- (0,1.52) node[above,black]{$\eta$};
+      \draw[thick] (-1,-1) rectangle (1,1);
+      \foreach \x/\y/\lbl/\pos in {-1/-1/0/below left, 1/-1/1/below right, 1/1/2/above right, -1/1/3/above left,
+                                   0/-1/4/below right, 1/0/5/above right, 0/1/6/above right, -1/0/7/above left, 0/0/8/above right} {
+        \fill[blue!75!black] (\x,\y) circle (0.068);
+        \node[\pos=1.5pt,inner sep=1pt] at (\x,\y) {$\lbl$};
+      }
+      \node[below=0.68cm] at (0,-1) {Quadrangle $p=2$ ($N_{2}=9$)};
+    \end{scope}
+
+    % Quadrangle P3
+    \begin{scope}[xshift=5.12cm, yshift=-2.05cm, scale=0.52]
+      \fill[blue!4] (-1,-1) rectangle (1,1);
+      \draw[-{Latex[length=4pt]},gray!55,dashed] (-1.25,0) -- (1.52,0) node[right,black]{$\xi$};
+      \draw[-{Latex[length=4pt]},gray!55,dashed] (0,-1.25) -- (0,1.52) node[above,black]{$\eta$};
+      \draw[thick] (-1,-1) rectangle (1,1);
+      \foreach \x/\y/\lbl/\pos in {-1/-1/0/below left, 1/-1/1/below right, 1/1/2/above right, -1/1/3/above left,
+                                   -0.333/-1/4/below, 0.333/-1/5/below,
+                                   1/-0.333/6/right, 1/0.333/7/right,
+                                   0.333/1/8/above, -0.333/1/9/above,
+                                   -1/0.333/10/left, -1/-0.333/11/left,
+                                   -0.333/-0.333/12/below left, 0.333/-0.333/13/below right,
+                                   0.333/0.333/14/above right, -0.333/0.333/15/above left} {
+        \fill[blue!75!black] (\x,\y) circle (0.068);
+        \node[\pos=1pt,inner sep=1pt] at (\x,\y) {$\lbl$};
+      }
+      \node[below=0.68cm] at (0,-1) {Quadrangle $p=3$ ($N_{3}=16$)};
+    \end{scope}
+  \end{tikzpicture}
+  \caption{Reference triangles and quadrangles with 0-based Gmsh Lagrange node numbering for $p=1,2,3$.}
+  \label{fig:ref-elements-2d}
+\end{figure}
+
+\subsection*{Tensor-Product Sliding-Interface Basis and Bergot Pyramid Space}
+
+The nodal Lagrange basis functions satisfy the Kronecker delta and partition-of-unity properties
+\begin{equation}
+  \phi_{i}^{p}(\bm{\xi}_{j})=\delta_{ij},\qquad \sum_{i=1}^{N_{p}}\phi_{i}^{p}(\bm{\xi})=1,\qquad 1\leqslant i,j\leqslant N_{p}.
+\end{equation}
+At fixed volume and face Gaussian quadrature points, all nodal basis values and reference gradients across every supported element family are queried directly from Gmsh during initialization (\texttt{src/Mesh/BasisFunction.cpp}). For three-dimensional \textbf{pyramid} elements, pure polynomials cannot simultaneously match the $\mathbb{Q}^{p}$ trace on the quadrilateral base and the $\mathbb{P}^{p}$ trace on the four triangular faces without introducing rational functions at the apex $\zeta=1$; Gmsh constructs the conforming Bergot rational-polynomial space\cite{bergotHigherorderFiniteElements2010}
+\begin{equation}
+  \label{eq:bergot-pyramid}
+  m_{ijk}(\xi,\eta,\zeta)=\xi^{i}\eta^{j}\zeta^{k}(1-\zeta)^{\max(i,j)-i-j},\qquad 0\leqslant k\leqslant p,\quad 0\leqslant i,j\leqslant p-k,
+\end{equation}
+which matches neighboring hexahedra on the quadrilateral base and tetrahedra on the triangular faces.
+
+For runtime evaluation at arbitrary reference coordinates $\bm{\xi}$ on non-conforming 1D \texttt{Line} and 2D \texttt{Quadrangle} sliding-interface faces (both on host and SYCL device), SubrosaDG avoids explicit Vandermonde matrix storage and inversion altogether. Because Gmsh places order-$p$ nodes on equispaced tensor-product coordinates $\xi_{k}=-1+2k/p$ ($k=0,\dots,p$), \texttt{Lagrange<PolynomialOrder>} (\texttt{src/Mesh/Polynomial.cpp}) evaluates the 1D basis functions and derivatives directly in division-free factored form with compile-time barycentric weights $w_{k}=\prod_{j\neq k}(\xi_{k}-\xi_{j})^{-1}$:
+\begin{equation}
+  \label{eq:tensor-lagrange}
+  \ell_{k}^{p}(\xi)=w_{k}\prod_{\substack{j=0\\j\neq k}}^{p}(\xi-\xi_{j}),\qquad
+  \dfrac{\mathrm{d}\ell_{k}^{p}}{\mathrm{d}\xi}(\xi)=w_{k}\sum_{\substack{m=0\\m\neq k}}^{p}\prod_{\substack{j=0\\j\neq k,m}}^{p}(\xi-\xi_{j}),
+\end{equation}
+computing both $\ell_{k}^{p}(\xi)$ and $(\ell_{k}^{p})'(\xi)$ simultaneously without division via the product rule (\texttt{Lagrange::\codebreak valueAnd\codebreak Derivative}). Each Gmsh face node $a\in\{0,\dots,N_{p}^{\mathrm{face}}-1\}$ maps to its 1D tensor indices $(\iota_{0}(a),\iota_{1}(a))$ via the precomputed table \texttt{AdjacencyElement\codebreak BasisFunction::\codebreak lagrange\_\codebreak tensor\_\codebreak index\_}, yielding $\phi_{a}^{p}(\xi,\eta)=\ell_{\iota_{0}(a)}^{p}(\xi)\,\ell_{\iota_{1}(a)}^{p}(\eta)$ (or $\phi_{a}^{p}(\xi)=\ell_{\iota_{0}(a)}^{p}(\xi)$ in 2D). On GPU devices, \texttt{Lagrange::selectValue} resolves the index lookup by unrolled scalar comparison rather than dynamic array indexing so the small 1D basis arrays remain strictly in registers with zero local-memory spills.
+
+\subsection*{Face-Trace Restriction Optimization}
+
+A key computational advantage of nodal Lagrange basis functions is their sparsity on element boundaries. On any face $e\subset\partial\hat{E}$, let $\mathcal{I}_{e}\subset\{1,\dots,N_{p}\}$ denote the index set of the $N_{p}^{\mathrm{face}}$ Lagrange nodes lying on $e$. Every basis function $\phi_{j}^{p}$ with $j\notin\mathcal{I}_{e}$ vanishes identically at every point $\bm{\xi}\in e$:
+\begin{equation}
+  \label{eq:face-trace-zero}
+  \phi_{j}^{p}(\bm{\xi})=0\quad\forall\bm{\xi}\in e,\;\forall j\notin\mathcal{I}_{e}.
+\end{equation}
+Therefore, evaluating the trace of $\mathbf{u}_{h}$ (or $\mathbf{w}_{h}$) at the $N_{q,e}$ quadrature points of face $e$ requires summing only over the face nodes $n\in\mathcal{I}_{e}$:
+\begin{equation}
+  \label{eq:face-trace-interp}
+  \mathbf{u}_{h}(\bm{\xi}_{q_{e}})=\sum_{a=1}^{N_{p}^{\mathrm{face}}}\mathbf{a}_{\mathcal{I}_{e}(a)}\,\phi_{\mathcal{I}_{e}(a)}^{p}(\bm{\xi}_{q_{e}}).
+\end{equation}
+Likewise, the surface flux integral $\int_{e}\phi_{i}^{p}\mathbf{h}\,\mathrm{d}\sigma$ is nonzero only for $i\in\mathcal{I}_{e}$, reducing both face interpolation and surface residual projection from $O(N_{p}N_{q,e})$ to $O(N_{p}^{\mathrm{face}}N_{q,e})$ operations and minimizing memory footprint in the precomputed face basis array.
