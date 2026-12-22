@@ -13,12 +13,17 @@
 #ifndef SUBROSA_DG_CPP_
 #define SUBROSA_DG_CPP_
 
+#ifndef EIGEN_STACK_ALLOCATION_LIMIT
 #define EIGEN_STACK_ALLOCATION_LIMIT 0
+#endif
+
+#ifndef EIGEN_DONT_PARALLELIZE
 #define EIGEN_DONT_PARALLELIZE
+#endif
 
 #include <Eigen/Geometry>
-#include <eigen3/unsupported/Eigen/CXX11/Tensor>
 #include <filesystem>
+#include <unsupported/Eigen/CXX11/Tensor>
 
 // clang-format off
 

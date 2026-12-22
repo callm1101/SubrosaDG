@@ -68,6 +68,9 @@ struct System {
   {
     this->command_line_.initializeMesh(mesh_file_path);
     if constexpr (SimulationControl::kInitialCondition == InitialConditionEnum::Function) {
+      if (mesh_file_path.has_parent_path()) {
+        std::filesystem::create_directories(mesh_file_path.parent_path());
+      }
       generate_mesh_function(mesh_file_path);
     }
     this->mesh_.initializeMesh(mesh_file_path);
@@ -85,6 +88,9 @@ struct System {
     gmsh::merge(previous_mesh_file_path);
     gmsh::model::mesh::setOrder(SimulationControl::kPolynomialOrder);
     gmsh::model::mesh::optimize("HighOrder");
+    if (mesh_file_path.has_parent_path()) {
+      std::filesystem::create_directories(mesh_file_path.parent_path());
+    }
     gmsh::write(mesh_file_path);
     this->mesh_.initializeMesh(mesh_file_path);
   }

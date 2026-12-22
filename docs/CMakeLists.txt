@@ -1,6 +1,6 @@
 #[[
 # @file CMakeLists.txt
-# @brief The CMakeLists file for the documents.
+# @brief Build configuration for SubrosaDG documents.
 #
 # @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
 # @date 2023-07-24
@@ -10,11 +10,11 @@
 # SubrosaDG is free software and is distributed under the MIT license.
 #]]
 
-cmake_minimum_required(VERSION 3.31)
-
-project(subrosa_dg_docs LANGUAGES NONE)
-
-set(LATEX_COMPILER_FLAGS "-interaction=batchmode -file-line-error -halt-on-error -no-shell-escape")
-string(REPLACE " " ";" LATEX_COMPILER_FLAGS ${LATEX_COMPILER_FLAGS})
+set(LATEX_COMPILER_FLAGS
+    -interaction=batchmode
+    -file-line-error
+    -halt-on-error
+    -no-shell-escape
+)
 
 add_subdirectory(develop-note)

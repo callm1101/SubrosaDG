@@ -2,8 +2,13 @@
 # clang-format -i --style=file <file>
 Language: Cpp
 BasedOnStyle: Google
+Standard: Latest
 IndentCaseLabels: false
 PointerAlignment: Left
 DerivePointerAlignment: false
-AlwaysBreakTemplateDeclarations: true
+AlwaysBreakTemplateDeclarations: Yes
+RequiresClausePosition: OwnLine
+BreakBeforeConceptDeclarations: Always
+SortIncludes: CaseSensitive
+IncludeBlocks: Regroup
 ColumnLimit: 120

@@ -2,130 +2,346 @@
     "version": 9,
     "cmakeMinimumRequired": {
         "major": 3,
-        "minor": 30,
+        "minor": 31,
         "patch": 0
     },
     "configurePresets": [
         {
-            "name": "Base",
+            "name": "base",
             "hidden": true,
             "generator": "Ninja",
-            "binaryDir": "${sourceDir}/build",
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            },
             "cacheVariables": {
                 "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+                "VCPKG_INSTALLED_DIR": "${sourceDir}/build/vcpkg_installed",
+                "VCPKG_HOST_TRIPLET": "x64-linux-static",
+                "VCPKG_TARGET_TRIPLET": "x64-linux-static",
+                "CMAKE_CXX_COMPILER": "/opt/intel/oneapi/compiler/latest/bin/icpx",
+                "CMAKE_EXPORT_COMPILE_COMMANDS": true,
                 "CMAKE_BUILD_TYPE": "Debug",
+                "SUBROSA_DG_BACKEND": "CPU",
                 "SUBROSA_DG_DEVELOP": false,
-                "SUBROSA_DG_SYCL": false,
-                "SUBROSA_DG_CUDA": false,
-                "SUBROSA_DG_ROCM": false,
                 "SUBROSA_DG_BUILD_EXAMPLES": false,
                 "SUBROSA_DG_BUILD_DOCS": false
             }
         },
         {
-            "name": "Build develop in debug",
-            "displayName": "Build develop in debug",
-            "description": "Build develop in debug",
-            "inherits": "Base",
+            "name": "develop-debug",
+            "displayName": "Develop Debug (SYCL CPU)",
+            "description": "Build develop target in Debug mode on spir64_x86_64 CPU SYCL target",
+            "inherits": "base",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug",
-                "SUBROSA_DG_GPU": false,
+                "SUBROSA_DG_BACKEND": "SYCL_CPU",
                 "SUBROSA_DG_DEVELOP": true
             }
         },
         {
-            "name": "Build examples in debug",
-            "displayName": "Build examples in debug",
-            "description": "Build examples in debug",
-            "inherits": "Base",
+            "name": "cpu-debug",
+            "displayName": "CPU Debug",
+            "description": "Build develop and examples in Debug mode on CPU",
+            "inherits": "base",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug",
-                "SUBROSA_DG_GPU": false,
+                "SUBROSA_DG_BACKEND": "CPU",
                 "SUBROSA_DG_DEVELOP": true,
                 "SUBROSA_DG_BUILD_EXAMPLES": true
             }
         },
         {
-            "name": "Build examples in Device debug",
-            "displayName": "Build examples in Device debug",
-            "description": "Build examples in Device debug",
-            "inherits": "Base",
+            "name": "device-debug",
+            "displayName": "Device Debug (SYCL CPU)",
+            "description": "Debug GPU device kernels on spir64_x86_64 CPU SYCL target",
+            "inherits": "base",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug",
-                "SUBROSA_DG_GPU": true,
+                "SUBROSA_DG_BACKEND": "SYCL_CPU",
                 "SUBROSA_DG_DEVELOP": true,
                 "SUBROSA_DG_BUILD_EXAMPLES": true
             }
         },
         {
-            "name": "Build examples in release with debug info",
-            "displayName": "Build examples in release with debug info",
-            "description": "Build examples in release with debug info",
-            "inherits": "Base",
+            "name": "cpu-relwithdebinfo",
+            "displayName": "CPU RelWithDebInfo",
+            "description": "Build examples with optimization and debug info on CPU",
+            "inherits": "base",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-                "SUBROSA_DG_GPU": false,
+                "SUBROSA_DG_BACKEND": "CPU",
                 "SUBROSA_DG_BUILD_EXAMPLES": true
             }
         },
         {
-            "name": "Build examples in release",
-            "displayName": "Build examples in release",
-            "description": "Build examples in release",
-            "inherits": "Base",
+            "name": "cpu-release",
+            "displayName": "CPU Release",
+            "description": "Build examples in Release mode on CPU",
+            "inherits": "base",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release",
-                "SUBROSA_DG_GPU": false,
+                "SUBROSA_DG_BACKEND": "CPU",
                 "SUBROSA_DG_BUILD_EXAMPLES": true
             }
         },
         {
-            "name": "Build examples in SYCL release",
-            "displayName": "Build examples in SYCL release",
-            "description": "Build examples in SYCL release",
-            "inherits": "Base",
+            "name": "sycl-release",
+            "displayName": "SYCL Release (Intel GPU)",
+            "description": "Build examples in Release mode for Intel GPU",
+            "inherits": "base",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release",
-                "SUBROSA_DG_SYCL": true,
+                "SUBROSA_DG_BACKEND": "SYCL",
                 "SUBROSA_DG_SYCL_ARCH": "bmg_g21",
                 "SUBROSA_DG_BUILD_EXAMPLES": true
             }
         },
         {
-            "name": "Build examples in CUDA release",
-            "displayName": "Build examples in CUDA release",
-            "description": "Build examples in CUDA release",
-            "inherits": "Base",
+            "name": "cuda-release",
+            "displayName": "CUDA Release (NVIDIA GPU)",
+            "description": "Build examples in Release mode for NVIDIA GPU",
+            "inherits": "base",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release",
-                "SUBROSA_DG_CUDA": true,
+                "SUBROSA_DG_BACKEND": "CUDA",
                 "SUBROSA_DG_CUDA_ARCH": "sm_89",
                 "SUBROSA_DG_BUILD_EXAMPLES": true
             }
         },
         {
-            "name": "Build examples in ROCm release",
-            "displayName": "Build examples in ROCm release",
-            "description": "Build examples in ROCm release",
-            "inherits": "Base",
+            "name": "rocm-release",
+            "displayName": "ROCm Release (AMD GPU)",
+            "description": "Build examples in Release mode for AMD GPU",
+            "inherits": "base",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release",
-                "SUBROSA_DG_ROCM": true,
+                "SUBROSA_DG_BACKEND": "ROCM",
                 "SUBROSA_DG_ROCM_ARCH": "gfx1010",
                 "SUBROSA_DG_BUILD_EXAMPLES": true
             }
         },
         {
-            "name": "Build docs",
-            "displayName": "Build docs",
-            "description": "Build docs",
-            "inherits": "Base",
+            "name": "docs",
+            "displayName": "Docs",
+            "description": "Configure Doxygen API documentation and XeLaTeX develop notes",
+            "inherits": "base",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug",
-                "SUBROSA_DG_GPU": false,
+                "SUBROSA_DG_BACKEND": "CPU",
                 "SUBROSA_DG_BUILD_DOCS": true,
                 "SUBROSA_DG_DEVELOP": true
             }
+        },
+        {
+            "name": "cpu-asan",
+            "displayName": "CPU ASan + UBSan",
+            "description": "Build develop and examples in Debug mode with AddressSanitizer and UBSan",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "SUBROSA_DG_BACKEND": "CPU",
+                "SUBROSA_DG_DEVELOP": true,
+                "SUBROSA_DG_BUILD_EXAMPLES": true,
+                "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer",
+                "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined"
+            }
+        }
+    ],
+    "buildPresets": [
+        {
+            "name": "develop-debug",
+            "displayName": "Build Develop Debug (SYCL CPU)",
+            "configurePreset": "develop-debug"
+        },
+        {
+            "name": "cpu-debug",
+            "displayName": "Build CPU Debug",
+            "configurePreset": "cpu-debug"
+        },
+        {
+            "name": "device-debug",
+            "displayName": "Build Device Debug (SYCL CPU)",
+            "configurePreset": "device-debug"
+        },
+        {
+            "name": "cpu-relwithdebinfo",
+            "displayName": "Build CPU RelWithDebInfo",
+            "configurePreset": "cpu-relwithdebinfo"
+        },
+        {
+            "name": "cpu-release",
+            "displayName": "Build CPU Release",
+            "configurePreset": "cpu-release"
+        },
+        {
+            "name": "sycl-release",
+            "displayName": "Build SYCL Release",
+            "configurePreset": "sycl-release"
+        },
+        {
+            "name": "cuda-release",
+            "displayName": "Build CUDA Release",
+            "configurePreset": "cuda-release"
+        },
+        {
+            "name": "rocm-release",
+            "displayName": "Build ROCm Release",
+            "configurePreset": "rocm-release"
+        },
+        {
+            "name": "docs",
+            "displayName": "Build Docs",
+            "configurePreset": "docs"
+        },
+        {
+            "name": "cpu-asan",
+            "displayName": "Build CPU ASan + UBSan",
+            "configurePreset": "cpu-asan"
+        }
+    ],
+    "workflowPresets": [
+        {
+            "name": "develop-debug",
+            "displayName": "Configure & Build Develop Debug (SYCL CPU)",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "develop-debug"
+                },
+                {
+                    "type": "build",
+                    "name": "develop-debug"
+                }
+            ]
+        },
+        {
+            "name": "cpu-debug",
+            "displayName": "Configure & Build CPU Debug",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "cpu-debug"
+                },
+                {
+                    "type": "build",
+                    "name": "cpu-debug"
+                }
+            ]
+        },
+        {
+            "name": "device-debug",
+            "displayName": "Configure & Build Device Debug (SYCL CPU)",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "device-debug"
+                },
+                {
+                    "type": "build",
+                    "name": "device-debug"
+                }
+            ]
+        },
+        {
+            "name": "cpu-relwithdebinfo",
+            "displayName": "Configure & Build CPU RelWithDebInfo",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "cpu-relwithdebinfo"
+                },
+                {
+                    "type": "build",
+                    "name": "cpu-relwithdebinfo"
+                }
+            ]
+        },
+        {
+            "name": "cpu-release",
+            "displayName": "Configure & Build CPU Release",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "cpu-release"
+                },
+                {
+                    "type": "build",
+                    "name": "cpu-release"
+                }
+            ]
+        },
+        {
+            "name": "sycl-release",
+            "displayName": "Configure & Build SYCL Release",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "sycl-release"
+                },
+                {
+                    "type": "build",
+                    "name": "sycl-release"
+                }
+            ]
+        },
+        {
+            "name": "cuda-release",
+            "displayName": "Configure & Build CUDA Release",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "cuda-release"
+                },
+                {
+                    "type": "build",
+                    "name": "cuda-release"
+                }
+            ]
+        },
+        {
+            "name": "rocm-release",
+            "displayName": "Configure & Build ROCm Release",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "rocm-release"
+                },
+                {
+                    "type": "build",
+                    "name": "rocm-release"
+                }
+            ]
+        },
+        {
+            "name": "docs",
+            "displayName": "Configure & Build Docs",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "docs"
+                },
+                {
+                    "type": "build",
+                    "name": "docs"
+                }
+            ]
+        },
+        {
+            "name": "cpu-asan",
+            "displayName": "Configure & Build CPU ASan + UBSan",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "cpu-asan"
+                },
+                {
+                    "type": "build",
+                    "name": "cpu-asan"
+                }
+            ]
         }
     ]
 }

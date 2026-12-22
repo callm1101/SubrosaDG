@@ -1,7 +1,6 @@
 If:
   PathMatch: [
     build/.*,
-    libs/.*,
   ]
 CompileFlags:
   Remove: [
@@ -14,9 +13,11 @@ Diagnostics:
 ---
 
 CompileFlags:
-  # clangd parses the source without generating device binaries.
+  # clangd parses the source without generating device binaries or running IPO.
   Remove: [
     -fsycl-targets=*,
+    -ipo,
+    -Rno-debug-disables-optimization,
   ]
 Completion:
   ArgumentLists: Delimiters
