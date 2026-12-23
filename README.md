@@ -31,12 +31,9 @@ SubrosaDG is an open-source computational fluid dynamics (CFD) solver built on t
       <sub>Hybrid Tet/Pyr/Hex · ALE Sliding Interface · Weakly Compressible NS (BR2 + SSPRK3)</sub>
     </td>
     <td align="center" width="50%">
-      <!-- Replace with MP4/GIF/PNG for examples/rayleighbenard_2d_incns.cpp -->
-      <br />
-      <em>[ Animation / Image Placeholder: 2D Rayleigh–Bénard Thermal Convection ]</em>
-      <br /><br />
+      <img src="https://github.com/user-attachments/assets/d154d780-764a-4140-a729-ab226e1a2164" alt="2D Rayleigh–Bénard Thermal Convection (P5 Spectral DNS, Temperature Field)" width="100%" /><br />
       <strong>2D Rayleigh–Bénard Convection</strong> (<a href="examples/rayleighbenard_2d_incns.cpp"><code>rayleighbenard_2d_incns.cpp</code></a>)<br />
-      <sub>2D P4 Spectral DNS · Ra = 10⁸, Pr = 0.71 · Boussinesq Buoyancy (TRRS + BR2)</sub>
+      <sub>2D P5 Spectral DNS · Temperature Field · Ra = 10⁸, Pr = 0.71 · Boussinesq (TRRS + BR2)</sub>
     </td>
   </tr>
   <tr>
