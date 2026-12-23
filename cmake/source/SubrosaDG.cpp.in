@@ -2,23 +2,28 @@
  * @file SubrosaDG.cpp
  * @brief The main head file of SubrosaDG project.
  *
- * @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
+ * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2022-11-01
  *
  * @version 0.1.0
- * @copyright Copyright (c) 2022 - 2026 by SubrosaDG developers. All rights reserved.
+ * @copyright Copyright (c) 2022 - 2027 by SubrosaDG developers. All rights reserved.
  * SubrosaDG is free software and is distributed under the MIT license.
  */
 
 #ifndef SUBROSA_DG_CPP_
 #define SUBROSA_DG_CPP_
 
+#ifndef EIGEN_STACK_ALLOCATION_LIMIT
 #define EIGEN_STACK_ALLOCATION_LIMIT 0
+#endif
+
+#ifndef EIGEN_DONT_PARALLELIZE
 #define EIGEN_DONT_PARALLELIZE
+#endif
 
 #include <Eigen/Geometry>
-#include <eigen3/unsupported/Eigen/CXX11/Tensor>
 #include <filesystem>
+#include <unsupported/Eigen/CXX11/Tensor>
 
 // clang-format off
 

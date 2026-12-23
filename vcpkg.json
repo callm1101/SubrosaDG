@@ -1,7 +1,7 @@
 {
     "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
     "name": "subrosadg",
-    "version": "0.1.0",
+    "version-semver": "0.1.0",
     "description": [
         "A pure template discontinuous Galerkin method project."
     ],
@@ -9,7 +9,6 @@
     "license": "MIT",
     "dependencies": [
         "eigen3",
-        "fmt",
         "gmsh",
         "lz4",
         "magic-enum",

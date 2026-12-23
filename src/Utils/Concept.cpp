@@ -2,20 +2,25 @@
  * @file Concept.cpp
  * @brief The header file of SubrosaDG concept.
  *
- * @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
+ * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2023-11-07
  *
  * @version 0.1.0
- * @copyright Copyright (c) 2022 - 2026 by SubrosaDG developers. All rights reserved.
+ * @copyright Copyright (c) 2022 - 2027 by SubrosaDG developers. All rights reserved.
  * SubrosaDG is free software and is distributed under the MIT license.
  */
 
 #ifndef SUBROSA_DG_CONCEPT_CPP_
 #define SUBROSA_DG_CONCEPT_CPP_
 
+#include <concepts>
+
 #include "Utils/Enum.cpp"
 
 namespace SubrosaDG {
+
+template <typename T>
+concept ArithmeticScalar = std::integral<T> || std::floating_point<T>;
 
 template <typename ElementTrait>
 concept Is0dElement = ElementTrait::kElementType == ElementEnum::Point;
@@ -79,9 +84,9 @@ concept IsIncompressible = EquationModelType == EquationModelEnum::Incompressibl
                            EquationModelType == EquationModelEnum::IncompressibleNS;
 
 bool isWall(const BoundaryConditionEnum boundary_condition_type) {
-  return boundary_condition_type == BoundaryConditionEnum::IsoThermalNonSlipWall ||
-         boundary_condition_type == BoundaryConditionEnum::AdiabaticSlipWall ||
-         boundary_condition_type == BoundaryConditionEnum::AdiabaticNonSlipWall;
+  using enum BoundaryConditionEnum;
+  return boundary_condition_type == IsoThermalNonSlipWall || boundary_condition_type == AdiabaticSlipWall ||
+         boundary_condition_type == AdiabaticNonSlipWall;
 }
 
 }  // namespace SubrosaDG

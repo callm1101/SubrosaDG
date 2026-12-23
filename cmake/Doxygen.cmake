@@ -1,25 +1,59 @@
 #[[
 # @file Doxygen.cmake
-# @brief The cmake file for generate doxygen document.
+# @brief Generate API documentation with CMake's built-in doxygen_add_docs().
 #
-# @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
+# @author Yufei.Liu, Calm.Liu@outlook.com
 # @date 2022-11-01
 #
 # @version 0.1.0
-# @copyright Copyright (c) 2022 - 2026 by SubrosaDG developers. All rights reserved.
+# @copyright Copyright (c) 2022 - 2027 by SubrosaDG developers. All rights reserved.
 # SubrosaDG is free software and is distributed under the MIT license.
 #]]
 
-set(DOXYGEN_IN "${PROJECT_SOURCE_DIR}/docs/doxyfile.in")
-set(DOXYGEN_OUT "${CMAKE_CURRENT_BINARY_DIR}/doxyfile")
+set(DOXYGEN_PROJECT_NAME "SubrosaDG")
+set(DOXYGEN_PROJECT_NUMBER "${SUBROSA_DG_VERSION_STRING}")
+set(DOXYGEN_PROJECT_BRIEF "A discontinuous galerkin method project.")
+set(DOXYGEN_PROJECT_LOGO "${PROJECT_SOURCE_DIR}/docs/assets/subrosadg-logo.png")
+set(DOXYGEN_PROJECT_ICON "${PROJECT_SOURCE_DIR}/docs/assets/subrosadg-logo.png")
+set(DOXYGEN_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/docs/doxygen")
 
-configure_file(${DOXYGEN_IN} ${DOXYGEN_OUT} @ONLY)
+set(DOXYGEN_TAB_SIZE 2)
+set(DOXYGEN_NUM_PROC_THREADS ${NUMBER_OF_PHYSICAL_CORES})
 
-file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/docs/doxygen)
+set(DOXYGEN_EXTRACT_ALL YES)
+set(DOXYGEN_EXTRACT_PRIVATE YES)
+set(DOXYGEN_EXTRACT_PRIV_VIRTUAL YES)
+set(DOXYGEN_EXTRACT_STATIC YES)
+set(DOXYGEN_HIDE_UNDOC_NAMESPACES YES)
+set(DOXYGEN_RECURSIVE YES)
 
-add_custom_target(doxygen-doc ALL
-    COMMAND ${DOXYGEN_EXECUTABLE} ${DOXYGEN_OUT}
-    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+set(DOXYGEN_USE_MDFILE_AS_MAINPAGE "${PROJECT_SOURCE_DIR}/README.md")
+set(DOXYGEN_HTML_EXTRA_STYLESHEET "${PROJECT_SOURCE_DIR}/utils/doxygen-awesome-css/doxygen-awesome.css")
+set(DOXYGEN_DISABLE_INDEX YES)
+set(DOXYGEN_GENERATE_TREEVIEW YES)
+set(DOXYGEN_HTML_FORMULA_FORMAT svg)
+set(DOXYGEN_GENERATE_LATEX NO)
+
+set(DOXYGEN_MACRO_EXPANSION YES)
+set(DOXYGEN_PREDEFINED ${SUBROSA_DG_DOXYGEN_PREDEFINED})
+
+set(DOXYGEN_DOT_NUM_THREADS ${NUMBER_OF_PHYSICAL_CORES})
+set(DOXYGEN_UML_LOOK YES)
+set(DOXYGEN_DOT_UML_DETAILS YES)
+set(DOXYGEN_TEMPLATE_RELATIONS YES)
+set(DOXYGEN_CALL_GRAPH YES)
+set(DOXYGEN_CALLER_GRAPH YES)
+set(DOXYGEN_DOT_IMAGE_FORMAT svg)
+set(DOXYGEN_INTERACTIVE_SVG YES)
+
+file(MAKE_DIRECTORY "${DOXYGEN_OUTPUT_DIRECTORY}")
+
+doxygen_add_docs(doxygen-doc
+    ${SUBROSA_DG_SOURCES}
+    ${SUBROSA_DG_GENERATED_HEADERS}
+    "${PROJECT_SOURCE_DIR}/README.md"
+    ALL
+    USE_STAMP_FILE
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
     COMMENT "Generating API documentation with doxygen"
-    VERBATIM
 )

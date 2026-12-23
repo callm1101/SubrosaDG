@@ -1,12 +1,12 @@
 /**
  * @file delta_3d_cns.cpp
- * @brief The main file of SubrosaDG delta_2d_ns.
+ * @brief The main file of SubrosaDG delta_3d_ns.
  *
- * @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
+ * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2024-06-13
  *
  * @version 0.1.0
- * @copyright Copyright (c) 2022 - 2026 by SubrosaDG developers. All rights reserved.
+ * @copyright Copyright (c) 2022 - 2027 by SubrosaDG developers. All rights reserved.
  * SubrosaDG is free software and is distributed under the MIT license.
  */
 
@@ -36,13 +36,13 @@ inline const std::string kExampleName{"delta_3d_cns"};
 inline const std::filesystem::path kExampleDirectory{SubrosaDG::kProjectSourceDirectory / "build/out" / kExampleName};
 
 using SimulationControl = SubrosaDG::SimulationControl<
-    SubrosaDG::SolveControl<SubrosaDG::DimensionEnum::D3, SubrosaDG::PolynomialOrderEnum::P1,
+    SubrosaDG::SolveControl<SubrosaDG::DimensionEnum::D3, SubrosaDG::PolynomialOrderEnum::P3,
                             SubrosaDG::BoundaryTimeEnum::Steady, SubrosaDG::SourceTermEnum::None>,
     SubrosaDG::NumericalControl<SubrosaDG::MeshModelEnum::Hexahedron, SubrosaDG::InitialConditionEnum::Function,
                                 SubrosaDG::TimeIntegrationEnum::SSPRK3>,
     SubrosaDG::CompressibleNSVariable<SubrosaDG::ThermodynamicModelEnum::Constant,
                                       SubrosaDG::EquationOfStateEnum::IdealGas, SubrosaDG::TransportModelEnum::Constant,
-                                      SubrosaDG::ConvectiveFluxEnum::HLLC, SubrosaDG::ViscousFluxEnum::BR2>>;
+                                      SubrosaDG::ConvectiveFluxEnum::LaxFriedrichs, SubrosaDG::ViscousFluxEnum::BR2>>;
 
 template <typename SimulationControl>
 inline void SubrosaDG::InitialCondition<SimulationControl>::computePrimitiveFromCoordinate(
@@ -75,7 +75,8 @@ int main(int argc, char* argv[]) {
   system.setViewConfig(kExampleDirectory, kExampleName);
   system.addViewVariable({SubrosaDG::ViewVariableEnum::Density, SubrosaDG::ViewVariableEnum::Velocity,
                           SubrosaDG::ViewVariableEnum::Pressure, SubrosaDG::ViewVariableEnum::Temperature,
-                          SubrosaDG::ViewVariableEnum::MachNumber, SubrosaDG::ViewVariableEnum::Vorticity});
+                          SubrosaDG::ViewVariableEnum::MachNumber, SubrosaDG::ViewVariableEnum::Vorticity,
+                          SubrosaDG::ViewVariableEnum::QCriterion, SubrosaDG::ViewVariableEnum::Lambda2});
   system.synchronize();
   system.solve();
   system.view();
@@ -83,763 +84,242 @@ int main(int argc, char* argv[]) {
 }
 
 void generateGeometry() {
-  constexpr double kZ = 0.024416137;
-  const double tan15 = std::tan(15 * SubrosaDG::kPi / 180);
-  const double sqrt3 = std::sqrt(3);
-  Eigen::Matrix<double, 5, 5, Eigen::RowMajor> coordinate_x;
-  Eigen::Matrix<double, 4, 5, Eigen::RowMajor> coordinate_y;
-  Eigen::Vector<double, 4> coordinate_z;
-  // clang-format off
-  coordinate_x << -5.0, 0.0,                       0.0, 0.0,                      5.0,
-                  -5.0, -tan15 / 2.0 + sqrt3 * kZ, 0.0, tan15 / 2.0 - sqrt3 * kZ, 5.0,
-                  -5.0, -tan15 + sqrt3 * kZ,       0.0, tan15 - sqrt3 * kZ,       5.0,
-                  -5.0, -tan15 / 2.0,              0.0, tan15 / 2.0,              5.0,
-                  -5.0, -tan15,                    0.0, tan15,                    5.0;
-  coordinate_y << -5.0, sqrt3 * kZ / tan15, 0.5, 1.0, 10.0,
-                  -5.0, sqrt3 * kZ / tan15, 0.6, 1.0, 10.0,
-                  -5.0, 0.0,                0.5, 1.0, 10.0,
-                  -5.0, 0.0,                0.6, 1.0, 10.0;
-  coordinate_z << -5.0, -kZ, 0.0, 5.0;
-  // clang-format on
+  // S_ref = tan(15 deg) = 0.2679491924
+  constexpr double kWingThickness = 0.024416137;
+  constexpr double kFarfieldHalfWidth = 5.0;
+  constexpr double kFarfieldInlet = -5.0;
+  constexpr double kFarfieldOutlet = 10.0;
+  constexpr double kFarfieldHalfHeight = 5.0;
+  constexpr int kOutboardCells = 14;
+  constexpr int kUpstreamCells = 10;
+  constexpr int kHalfSpanCells = 14;
+  constexpr int kRearChordCells = 12;
+  constexpr int kWakeCells = 30;
+  constexpr int kNormalCells = 24;
+  constexpr int kThicknessCells = 4;
+  constexpr double kOutboardProgression = 1.43;
+  constexpr double kUpstreamProgression = 1.55;
+  // The apex patch shares the spanwise grading. Uniform spacing avoids clustering at the beveled nose.
+  constexpr double kHalfSpanProgression = 1.0;
+  constexpr double kRearChordProgression = 1.15;
+  constexpr double kWakeProgression = 1.195;
+  constexpr double kNormalProgression = 1.265;
+  const double half_span = std::tan(15.0 * std::numbers::pi_v<double> / 180.0);
+  const double bevel_offset = std::numbers::sqrt3_v<double> * kWingThickness;
+  const Eigen::Vector<double, 4> point_coordinate_z{-kFarfieldHalfHeight, -kWingThickness, 0.0, kFarfieldHalfHeight};
+
+  // Logical (ix, iy, layer) grid of 5 x 5 x 4 stations. On the inlet/apex rows (iy < 2),
+  // ix = 1 and ix = 3 alias the centerline ix = 2 so the nose forms a single apex block.
   Eigen::Tensor<int, 3> point_tag(5, 5, 4);
   Eigen::Tensor<int, 3> line_x_tag(4, 5, 4);
-  Eigen::Tensor<int, 3> line_y_tag(4, 5, 4);
-  Eigen::Tensor<int, 3> line_z_tag(3, 5, 5);
-  Eigen::Tensor<int, 3> curve_loop_x_tag(5, 4, 4);
-  Eigen::Tensor<int, 3> curve_loop_y_tag(4, 3, 5);
-  Eigen::Tensor<int, 3> curve_loop_z_tag(3, 4, 5);
-  Eigen::Tensor<int, 3> surface_filling_x_tag(5, 4, 4);
-  Eigen::Tensor<int, 3> surface_filling_y_tag(4, 3, 5);
-  Eigen::Tensor<int, 3> surface_filling_z_tag(3, 4, 5);
-  Eigen::Tensor<int, 3> surface_loop_tag(5, 4, 3);
-  Eigen::Tensor<int, 3> volume_tag(5, 4, 3);
+  Eigen::Tensor<int, 3> line_y_tag(5, 4, 4);
+  Eigen::Tensor<int, 3> line_z_tag(5, 5, 3);
+  Eigen::Tensor<int, 3> surface_xy_tag(4, 4, 4);
+  Eigen::Tensor<int, 3> surface_xz_tag(4, 5, 3);
+  Eigen::Tensor<int, 3> surface_yz_tag(5, 4, 3);
   std::array<std::vector<int>, 3> physical_group_tag;
   gmsh::model::add("delta_3d");
-  for (int i = 0; i < 4; i++) {
-    if (i < 2) {
-      for (int j = 0; j < 5; j++) {
-        if (j < 2) {
-          for (int k = 0; k < 5; k++) {
-            if (k == 1 || k == 3) {
-              continue;
-            }
-            point_tag(k, j, i) = gmsh::model::geo::addPoint(coordinate_x(0, k), coordinate_y(0, j), coordinate_z(i));
-          }
-          point_tag(1, j, i) = point_tag(2, j, i);
-          point_tag(3, j, i) = point_tag(2, j, i);
-        } else if (j == 2) {
-          for (int k = 0; k < 5; k++) {
-            if (k == 2) {
-              point_tag(k, j, i) = gmsh::model::geo::addPoint(coordinate_x(1, k), coordinate_y(1, j), coordinate_z(i));
-            } else {
-              point_tag(k, j, i) = gmsh::model::geo::addPoint(coordinate_x(1, k), coordinate_y(0, j), coordinate_z(i));
-            }
-          }
-        } else {
-          for (int k = 0; k < 5; k++) {
-            point_tag(k, j, i) = gmsh::model::geo::addPoint(coordinate_x(2, k), coordinate_y(0, j), coordinate_z(i));
-          }
-        }
-      }
-    } else {
-      for (int j = 0; j < 5; j++) {
-        if (j < 2) {
-          for (int k = 0; k < 5; k++) {
-            if (k == 1 || k == 3) {
-              continue;
-            }
-            point_tag(k, j, i) = gmsh::model::geo::addPoint(coordinate_x(0, k), coordinate_y(2, j), coordinate_z(i));
-          }
-          point_tag(1, j, i) = point_tag(2, j, i);
-          point_tag(3, j, i) = point_tag(2, j, i);
-        } else if (j == 2) {
-          for (int k = 0; k < 5; k++) {
-            if (k == 2) {
-              point_tag(k, j, i) = gmsh::model::geo::addPoint(coordinate_x(3, k), coordinate_y(3, j), coordinate_z(i));
-            } else {
-              point_tag(k, j, i) = gmsh::model::geo::addPoint(coordinate_x(3, k), coordinate_y(2, j), coordinate_z(i));
-            }
-          }
-        } else {
-          for (int k = 0; k < 5; k++) {
-            point_tag(k, j, i) = gmsh::model::geo::addPoint(coordinate_x(4, k), coordinate_y(2, j), coordinate_z(i));
-          }
-        }
-      }
-    }
-  }
-  for (int i = 0; i < 4; i++) {
-    for (int j = 0; j < 5; j++) {
-      if (j < 2) {
-        for (int k = 0; k < 4; k++) {
-          if (k == 1 || k == 2) {
-            continue;
-          }
-          line_x_tag(k, j, i) = gmsh::model::geo::addLine(point_tag(k, j, i), point_tag(k + 1, j, i));
-        }
-      } else {
-        for (int k = 0; k < 4; k++) {
-          line_x_tag(k, j, i) = gmsh::model::geo::addLine(point_tag(k, j, i), point_tag(k + 1, j, i));
-        }
-      }
-    }
-  }
-  for (int i = 0; i < 4; i++) {
-    for (int j = 0; j < 5; j++) {
-      if (j == 2) {
-        for (int k = 0; k < 4; k++) {
-          if (k == 1) {
-            continue;
-          }
-          line_y_tag(k, j, i) = gmsh::model::geo::addLine(point_tag(j, k, i), point_tag(j, k + 1, i));
-        }
-      } else if (j == 1 || j == 3) {
-        for (int k = 0; k < 4; k++) {
-          if (k == 0) {
-            continue;
-          }
-          line_y_tag(k, j, i) = gmsh::model::geo::addLine(point_tag(j, k, i), point_tag(j, k + 1, i));
-        }
-      } else {
-        for (int k = 0; k < 4; k++) {
-          line_y_tag(k, j, i) = gmsh::model::geo::addLine(point_tag(j, k, i), point_tag(j, k + 1, i));
-        }
-      }
-    }
-  }
-  for (int i = 0; i < 5; i++) {
-    if (i == 0 || i == 1) {
-      for (int j = 0; j < 5; j++) {
-        if (j == 1 || j == 3) {
+
+  for (int layer = 0; layer < 4; layer++) {
+    // On the lower skin the leading edge is inset by sqrt(3) * thickness at fixed y.
+    const double offset = layer < 2 ? bevel_offset : 0.0;
+    const double apex_y = offset / half_span;
+    const double mid_x = 0.5 * half_span - offset;
+    const double tip_x = half_span - offset;
+    Eigen::Matrix<double, 5, 5, Eigen::RowMajor> point_coordinate_x;
+    // clang-format off
+    point_coordinate_x << -kFarfieldHalfWidth,    0.0, 0.0,   0.0, kFarfieldHalfWidth,
+                          -kFarfieldHalfWidth,    0.0, 0.0,   0.0, kFarfieldHalfWidth,
+                          -kFarfieldHalfWidth, -mid_x, 0.0, mid_x, kFarfieldHalfWidth,
+                          -kFarfieldHalfWidth, -tip_x, 0.0, tip_x, kFarfieldHalfWidth,
+                          -kFarfieldHalfWidth, -tip_x, 0.0, tip_x, kFarfieldHalfWidth;
+    // clang-format on
+    const Eigen::Vector<double, 5> point_coordinate_y{kFarfieldInlet, apex_y, 0.5, 1.0, kFarfieldOutlet};
+    for (int iy = 0; iy < 5; iy++) {
+      for (int ix = 0; ix < 5; ix++) {
+        if (iy < 2 && (ix == 1 || ix == 3)) {
           continue;
         }
-        for (int k = 0; k < 3; k++) {
-          line_z_tag(k, j, i) = gmsh::model::geo::addLine(point_tag(j, i, k), point_tag(j, i, k + 1));
-        }
+        const double y = (ix == 2 && iy == 2) ? 0.6 : point_coordinate_y(iy);
+        point_tag(ix, iy, layer) = gmsh::model::geo::addPoint(point_coordinate_x(iy, ix), y, point_coordinate_z(layer));
       }
-    } else if (i == 2) {
-      for (int j = 0; j < 5; j++) {
-        if (j == 2) {
-          for (int k = 0; k < 3; k++) {
-            if (k == 1) {
-              continue;
-            }
-            line_z_tag(k, j, i) = gmsh::model::geo::addLine(point_tag(j, i, k), point_tag(j, i, k + 1));
-          }
-        } else {
-          for (int k = 0; k < 3; k++) {
-            line_z_tag(k, j, i) = gmsh::model::geo::addLine(point_tag(j, i, k), point_tag(j, i, k + 1));
-          }
-        }
-      }
-    } else {
-      for (int j = 0; j < 5; j++) {
-        for (int k = 0; k < 3; k++) {
-          line_z_tag(k, j, i) = gmsh::model::geo::addLine(point_tag(j, i, k), point_tag(j, i, k + 1));
-        }
+      if (iy < 2) {
+        point_tag(1, iy, layer) = point_tag(2, iy, layer);
+        point_tag(3, iy, layer) = point_tag(2, iy, layer);
       }
     }
-  }
-  for (int i = 0; i < 4; i++) {
-    for (int j = 0; j < 4; j++) {
-      if (j == 0) {
-        curve_loop_x_tag(0, j, i) = gmsh::model::geo::addCurveLoop(
-            {line_x_tag(0, j, i), line_y_tag(j, 2, i), -line_x_tag(0, j + 1, i), -line_y_tag(j, 0, i)});
-        curve_loop_x_tag(4, j, i) = gmsh::model::geo::addCurveLoop(
-            {line_x_tag(3, j, i), line_y_tag(j, 4, i), -line_x_tag(3, j + 1, i), -line_y_tag(j, 2, i)});
-      } else if (j == 1) {
-        curve_loop_x_tag(0, j, i) = gmsh::model::geo::addCurveLoop(
-            {line_x_tag(0, j, i), line_y_tag(j, 1, i), -line_x_tag(0, j + 1, i), -line_y_tag(j, 0, i)});
-        curve_loop_x_tag(2, j, i) = gmsh::model::geo::addCurveLoop(
-            {line_x_tag(1, j + 1, i), line_x_tag(2, j + 1, i), -line_y_tag(j, 3, i), line_y_tag(j, 1, i)});
-        curve_loop_x_tag(4, j, i) = gmsh::model::geo::addCurveLoop(
-            {line_x_tag(3, j, i), line_y_tag(j, 4, i), -line_x_tag(3, j + 1, i), -line_y_tag(j, 3, i)});
-      } else {
-        curve_loop_x_tag(0, j, i) = gmsh::model::geo::addCurveLoop(
-            {line_x_tag(0, j, i), line_y_tag(j, 1, i), -line_x_tag(0, j + 1, i), -line_y_tag(j, 0, i)});
-        curve_loop_x_tag(1, j, i) = gmsh::model::geo::addCurveLoop(
-            {line_x_tag(1, j, i), line_y_tag(j, 2, i), -line_x_tag(1, j + 1, i), -line_y_tag(j, 1, i)});
-        curve_loop_x_tag(3, j, i) = gmsh::model::geo::addCurveLoop(
-            {line_x_tag(2, j, i), line_y_tag(j, 3, i), -line_x_tag(2, j + 1, i), -line_y_tag(j, 2, i)});
-        curve_loop_x_tag(4, j, i) = gmsh::model::geo::addCurveLoop(
-            {line_x_tag(3, j, i), line_y_tag(j, 4, i), -line_x_tag(3, j + 1, i), -line_y_tag(j, 3, i)});
-      }
-    }
-  }
-  for (int i = 0; i < 5; i++) {
-    for (int j = 0; j < 3; j++) {
-      if (i == 1 || i == 3) {
-        for (int k = 0; k < 4; k++) {
-          if (k == 0) {
-            continue;
-          }
-          if (k == 1) {
-            curve_loop_y_tag(k, j, i) = gmsh::model::geo::addCurveLoop(
-                {line_y_tag(k, i, j), line_z_tag(j, i, k + 1), -line_y_tag(k, i, j + 1), -line_z_tag(j, 2, k)});
-          } else {
-            curve_loop_y_tag(k, j, i) = gmsh::model::geo::addCurveLoop(
-                {line_y_tag(k, i, j), line_z_tag(j, i, k + 1), -line_y_tag(k, i, j + 1), -line_z_tag(j, i, k)});
-          }
-        }
-      } else if (i == 2) {
-        if (j == 1) {
-          for (int k = 0; k < 4; k++) {
-            if (k == 1 || k == 2) {
-              continue;
-            }
-            curve_loop_y_tag(k, j, i) = gmsh::model::geo::addCurveLoop(
-                {line_y_tag(k, i, j), line_z_tag(j, i, k + 1), -line_y_tag(k, i, j + 1), -line_z_tag(j, i, k)});
-          }
-        } else {
-          for (int k = 0; k < 4; k++) {
-            if (k == 1) {
-              continue;
-            }
-            curve_loop_y_tag(k, j, i) = gmsh::model::geo::addCurveLoop(
-                {line_y_tag(k, i, j), line_z_tag(j, i, k + 1), -line_y_tag(k, i, j + 1), -line_z_tag(j, i, k)});
-          }
-        }
-      } else {
-        for (int k = 0; k < 4; k++) {
-          curve_loop_y_tag(k, j, i) = gmsh::model::geo::addCurveLoop(
-              {line_y_tag(k, i, j), line_z_tag(j, i, k + 1), -line_y_tag(k, i, j + 1), -line_z_tag(j, i, k)});
-        }
-      }
-    }
-  }
-  for (int i = 0; i < 5; i++) {
-    for (int j = 0; j < 4; j++) {
-      if (i == 0 || i == 1) {
-        if (j == 0) {
-          for (int k = 0; k < 3; k++) {
-            curve_loop_z_tag(k, j, i) = gmsh::model::geo::addCurveLoop(
-                {line_z_tag(k, j, i), line_x_tag(j, i, k + 1), -line_z_tag(k, 2, i), -line_x_tag(j, i, k)});
-          }
-        } else if (j == 3) {
-          for (int k = 0; k < 3; k++) {
-            curve_loop_z_tag(k, j, i) = gmsh::model::geo::addCurveLoop(
-                {line_z_tag(k, 2, i), line_x_tag(j, i, k + 1), -line_z_tag(k, j + 1, i), -line_x_tag(j, i, k)});
-          }
-        } else {
+    for (int iy = 0; iy < 5; iy++) {
+      for (int ix = 0; ix < 4; ix++) {
+        if (iy < 2 && (ix == 1 || ix == 2)) {
           continue;
         }
-      } else if (i == 2) {
-        if (j == 1 || j == 2) {
-          for (int k = 0; k < 3; k++) {
-            if (k == 1) {
-              continue;
-            }
-            curve_loop_z_tag(k, j, i) = gmsh::model::geo::addCurveLoop(
-                {line_z_tag(k, j, i), line_x_tag(j, i, k + 1), -line_z_tag(k, j + 1, i), -line_x_tag(j, i, k)});
-          }
+        // Orient each graded curve from its fine end so Gmsh preserves exact spanwise symmetry.
+        if (ix == 0) {
+          const int line_tag = gmsh::model::geo::addLine(point_tag(ix + 1, iy, layer), point_tag(ix, iy, layer));
+          gmsh::model::geo::mesh::setTransfiniteCurve(line_tag, kOutboardCells + 1, "Progression",
+                                                      kOutboardProgression);
+          line_x_tag(ix, iy, layer) = -line_tag;
+        } else if (ix == 1) {
+          const int line_tag = gmsh::model::geo::addLine(point_tag(ix, iy, layer), point_tag(ix + 1, iy, layer));
+          gmsh::model::geo::mesh::setTransfiniteCurve(line_tag, kHalfSpanCells + 1, "Progression",
+                                                      kHalfSpanProgression);
+          line_x_tag(ix, iy, layer) = line_tag;
+        } else if (ix == 2) {
+          const int line_tag = gmsh::model::geo::addLine(point_tag(ix + 1, iy, layer), point_tag(ix, iy, layer));
+          gmsh::model::geo::mesh::setTransfiniteCurve(line_tag, kHalfSpanCells + 1, "Progression",
+                                                      kHalfSpanProgression);
+          line_x_tag(ix, iy, layer) = -line_tag;
         } else {
-          for (int k = 0; k < 3; k++) {
-            curve_loop_z_tag(k, j, i) = gmsh::model::geo::addCurveLoop(
-                {line_z_tag(k, j, i), line_x_tag(j, i, k + 1), -line_z_tag(k, j + 1, i), -line_x_tag(j, i, k)});
-          }
-        }
-      } else {
-        for (int k = 0; k < 3; k++) {
-          curve_loop_z_tag(k, j, i) = gmsh::model::geo::addCurveLoop(
-              {line_z_tag(k, j, i), line_x_tag(j, i, k + 1), -line_z_tag(k, j + 1, i), -line_x_tag(j, i, k)});
+          const int line_tag = gmsh::model::geo::addLine(point_tag(ix, iy, layer), point_tag(ix + 1, iy, layer));
+          gmsh::model::geo::mesh::setTransfiniteCurve(line_tag, kOutboardCells + 1, "Progression",
+                                                      kOutboardProgression);
+          line_x_tag(ix, iy, layer) = line_tag;
         }
       }
     }
-  }
-  for (int i = 0; i < 4; i++) {
-    for (int j = 0; j < 4; j++) {
-      if (j == 0) {
-        for (int k = 0; k < 5; k++) {
-          if (k == 0 || k == 4) {
-            surface_filling_x_tag(k, j, i) = gmsh::model::geo::addSurfaceFilling({curve_loop_x_tag(k, j, i)});
-          } else {
-            continue;
-          }
-        }
-      } else if (j == 1) {
-        for (int k = 0; k < 5; k++) {
-          if (k == 1 || k == 3) {
-            continue;
-          }
-          surface_filling_x_tag(k, j, i) = gmsh::model::geo::addSurfaceFilling({curve_loop_x_tag(k, j, i)});
-        }
-      } else {
-        for (int k = 0; k < 5; k++) {
-          if (k == 2) {
-            continue;
-          }
-          surface_filling_x_tag(k, j, i) = gmsh::model::geo::addSurfaceFilling({curve_loop_x_tag(k, j, i)});
-        }
-      }
-    }
-  }
-  for (int i = 0; i < 5; i++) {
-    for (int j = 0; j < 3; j++) {
-      if (i == 1 || i == 3) {
-        for (int k = 0; k < 4; k++) {
-          if (k == 0) {
-            continue;
-          }
-          surface_filling_y_tag(k, j, i) = gmsh::model::geo::addSurfaceFilling({curve_loop_y_tag(k, j, i)});
-        }
-      } else if (i == 2) {
-        if (j == 1) {
-          for (int k = 0; k < 4; k++) {
-            if (k == 1 || k == 2) {
-              continue;
-            }
-            surface_filling_y_tag(k, j, i) = gmsh::model::geo::addSurfaceFilling({curve_loop_y_tag(k, j, i)});
-          }
-        } else {
-          for (int k = 0; k < 4; k++) {
-            if (k == 1) {
-              continue;
-            }
-            surface_filling_y_tag(k, j, i) = gmsh::model::geo::addSurfaceFilling({curve_loop_y_tag(k, j, i)});
-          }
-        }
-      } else {
-        for (int k = 0; k < 4; k++) {
-          surface_filling_y_tag(k, j, i) = gmsh::model::geo::addSurfaceFilling({curve_loop_y_tag(k, j, i)});
-        }
-      }
-    }
-  }
-  for (int i = 0; i < 5; i++) {
-    for (int j = 0; j < 4; j++) {
-      if (i == 0 || i == 1) {
-        if (j == 0 || j == 3) {
-          for (int k = 0; k < 3; k++) {
-            surface_filling_z_tag(k, j, i) = gmsh::model::geo::addSurfaceFilling({curve_loop_z_tag(k, j, i)});
-          }
-        } else {
+    for (int iy = 0; iy < 4; iy++) {
+      for (int ix = 0; ix < 5; ix++) {
+        if ((iy == 0 && (ix == 1 || ix == 3)) || (iy == 1 && ix == 2)) {
           continue;
         }
-      } else if (i == 2) {
-        if (j == 1 || j == 2) {
-          for (int k = 0; k < 3; k++) {
-            if (k == 1) {
-              continue;
-            }
-            surface_filling_z_tag(k, j, i) = gmsh::model::geo::addSurfaceFilling({curve_loop_z_tag(k, j, i)});
-          }
+        if (iy == 0) {
+          const int line_tag = gmsh::model::geo::addLine(point_tag(ix, iy + 1, layer), point_tag(ix, iy, layer));
+          gmsh::model::geo::mesh::setTransfiniteCurve(line_tag, kUpstreamCells + 1, "Progression",
+                                                      kUpstreamProgression);
+          line_y_tag(ix, iy, layer) = -line_tag;
+        } else if (iy == 1) {
+          const int line_tag = gmsh::model::geo::addLine(point_tag(ix, iy, layer), point_tag(ix, iy + 1, layer));
+          gmsh::model::geo::mesh::setTransfiniteCurve(line_tag, kHalfSpanCells + 1, "Progression",
+                                                      kHalfSpanProgression);
+          line_y_tag(ix, iy, layer) = line_tag;
+        } else if (iy == 2) {
+          const int line_tag = gmsh::model::geo::addLine(point_tag(ix, iy + 1, layer), point_tag(ix, iy, layer));
+          gmsh::model::geo::mesh::setTransfiniteCurve(line_tag, kRearChordCells + 1, "Progression",
+                                                      kRearChordProgression);
+          line_y_tag(ix, iy, layer) = -line_tag;
         } else {
-          for (int k = 0; k < 3; k++) {
-            surface_filling_z_tag(k, j, i) = gmsh::model::geo::addSurfaceFilling({curve_loop_z_tag(k, j, i)});
-          }
-        }
-      } else {
-        for (int k = 0; k < 3; k++) {
-          surface_filling_z_tag(k, j, i) = gmsh::model::geo::addSurfaceFilling({curve_loop_z_tag(k, j, i)});
+          const int line_tag = gmsh::model::geo::addLine(point_tag(ix, iy, layer), point_tag(ix, iy + 1, layer));
+          gmsh::model::geo::mesh::setTransfiniteCurve(line_tag, kWakeCells + 1, "Progression", kWakeProgression);
+          line_y_tag(ix, iy, layer) = line_tag;
         }
       }
-    }
-  }
-  for (int i = 0; i < 3; i++) {
-    for (int j = 0; j < 4; j++) {
-      if (j == 0) {
-        surface_loop_tag(0, j, i) = gmsh::model::geo::addSurfaceLoop(
-            {surface_filling_x_tag(0, j, i), surface_filling_x_tag(0, j, i + 1), surface_filling_y_tag(j, i, 0),
-             surface_filling_y_tag(j, i, 2), surface_filling_z_tag(i, 0, j), surface_filling_z_tag(i, 0, j + 1)});
-        surface_loop_tag(4, j, i) = gmsh::model::geo::addSurfaceLoop(
-            {surface_filling_x_tag(4, j, i), surface_filling_x_tag(4, j, i + 1), surface_filling_y_tag(j, i, 2),
-             surface_filling_y_tag(j, i, 4), surface_filling_z_tag(i, 3, j), surface_filling_z_tag(i, 3, j + 1)});
-      } else if (j == 1) {
-        surface_loop_tag(0, j, i) = gmsh::model::geo::addSurfaceLoop(
-            {surface_filling_x_tag(0, j, i), surface_filling_x_tag(0, j, i + 1), surface_filling_y_tag(j, i, 0),
-             surface_filling_y_tag(j, i, 1), surface_filling_z_tag(i, 0, j), surface_filling_z_tag(i, 0, j + 1)});
-        if (i != 1) {
-          surface_loop_tag(2, j, i) = gmsh::model::geo::addSurfaceLoop(
-              {surface_filling_x_tag(2, j, i), surface_filling_x_tag(2, j, i + 1), surface_filling_y_tag(j, i, 1),
-               surface_filling_y_tag(j, i, 3), surface_filling_z_tag(i, 1, 2), surface_filling_z_tag(i, 2, 2)});
-        }
-        surface_loop_tag(4, j, i) = gmsh::model::geo::addSurfaceLoop(
-            {surface_filling_x_tag(4, j, i), surface_filling_x_tag(4, j, i + 1), surface_filling_y_tag(j, i, 3),
-             surface_filling_y_tag(j, i, 4), surface_filling_z_tag(i, 3, j), surface_filling_z_tag(i, 3, j + 1)});
-      } else if (j == 2) {
-        if (i == 1) {
-          surface_loop_tag(0, j, i) = gmsh::model::geo::addSurfaceLoop(
-              {surface_filling_x_tag(0, j, i), surface_filling_x_tag(0, j, i + 1), surface_filling_y_tag(j, i, 0),
-               surface_filling_y_tag(j, i, 1), surface_filling_z_tag(i, 0, j), surface_filling_z_tag(i, 0, j + 1)});
-          surface_loop_tag(4, j, i) = gmsh::model::geo::addSurfaceLoop(
-              {surface_filling_x_tag(4, j, i), surface_filling_x_tag(4, j, i + 1), surface_filling_y_tag(j, i, 3),
-               surface_filling_y_tag(j, i, 4), surface_filling_z_tag(i, 3, j), surface_filling_z_tag(i, 3, j + 1)});
-        } else {
-          surface_loop_tag(0, j, i) = gmsh::model::geo::addSurfaceLoop(
-              {surface_filling_x_tag(0, j, i), surface_filling_x_tag(0, j, i + 1), surface_filling_y_tag(j, i, 0),
-               surface_filling_y_tag(j, i, 1), surface_filling_z_tag(i, 0, j), surface_filling_z_tag(i, 0, j + 1)});
-          surface_loop_tag(1, j, i) = gmsh::model::geo::addSurfaceLoop(
-              {surface_filling_x_tag(1, j, i), surface_filling_x_tag(1, j, i + 1), surface_filling_y_tag(j, i, 1),
-               surface_filling_y_tag(j, i, 2), surface_filling_z_tag(i, 1, j), surface_filling_z_tag(i, 1, j + 1)});
-          surface_loop_tag(3, j, i) = gmsh::model::geo::addSurfaceLoop(
-              {surface_filling_x_tag(3, j, i), surface_filling_x_tag(3, j, i + 1), surface_filling_y_tag(j, i, 2),
-               surface_filling_y_tag(j, i, 3), surface_filling_z_tag(i, 2, j), surface_filling_z_tag(i, 2, j + 1)});
-          surface_loop_tag(4, j, i) = gmsh::model::geo::addSurfaceLoop(
-              {surface_filling_x_tag(4, j, i), surface_filling_x_tag(4, j, i + 1), surface_filling_y_tag(j, i, 3),
-               surface_filling_y_tag(j, i, 4), surface_filling_z_tag(i, 3, j), surface_filling_z_tag(i, 3, j + 1)});
-        }
-      } else {
-        surface_loop_tag(0, j, i) = gmsh::model::geo::addSurfaceLoop(
-            {surface_filling_x_tag(0, j, i), surface_filling_x_tag(0, j, i + 1), surface_filling_y_tag(j, i, 0),
-             surface_filling_y_tag(j, i, 1), surface_filling_z_tag(i, 0, j), surface_filling_z_tag(i, 0, j + 1)});
-        surface_loop_tag(1, j, i) = gmsh::model::geo::addSurfaceLoop(
-            {surface_filling_x_tag(1, j, i), surface_filling_x_tag(1, j, i + 1), surface_filling_y_tag(j, i, 1),
-             surface_filling_y_tag(j, i, 2), surface_filling_z_tag(i, 1, j), surface_filling_z_tag(i, 1, j + 1)});
-        surface_loop_tag(3, j, i) = gmsh::model::geo::addSurfaceLoop(
-            {surface_filling_x_tag(3, j, i), surface_filling_x_tag(3, j, i + 1), surface_filling_y_tag(j, i, 2),
-             surface_filling_y_tag(j, i, 3), surface_filling_z_tag(i, 2, j), surface_filling_z_tag(i, 2, j + 1)});
-        surface_loop_tag(4, j, i) = gmsh::model::geo::addSurfaceLoop(
-            {surface_filling_x_tag(4, j, i), surface_filling_x_tag(4, j, i + 1), surface_filling_y_tag(j, i, 3),
-             surface_filling_y_tag(j, i, 4), surface_filling_z_tag(i, 3, j), surface_filling_z_tag(i, 3, j + 1)});
+      if (iy == 0) {
+        line_y_tag(1, iy, layer) = line_y_tag(2, iy, layer);
+        line_y_tag(3, iy, layer) = line_y_tag(2, iy, layer);
       }
     }
-  }
-  for (int i = 0; i < 3; i++) {
-    for (int j = 0; j < 4; j++) {
-      if (j == 0) {
-        volume_tag(0, j, i) = gmsh::model::geo::addVolume({surface_loop_tag(0, j, i)});
-        volume_tag(4, j, i) = gmsh::model::geo::addVolume({surface_loop_tag(4, j, i)});
-      } else if (j == 1) {
-        volume_tag(0, j, i) = gmsh::model::geo::addVolume({surface_loop_tag(0, j, i)});
-        if (i != 1) {
-          volume_tag(2, j, i) = gmsh::model::geo::addVolume({surface_loop_tag(2, j, i)});
+    for (int iy = 0; iy < 4; iy++) {
+      for (int ix = 0; ix < 4; ix++) {
+        if ((iy == 0 && (ix == 1 || ix == 2)) || (iy == 1 && ix == 2)) {
+          continue;
         }
-        volume_tag(4, j, i) = gmsh::model::geo::addVolume({surface_loop_tag(4, j, i)});
-      } else if (j == 2) {
-        if (i == 1) {
-          volume_tag(0, j, i) = gmsh::model::geo::addVolume({surface_loop_tag(0, j, i)});
-          volume_tag(4, j, i) = gmsh::model::geo::addVolume({surface_loop_tag(4, j, i)});
-        } else {
-          volume_tag(0, j, i) = gmsh::model::geo::addVolume({surface_loop_tag(0, j, i)});
-          volume_tag(1, j, i) = gmsh::model::geo::addVolume({surface_loop_tag(1, j, i)});
-          volume_tag(3, j, i) = gmsh::model::geo::addVolume({surface_loop_tag(3, j, i)});
-          volume_tag(4, j, i) = gmsh::model::geo::addVolume({surface_loop_tag(4, j, i)});
+        // The apex patch replaces a collapsed row at the nose.
+        const int curve_loop_tag =
+            (iy == 1 && ix == 1)
+                ? gmsh::model::geo::addCurveLoop({line_y_tag(3, 1, layer), -line_x_tag(2, 2, layer),
+                                                  -line_x_tag(1, 2, layer), -line_y_tag(1, 1, layer)})
+                : gmsh::model::geo::addCurveLoop({line_x_tag(ix, iy, layer), line_y_tag(ix + 1, iy, layer),
+                                                  -line_x_tag(ix, iy + 1, layer), -line_y_tag(ix, iy, layer)});
+        surface_xy_tag(ix, iy, layer) = gmsh::model::geo::addSurfaceFilling({curve_loop_tag});
+        gmsh::model::geo::mesh::setTransfiniteSurface(surface_xy_tag(ix, iy, layer));
+        gmsh::model::geo::mesh::setRecombine(2, surface_xy_tag(ix, iy, layer));
+        if (layer == 0 || layer == 3) {
+          physical_group_tag[0].emplace_back(surface_xy_tag(ix, iy, layer));
+        } else if ((iy == 1 && ix == 1) || (iy == 2 && (ix == 1 || ix == 2))) {
+          physical_group_tag[1].emplace_back(surface_xy_tag(ix, iy, layer));
         }
-      } else {
-        volume_tag(0, j, i) = gmsh::model::geo::addVolume({surface_loop_tag(0, j, i)});
-        volume_tag(1, j, i) = gmsh::model::geo::addVolume({surface_loop_tag(1, j, i)});
-        volume_tag(3, j, i) = gmsh::model::geo::addVolume({surface_loop_tag(3, j, i)});
-        volume_tag(4, j, i) = gmsh::model::geo::addVolume({surface_loop_tag(4, j, i)});
-      }
-    }
-  }
-  for (int i = 0; i < 4; i++) {
-    for (int j = 0; j < 5; j++) {
-      if (j < 2) {
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_x_tag(0, j, i), 9, "Progression", -1.55);
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_x_tag(3, j, i), 9, "Progression", 1.55);
-      } else {
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_x_tag(0, j, i), 9, "Progression", -1.55);
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_x_tag(1, j, i), 7);
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_x_tag(2, j, i), 7);
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_x_tag(3, j, i), 9, "Progression", 1.55);
       }
     }
   }
 
-  for (int i = 0; i < 4; i++) {
-    for (int j = 0; j < 5; j++) {
-      if (j == 2) {
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_y_tag(0, j, i), 9, "Progression", -1.6);
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_y_tag(2, j, i), 7);
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_y_tag(3, j, i), 15, "Progression", 1.2);
-      } else if (j == 1 || j == 3) {
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_y_tag(1, j, i), 7);
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_y_tag(2, j, i), 7);
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_y_tag(3, j, i), 15, "Progression", 1.2);
-      } else {
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_y_tag(0, j, i), 9, "Progression", -1.6);
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_y_tag(1, j, i), 7);
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_y_tag(2, j, i), 7);
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_y_tag(3, j, i), 15, "Progression", 1.2);
-      }
-    }
-  }
-  for (int i = 0; i < 5; i++) {
-    if (i == 0 || i == 1) {
-      for (int j = 0; j < 5; j++) {
-        if (j == 1 || j == 3) {
+  for (int layer = 0; layer < 3; layer++) {
+    for (int iy = 0; iy < 5; iy++) {
+      for (int ix = 0; ix < 5; ix++) {
+        if ((iy < 2 && (ix == 1 || ix == 3)) || (layer == 1 && ix == 2 && iy == 2)) {
           continue;
         }
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_z_tag(0, j, i), 9, "Progression", -1.6);
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_z_tag(1, j, i), 4);
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_z_tag(2, j, i), 13, "Progression", 1.5);
-      }
-    } else if (i == 2) {
-      for (int j = 0; j < 5; j++) {
-        if (j == 2) {
-          gmsh::model::geo::mesh::setTransfiniteCurve(line_z_tag(0, j, i), 9, "Progression", -1.6);
-          gmsh::model::geo::mesh::setTransfiniteCurve(line_z_tag(2, j, i), 13, "Progression", 1.5);
+        if (layer == 0) {
+          const int line_tag = gmsh::model::geo::addLine(point_tag(ix, iy, layer + 1), point_tag(ix, iy, layer));
+          gmsh::model::geo::mesh::setTransfiniteCurve(line_tag, kNormalCells + 1, "Progression", kNormalProgression);
+          line_z_tag(ix, iy, layer) = -line_tag;
+        } else if (layer == 1) {
+          const int line_tag = gmsh::model::geo::addLine(point_tag(ix, iy, layer), point_tag(ix, iy, layer + 1));
+          gmsh::model::geo::mesh::setTransfiniteCurve(line_tag, kThicknessCells + 1);
+          line_z_tag(ix, iy, layer) = line_tag;
         } else {
-          gmsh::model::geo::mesh::setTransfiniteCurve(line_z_tag(0, j, i), 9, "Progression", -1.6);
-          gmsh::model::geo::mesh::setTransfiniteCurve(line_z_tag(1, j, i), 4);
-          gmsh::model::geo::mesh::setTransfiniteCurve(line_z_tag(2, j, i), 13, "Progression", 1.5);
+          const int line_tag = gmsh::model::geo::addLine(point_tag(ix, iy, layer), point_tag(ix, iy, layer + 1));
+          gmsh::model::geo::mesh::setTransfiniteCurve(line_tag, kNormalCells + 1, "Progression", kNormalProgression);
+          line_z_tag(ix, iy, layer) = line_tag;
         }
       }
-    } else {
-      for (int j = 0; j < 5; j++) {
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_z_tag(0, j, i), 9, "Progression", -1.6);
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_z_tag(1, j, i), 4);
-        gmsh::model::geo::mesh::setTransfiniteCurve(line_z_tag(2, j, i), 13, "Progression", 1.5);
+      if (iy < 2) {
+        line_z_tag(1, iy, layer) = line_z_tag(2, iy, layer);
+        line_z_tag(3, iy, layer) = line_z_tag(2, iy, layer);
       }
     }
-  }
-  for (int i = 0; i < 4; i++) {
-    for (int j = 0; j < 4; j++) {
-      if (j == 0) {
-        for (int k = 0; k < 5; k++) {
-          if (k == 0 || k == 4) {
-            gmsh::model::geo::mesh::setTransfiniteSurface(surface_filling_x_tag(k, j, i));
-            gmsh::model::geo::mesh::setRecombine(2, surface_filling_x_tag(k, j, i));
-          } else {
-            continue;
-          }
+    for (int iy = 0; iy < 5; iy++) {
+      for (int ix = 0; ix < 4; ix++) {
+        if ((iy < 2 && (ix == 1 || ix == 2)) || (layer == 1 && iy == 2 && (ix == 1 || ix == 2))) {
+          continue;
         }
-      } else if (j == 1) {
-        for (int k = 0; k < 5; k++) {
-          if (k == 1 || k == 3) {
-            continue;
-          }
-          gmsh::model::geo::mesh::setTransfiniteSurface(surface_filling_x_tag(k, j, i));
-          gmsh::model::geo::mesh::setRecombine(2, surface_filling_x_tag(k, j, i));
-        }
-      } else {
-        for (int k = 0; k < 5; k++) {
-          if (k == 2) {
-            continue;
-          }
-          gmsh::model::geo::mesh::setTransfiniteSurface(surface_filling_x_tag(k, j, i));
-          gmsh::model::geo::mesh::setRecombine(2, surface_filling_x_tag(k, j, i));
+        const int curve_loop_tag =
+            gmsh::model::geo::addCurveLoop({line_x_tag(ix, iy, layer), line_z_tag(ix + 1, iy, layer),
+                                            -line_x_tag(ix, iy, layer + 1), -line_z_tag(ix, iy, layer)});
+        surface_xz_tag(ix, iy, layer) = gmsh::model::geo::addSurfaceFilling({curve_loop_tag});
+        gmsh::model::geo::mesh::setTransfiniteSurface(surface_xz_tag(ix, iy, layer));
+        gmsh::model::geo::mesh::setRecombine(2, surface_xz_tag(ix, iy, layer));
+        if (iy == 0 || iy == 4) {
+          physical_group_tag[0].emplace_back(surface_xz_tag(ix, iy, layer));
+        } else if (layer == 1 && iy == 3 && (ix == 1 || ix == 2)) {
+          physical_group_tag[1].emplace_back(surface_xz_tag(ix, iy, layer));
         }
       }
     }
-  }
-  for (int i = 0; i < 5; i++) {
-    for (int j = 0; j < 4; j++) {
-      if (i == 1 || i == 3) {
-        for (int k = 0; k < 4; k++) {
-          if (k == 0) {
-            continue;
-          }
-          gmsh::model::geo::mesh::setTransfiniteSurface(surface_filling_y_tag(k, j, i));
-          gmsh::model::geo::mesh::setRecombine(2, surface_filling_y_tag(k, j, i));
+    for (int iy = 0; iy < 4; iy++) {
+      for (int ix = 0; ix < 5; ix++) {
+        if ((iy == 0 && (ix == 1 || ix == 3)) || (iy == 1 && ix == 2) || (layer == 1 && iy == 2 && ix == 2)) {
+          continue;
         }
-      } else if (i == 2) {
-        if (j == 1) {
-          for (int k = 0; k < 4; k++) {
-            if (k == 1 || k == 2) {
-              continue;
-            }
-            gmsh::model::geo::mesh::setTransfiniteSurface(surface_filling_y_tag(k, j, i));
-            gmsh::model::geo::mesh::setRecombine(2, surface_filling_y_tag(k, j, i));
-          }
-        } else {
-          for (int k = 0; k < 4; k++) {
-            if (k == 1) {
-              continue;
-            }
-            gmsh::model::geo::mesh::setTransfiniteSurface(surface_filling_y_tag(k, j, i));
-            gmsh::model::geo::mesh::setRecombine(2, surface_filling_y_tag(k, j, i));
-          }
-        }
-      } else {
-        for (int k = 0; k < 4; k++) {
-          gmsh::model::geo::mesh::setTransfiniteSurface(surface_filling_y_tag(k, j, i));
-          gmsh::model::geo::mesh::setRecombine(2, surface_filling_y_tag(k, j, i));
+        const int curve_loop_tag =
+            gmsh::model::geo::addCurveLoop({line_y_tag(ix, iy, layer), line_z_tag(ix, iy + 1, layer),
+                                            -line_y_tag(ix, iy, layer + 1), -line_z_tag(ix, iy, layer)});
+        surface_yz_tag(ix, iy, layer) = gmsh::model::geo::addSurfaceFilling({curve_loop_tag});
+        gmsh::model::geo::mesh::setTransfiniteSurface(surface_yz_tag(ix, iy, layer));
+        gmsh::model::geo::mesh::setRecombine(2, surface_yz_tag(ix, iy, layer));
+        if (ix == 0 || ix == 4) {
+          physical_group_tag[0].emplace_back(surface_yz_tag(ix, iy, layer));
+        } else if (layer == 1 && (iy == 1 || iy == 2) && (ix == 1 || ix == 3)) {
+          physical_group_tag[1].emplace_back(surface_yz_tag(ix, iy, layer));
         }
       }
-    }
-  }
-  for (int i = 0; i < 5; i++) {
-    for (int j = 0; j < 4; j++) {
-      if (i == 0 || i == 3) {
-        for (int k = 0; k < 3; k++) {
-          if (k == 0 || k == 2) {
-            gmsh::model::geo::mesh::setTransfiniteSurface(surface_filling_z_tag(i, k, j));
-            gmsh::model::geo::mesh::setRecombine(2, surface_filling_z_tag(i, k, j));
-          } else {
-            continue;
-          }
-        }
-      } else if (i == 2) {
-        if (j == 1 || j == 2) {
-          for (int k = 0; k < 3; k++) {
-            if (k == 1) {
-              continue;
-            }
-            gmsh::model::geo::mesh::setTransfiniteSurface(surface_filling_z_tag(i, k, j));
-            gmsh::model::geo::mesh::setRecombine(2, surface_filling_z_tag(i, k, j));
-          }
-        } else {
-          for (int k = 0; k < 3; k++) {
-            gmsh::model::geo::mesh::setTransfiniteSurface(surface_filling_z_tag(i, k, j));
-            gmsh::model::geo::mesh::setRecombine(2, surface_filling_z_tag(i, k, j));
-          }
-        }
-      } else {
-        for (int k = 0; k < 3; k++) {
-          gmsh::model::geo::mesh::setTransfiniteSurface(surface_filling_z_tag(i, k, j));
-          gmsh::model::geo::mesh::setRecombine(2, surface_filling_z_tag(i, k, j));
-        }
+      if (iy == 0) {
+        surface_yz_tag(1, iy, layer) = surface_yz_tag(2, iy, layer);
+        surface_yz_tag(3, iy, layer) = surface_yz_tag(2, iy, layer);
       }
     }
-  }
-  for (int i = 0; i < 3; i++) {
-    for (int j = 0; j < 4; j++) {
-      if (j == 0) {
-        gmsh::model::geo::mesh::setTransfiniteVolume(volume_tag(0, j, i));
-        gmsh::model::geo::mesh::setTransfiniteVolume(volume_tag(4, j, i));
-        gmsh::model::geo::mesh::setRecombine(3, volume_tag(0, j, i));
-        gmsh::model::geo::mesh::setRecombine(3, volume_tag(4, j, i));
-      } else if (j == 1) {
-        gmsh::model::geo::mesh::setTransfiniteVolume(volume_tag(0, j, i));
-        gmsh::model::geo::mesh::setRecombine(3, volume_tag(0, j, i));
-        if (i != 1) {
-          gmsh::model::geo::mesh::setTransfiniteVolume(volume_tag(2, j, i));
-          gmsh::model::geo::mesh::setRecombine(3, volume_tag(2, j, i));
+    for (int iy = 0; iy < 4; iy++) {
+      for (int ix = 0; ix < 4; ix++) {
+        if ((iy == 0 && (ix == 1 || ix == 2)) || (iy == 1 && ix == 2)) {
+          continue;
         }
-        gmsh::model::geo::mesh::setTransfiniteVolume(volume_tag(4, j, i));
-        gmsh::model::geo::mesh::setRecombine(3, volume_tag(4, j, i));
-      } else if (j == 2) {
-        if (i == 1) {
-          gmsh::model::geo::mesh::setTransfiniteVolume(volume_tag(0, j, i));
-          gmsh::model::geo::mesh::setTransfiniteVolume(volume_tag(4, j, i));
-          gmsh::model::geo::mesh::setRecombine(3, volume_tag(0, j, i));
-          gmsh::model::geo::mesh::setRecombine(3, volume_tag(4, j, i));
-        } else {
-          gmsh::model::geo::mesh::setTransfiniteVolume(volume_tag(0, j, i));
-          gmsh::model::geo::mesh::setTransfiniteVolume(volume_tag(1, j, i));
-          gmsh::model::geo::mesh::setTransfiniteVolume(volume_tag(3, j, i));
-          gmsh::model::geo::mesh::setTransfiniteVolume(volume_tag(4, j, i));
-          gmsh::model::geo::mesh::setRecombine(3, volume_tag(0, j, i));
-          gmsh::model::geo::mesh::setRecombine(3, volume_tag(1, j, i));
-          gmsh::model::geo::mesh::setRecombine(3, volume_tag(3, j, i));
-          gmsh::model::geo::mesh::setRecombine(3, volume_tag(4, j, i));
+        if (layer == 1 && ((iy == 1 && ix == 1) || (iy == 2 && (ix == 1 || ix == 2)))) {
+          continue;
         }
-      } else {
-        gmsh::model::geo::mesh::setTransfiniteVolume(volume_tag(0, j, i));
-        gmsh::model::geo::mesh::setTransfiniteVolume(volume_tag(1, j, i));
-        gmsh::model::geo::mesh::setTransfiniteVolume(volume_tag(3, j, i));
-        gmsh::model::geo::mesh::setTransfiniteVolume(volume_tag(4, j, i));
-        gmsh::model::geo::mesh::setRecombine(3, volume_tag(0, j, i));
-        gmsh::model::geo::mesh::setRecombine(3, volume_tag(1, j, i));
-        gmsh::model::geo::mesh::setRecombine(3, volume_tag(3, j, i));
-        gmsh::model::geo::mesh::setRecombine(3, volume_tag(4, j, i));
+        const int surface_loop_tag =
+            (iy == 1 && ix == 1)
+                ? gmsh::model::geo::addSurfaceLoop({surface_xy_tag(1, 1, layer), surface_xy_tag(1, 1, layer + 1),
+                                                    surface_yz_tag(1, 1, layer), surface_yz_tag(3, 1, layer),
+                                                    surface_xz_tag(1, 2, layer), surface_xz_tag(2, 2, layer)})
+                : gmsh::model::geo::addSurfaceLoop({surface_xy_tag(ix, iy, layer), surface_xy_tag(ix, iy, layer + 1),
+                                                    surface_xz_tag(ix, iy, layer), surface_xz_tag(ix, iy + 1, layer),
+                                                    surface_yz_tag(ix, iy, layer), surface_yz_tag(ix + 1, iy, layer)});
+        const int volume_tag = gmsh::model::geo::addVolume({surface_loop_tag});
+        gmsh::model::geo::mesh::setTransfiniteVolume(volume_tag);
+        physical_group_tag[2].emplace_back(volume_tag);
       }
     }
   }
   gmsh::model::geo::synchronize();
-  for (int i = 0; i < 4; i++) {
-    if (i == 0 || i == 3) {
-      for (int j = 0; j < 4; j++) {
-        if (j == 0) {
-          for (int k = 0; k < 5; k++) {
-            if (k == 0 || k == 4) {
-              physical_group_tag[0].emplace_back(surface_filling_x_tag(k, j, i));
-            } else {
-              continue;
-            }
-          }
-        } else if (j == 1) {
-          for (int k = 0; k < 5; k++) {
-            if (k == 1 || k == 3) {
-              continue;
-            }
-            physical_group_tag[0].emplace_back(surface_filling_x_tag(k, j, i));
-          }
-        } else {
-          for (int k = 0; k < 5; k++) {
-            if (k == 2) {
-              continue;
-            }
-            physical_group_tag[0].emplace_back(surface_filling_x_tag(k, j, i));
-          }
-        }
-      }
-    } else {
-      for (int j = 0; j < 4; j++) {
-        if (j == 1) {
-          for (int k = 0; k < 5; k++) {
-            if (k == 2) {
-              physical_group_tag[1].emplace_back(surface_filling_x_tag(k, j, i));
-            }
-          }
-        } else if (j == 2) {
-          for (int k = 0; k < 5; k++) {
-            if (k == 1 || k == 3) {
-              physical_group_tag[1].emplace_back(surface_filling_x_tag(k, j, i));
-            }
-          }
-        }
-      }
-    }
-  }
-  for (int i = 0; i < 5; i++) {
-    for (int j = 0; j < 3; j++) {
-      if (i == 1 || i == 3) {
-        if (j == 1) {
-          physical_group_tag[1].emplace_back(surface_filling_y_tag(1, j, i));
-          physical_group_tag[1].emplace_back(surface_filling_y_tag(2, j, i));
-        }
-      } else if (i == 2) {
-        continue;
-      } else {
-        for (int k = 0; k < 4; k++) {
-          physical_group_tag[0].emplace_back(surface_filling_y_tag(k, j, i));
-        }
-      }
-    }
-  }
-  for (int i = 0; i < 5; i++) {
-    for (int j = 0; j < 4; j++) {
-      if (i == 0) {
-        if (j == 0 || j == 3) {
-          for (int k = 0; k < 3; k++) {
-            physical_group_tag[0].emplace_back(surface_filling_z_tag(k, j, i));
-          }
-        } else {
-          continue;
-        }
-      } else if (i == 3) {
-        if (j == 1 || j == 2) {
-          physical_group_tag[1].emplace_back(surface_filling_z_tag(1, j, i));
-        }
-      } else if (i == 4) {
-        for (int k = 0; k < 3; k++) {
-          physical_group_tag[0].emplace_back(surface_filling_z_tag(k, j, i));
-        }
-      }
-    }
-  }
-  for (int i = 0; i < 3; i++) {
-    for (int j = 0; j < 4; j++) {
-      if (j == 0) {
-        physical_group_tag[2].emplace_back(volume_tag(0, j, i));
-        physical_group_tag[2].emplace_back(volume_tag(4, j, i));
-      } else if (j == 1) {
-        physical_group_tag[2].emplace_back(volume_tag(0, j, i));
-        if (i != 1) {
-          physical_group_tag[2].emplace_back(volume_tag(2, j, i));
-        }
-        physical_group_tag[2].emplace_back(volume_tag(4, j, i));
-      } else if (j == 2) {
-        if (i == 1) {
-          physical_group_tag[2].emplace_back(volume_tag(0, j, i));
-          physical_group_tag[2].emplace_back(volume_tag(4, j, i));
-        } else {
-          physical_group_tag[2].emplace_back(volume_tag(0, j, i));
-          physical_group_tag[2].emplace_back(volume_tag(1, j, i));
-          physical_group_tag[2].emplace_back(volume_tag(3, j, i));
-          physical_group_tag[2].emplace_back(volume_tag(4, j, i));
-        }
-      } else {
-        physical_group_tag[2].emplace_back(volume_tag(0, j, i));
-        physical_group_tag[2].emplace_back(volume_tag(1, j, i));
-        physical_group_tag[2].emplace_back(volume_tag(3, j, i));
-        physical_group_tag[2].emplace_back(volume_tag(4, j, i));
-      }
-    }
-  }
   gmsh::model::addPhysicalGroup(2, physical_group_tag[0], 1, "bc-1");
   gmsh::model::addPhysicalGroup(2, physical_group_tag[1], 2, "bc-2");
   gmsh::model::addPhysicalGroup(3, physical_group_tag[2], 3, "vc-1");

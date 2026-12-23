@@ -2,11 +2,11 @@
  * @file pbt_3d_incns.cpp
  * @brief The three-dimensional pitched-blade mixer of Campos et al., arXiv:2608.27423, Section 4.5.
  *
- * @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
+ * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2026-10-24
  *
  * @version 0.1.0
- * @copyright Copyright (c) 2022 - 2026 by SubrosaDG developers. All rights reserved.
+ * @copyright Copyright (c) 2022 - 2027 by SubrosaDG developers. All rights reserved.
  * SubrosaDG is free software and is distributed under the MIT license.
  */
 
@@ -55,7 +55,7 @@ inline constexpr SubrosaDG::Real kAngularVelocity =
     2.0_r * std::numbers::pi_v<SubrosaDG::Real> * SubrosaDG::PhysicalModelData::kRotationFrequency;
 
 using SimulationControl = SubrosaDG::SimulationControl<
-    SubrosaDG::SolveControl<SubrosaDG::DimensionEnum::D3, SubrosaDG::PolynomialOrderEnum::P1,
+    SubrosaDG::SolveControl<SubrosaDG::DimensionEnum::D3, SubrosaDG::PolynomialOrderEnum::P3,
                             SubrosaDG::BoundaryTimeEnum::Steady, SubrosaDG::SourceTermEnum::None>,
     SubrosaDG::NumericalControl<SubrosaDG::MeshModelEnum::TetrahedronPyramidHexahedron,
                                 SubrosaDG::InitialConditionEnum::Function, SubrosaDG::TimeIntegrationEnum::SSPRK3>,
@@ -91,10 +91,11 @@ int main(int argc, char* argv[]) {
   system.template addBoundaryCondition<SubrosaDG::BoundaryConditionEnum::AdiabaticNonSlipWall>(3);
   system.template addVolumeCondition<SubrosaDG::InteriorConditionEnum::Static>(4);
   system.template addVolumeCondition<SubrosaDG::InteriorConditionEnum::Rotate>(5);
-  system.setTimeIntegration(0.1_r, {0, 2000});
-  system.setViewConfig(kExampleDirectory, kExampleName, -1);
+  system.setTimeIntegration(0.8_r);
+  system.setViewConfig(kExampleDirectory, kExampleName);
   system.addViewVariable({SubrosaDG::ViewVariableEnum::Density, SubrosaDG::ViewVariableEnum::Velocity,
-                          SubrosaDG::ViewVariableEnum::Pressure, SubrosaDG::ViewVariableEnum::Vorticity});
+                          SubrosaDG::ViewVariableEnum::Pressure, SubrosaDG::ViewVariableEnum::Vorticity,
+                          SubrosaDG::ViewVariableEnum::QCriterion, SubrosaDG::ViewVariableEnum::Lambda2});
   system.synchronize();
   system.solve();
   system.view();

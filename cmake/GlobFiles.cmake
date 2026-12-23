@@ -1,12 +1,12 @@
 #[[
 # @file GlobFiles.cmake
-# @brief The cmake file to search all files automaticly during compilation.
+# @brief Discover SubrosaDG headers, templates, and example sources deterministically.
 #
-# @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
+# @author Yufei.Liu, Calm.Liu@outlook.com
 # @date 2022-11-03
 #
 # @version 0.1.0
-# @copyright Copyright (c) 2022 - 2026 by SubrosaDG developers. All rights reserved.
+# @copyright Copyright (c) 2022 - 2027 by SubrosaDG developers. All rights reserved.
 # SubrosaDG is free software and is distributed under the MIT license.
 #]]
 
@@ -17,43 +17,38 @@ set(SUBROSA_DG_EXAMPLES_DIR ${CMAKE_CURRENT_SOURCE_DIR}/examples)
 file(GLOB_RECURSE SUBROSA_DG_SOURCES CONFIGURE_DEPENDS
     ${SUBROSA_DG_SOURCES_DIR}/*.cpp
 )
+list(SORT SUBROSA_DG_SOURCES)
 
 file(GLOB_RECURSE SUBROSA_DG_CMAKE_IN CONFIGURE_DEPENDS
     ${SUBROSA_DG_CMAKE_IN_DIR}/*.cpp.in
 )
+list(SORT SUBROSA_DG_CMAKE_IN)
 
 file(GLOB_RECURSE SUBROSA_DG_SOURCES_RELATIVE RELATIVE ${SUBROSA_DG_SOURCES_DIR} CONFIGURE_DEPENDS
     ${SUBROSA_DG_SOURCES_DIR}/*.cpp
 )
-
-foreach(FILE ${SUBROSA_DG_SOURCES_RELATIVE})
-    if(${FILE} MATCHES SubrosaDG.cpp$)
-        list(REMOVE_ITEM SUBROSA_DG_SOURCES_RELATIVE ${FILE})
-    endif()
-endforeach()
+list(FILTER SUBROSA_DG_SOURCES_RELATIVE EXCLUDE REGEX "(^|/)SubrosaDG\\.cpp$")
+list(SORT SUBROSA_DG_SOURCES_RELATIVE)
 
 file(GLOB_RECURSE SUBROSA_DG_CMAKE_IN_RELATIVE RELATIVE ${SUBROSA_DG_CMAKE_IN_DIR} CONFIGURE_DEPENDS
     ${SUBROSA_DG_CMAKE_IN_DIR}/*.cpp.in
 )
+list(FILTER SUBROSA_DG_CMAKE_IN_RELATIVE EXCLUDE REGEX "(^|/)SubrosaDG\\.cpp\\.in$")
+list(SORT SUBROSA_DG_CMAKE_IN_RELATIVE)
 
-foreach(FILE ${SUBROSA_DG_CMAKE_IN_RELATIVE})
-    if(${FILE} MATCHES SubrosaDG.cpp.in$)
-        list(REMOVE_ITEM SUBROSA_DG_CMAKE_IN_RELATIVE ${FILE})
-    endif()
+set(_subrosa_dg_includes)
+foreach(_file IN LISTS SUBROSA_DG_CMAKE_IN_RELATIVE)
+    string(REGEX REPLACE "\\.in$" "" _generated_header "${_file}")
+    list(APPEND _subrosa_dg_includes "#include \"${_generated_header}\"\n")
 endforeach()
-
-set(SUBROSA_DG_SOURCES_RELATIVE_INCLUDE)
-foreach(FILE ${SUBROSA_DG_CMAKE_IN_RELATIVE})
-    string(REPLACE ".in" "" FILE ${FILE})
-    list(APPEND SUBROSA_DG_SOURCES_RELATIVE_INCLUDE "#include \"${FILE}\"\n")
+foreach(_file IN LISTS SUBROSA_DG_SOURCES_RELATIVE)
+    list(APPEND _subrosa_dg_includes "#include \"${_file}\"\n")
 endforeach()
-foreach(FILE ${SUBROSA_DG_SOURCES_RELATIVE})
-    list(APPEND SUBROSA_DG_SOURCES_RELATIVE_INCLUDE "#include \"${FILE}\"\n")
-endforeach()
-string(REPLACE ";" "" SUBROSA_DG_SOURCES_RELATIVE_INCLUDE ${SUBROSA_DG_SOURCES_RELATIVE_INCLUDE})
+string(JOIN "" SUBROSA_DG_SOURCES_RELATIVE_INCLUDE ${_subrosa_dg_includes})
 
 file(GLOB_RECURSE SUBROSA_DG_EXAMPLES CONFIGURE_DEPENDS
     ${SUBROSA_DG_EXAMPLES_DIR}/*.cpp
 )
+list(SORT SUBROSA_DG_EXAMPLES)
 
 set(SUBROSA_DG_DEVELOP_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/utils/develop.cpp)

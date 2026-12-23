@@ -1,0 +1,8 @@
+# gersemi configuration for SubrosaDG CMake scripts.
+line_length: 120
+indent: 4
+unsafe: false
+warn_about_unknown_commands: true
+definitions:
+  - cmake/DeviceSharedMemory.cmake
+  - cmake/Utils.cmake

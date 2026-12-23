@@ -2,11 +2,11 @@
  * @file InitialCondition.cpp
  * @brief The header file of SubrosaDG initial condition.
  *
- * @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
+ * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2023-11-09
  *
  * @version 0.1.0
- * @copyright Copyright (c) 2022 - 2026 by SubrosaDG developers. All rights reserved.
+ * @copyright Copyright (c) 2022 - 2027 by SubrosaDG developers. All rights reserved.
  * SubrosaDG is free software and is distributed under the MIT license.
  */
 
@@ -79,7 +79,7 @@ struct InitialCondition {
           getElementBasisFunctionNumber<VolumeElementTrait::kElementType, SimulationControl::kPolynomialOrder - 1>()};
       Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber, kLowOrderBasisFunctionNumber>
           low_order_nodal_basis_function;
-      const auto& [local_coord, weights] =
+      const auto& [local_coord, _] =
           getGaussQuadrature<VolumeElementTrait::kElementType, VolumeElementTrait::kQuadratureOrder>();
       std::vector<double> low_order_nodal_basis_functions{
           getLagrangeBasisFunction<VolumeElementTrait::kElementType, VolumeElementTrait::kPolynomialOrder - 1>(
@@ -119,12 +119,14 @@ inline void VolumeElementSolver<VolumeElementTrait, SimulationControl>::initiali
     this->variable_gradient_basis_function_coefficient_.resize(this->number_);
   }
   // VolumeElementGradientSolver
-  this->variable_volume_gradient_basis_function_coefficient_.resize(this->number_);
   this->variable_volume_gradient_residual_.resize(this->number_);
-  this->variable_volume_gradient_adjacency_quadrature_.resize(this->number_);
-  if constexpr (IsNS<SimulationControl::kEquationModel>) {
-    this->variable_interface_gradient_basis_function_coefficient_.resize(this->number_);
-    this->variable_interface_gradient_adjacency_quadrature_.resize(this->number_);
+  if constexpr (IsEuler<SimulationControl::kEquationModel>) {
+    this->variable_volume_gradient_basis_function_coefficient_.resize(this->number_);
+  } else if constexpr (IsNS<SimulationControl::kEquationModel>) {
+    this->variable_gradient_adjacency_quadrature_.resize(this->number_);
+    if constexpr (SimulationControl::kViscousFlux == ViscousFluxEnum::BR2) {
+      this->variable_interface_gradient_basis_function_coefficient_.resize(this->number_);
+    }
   }
   for (Isize i = 0; i < this->number_; i++) {
     this->variable_rotation_velocity_coefficient_(i).setZero();
@@ -148,11 +150,11 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::tr
   }
   // VolumeElementGradientSolver
   if constexpr (IsNS<SimulationControl::kEquationModel>) {
-    this->variable_volume_gradient_basis_function_coefficient_.resize(this->number_);
     this->variable_volume_gradient_residual_.resize(this->number_);
-    this->variable_volume_gradient_adjacency_quadrature_.resize(this->number_);
-    this->variable_interface_gradient_basis_function_coefficient_.resize(this->number_);
-    this->variable_interface_gradient_adjacency_quadrature_.resize(this->number_);
+    this->variable_gradient_adjacency_quadrature_.resize(this->number_);
+    if constexpr (SimulationControl::kViscousFlux == ViscousFluxEnum::BR2) {
+      this->variable_interface_gradient_basis_function_coefficient_.resize(this->number_);
+    }
   }
   Utils::transferToDevice(volume_element_solver.variable_basis_function_coefficient_,
                           this->variable_basis_function_coefficient_);
@@ -210,12 +212,16 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::transfer
 
 template <typename SimulationControl>
 inline void Solver<SimulationControl>::initializeSolver(const Mesh<SimulationControl>& mesh) {
+  this->has_rotate_ = false;
   forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
     VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver =
         this->*getVolumeElement<VolumeElementTrait>();
     const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh =
         mesh.*Mesh<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
     volume_element_solver.initializeVolumeElementSolver(volume_element_mesh);
+    if (volume_element_solver.rotate_number_ > 0) {
+      this->has_rotate_ = true;
+    }
   });
   forEachAdjacencyElementType<SimulationControl>([&]<typename AdjacencyElementTrait>() -> void {
     AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl>& adjacency_element_solver =
@@ -223,6 +229,9 @@ inline void Solver<SimulationControl>::initializeSolver(const Mesh<SimulationCon
     const AdjacencyElementMesh<AdjacencyElementTrait>& adjacency_element_mesh =
         mesh.*Mesh<SimulationControl>::template getAdjacencyElement<AdjacencyElementTrait>();
     adjacency_element_solver.initializeAdjacencyElementSolver(adjacency_element_mesh);
+    if (adjacency_element_solver.rotate_number_ > 0) {
+      this->has_rotate_ = true;
+    }
   });
 }
 
@@ -255,10 +264,11 @@ inline void SolverDevice<SimulationControl>::transferSolverToDevice(const Solver
         solver.*Solver<SimulationControl>::template getAdjacencyElement<AdjacencyElementTrait>();
     adjacency_element_solver_device.transferAdjacencyElementSolverToDevice(adjacency_element_solver);
   });
+  this->has_rotate_ = solver.has_rotate_;
   Utils::transferToDevice(solver.rotation_center_, this->rotation_center_);
   Utils::transferToDevice(solver.rotation_axis_, this->rotation_axis_);
   this->rotation_angular_velocity_ = solver.rotation_angular_velocity_;
-  this->rotation_matrix_.allocate();
+  Utils::transferToDevice(solver.rotation_matrix_, this->rotation_matrix_);
   this->residual_.allocate();
 }
 

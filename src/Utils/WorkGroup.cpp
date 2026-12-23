@@ -2,17 +2,18 @@
  * @file WorkGroup.cpp
  * @brief The header file of SubrosaDG work group.
  *
- * @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
+ * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2026-12-05
  *
  * @version 0.1.0
- * @copyright Copyright (c) 2022 - 2026 by SubrosaDG developers. All rights reserved.
+ * @copyright Copyright (c) 2022 - 2027 by SubrosaDG developers. All rights reserved.
  * SubrosaDG is free software and is distributed under the MIT license.
  */
 
 #ifndef SUBROSA_DG_WORK_GROUP_CPP_
 #define SUBROSA_DG_WORK_GROUP_CPP_
 
+#include <bit>
 #include <cstddef>
 #include <sycl/sycl.hpp>
 
@@ -54,7 +55,7 @@ struct ElementWorkGroup {
   }
 
   [[nodiscard]] static sycl::nd_range<1> getNdRange(const Isize element_number) {
-    const auto group_count = static_cast<std::size_t>((element_number + kElementBlock - 1) / kElementBlock);
+    const std::size_t group_count = static_cast<std::size_t>((element_number + kElementBlock - 1) / kElementBlock);
     return {sycl::range<1>{group_count * static_cast<std::size_t>(kWorkGroupSize)},
             sycl::range<1>{static_cast<std::size_t>(kWorkGroupSize)}};
   }
@@ -63,14 +64,16 @@ struct ElementWorkGroup {
 // NOLINTBEGIN(readability-identifier-naming)
 inline constexpr Usize KiB{1024};
 // NOLINTEND(readability-identifier-naming)
-inline constexpr Usize kElementBlockSharedMemoryBudget{32 * KiB};
 
-// Keep P3 element blocking at 32 KiB while letting high-SMEM GPUs use wider gradient batches for P4/P5
-// (104 KiB covers P5 Hexahedron 3D NS batches: 15 * 216 * 4 * 8 = 103,680 bytes).
+// Keep P3 element blocking at 32 KiB while letting high-SMEM GPUs use wider gradient batches for fused BR2 and P4/P5
+// (136 KiB covers A100 P4 Hexahedron fused BR2: 15 * (2 * 125 + 25) * 4 * 8 = 132,000 bytes;
+//  96 KiB covers sm_89 P3/P5 Hexahedron fused BR2: 69,120 / 74,880 bytes).
 consteval Usize getGradientBatchSharedMemoryBudget() {
 #if defined(SUBROSA_DG_GPU) && !defined(SUBROSA_DG_DEVELOP)
-  if constexpr (kDeviceMaxSharedMemoryBytes >= 104 * KiB) {
-    return 104 * KiB;
+  if constexpr (kDeviceMaxSharedMemoryBytes >= 136 * KiB) {
+    return 136 * KiB;
+  } else if constexpr (kDeviceMaxSharedMemoryBytes >= 96 * KiB) {
+    return 96 * KiB;
   } else if constexpr (kDeviceMaxSharedMemoryBytes >= 64 * KiB) {
     return 64 * KiB;
   } else {
@@ -82,28 +85,42 @@ consteval Usize getGradientBatchSharedMemoryBudget() {
 }
 
 inline constexpr Usize kGradientBatchSharedMemoryBudget{getGradientBatchSharedMemoryBudget()};
+inline constexpr Usize kSharedMemoryAlignmentHeadroomBytes{1024};
 
-static_assert(kDeviceMaxSharedMemoryBytes >= kElementBlockSharedMemoryBudget,
-              "kDeviceMaxSharedMemoryBytes must be at least kElementBlockSharedMemoryBudget.");
-static_assert(kGradientBatchSharedMemoryBudget <= kDeviceMaxSharedMemoryBytes,
-              "kGradientBatchSharedMemoryBudget exceeds kDeviceMaxSharedMemoryBytes.");
+static_assert(kDeviceMaxSharedMemoryBytes >= 32 * KiB,
+              makeStaticAssertMessage("kDeviceMaxSharedMemoryBytes (", kDeviceMaxSharedMemoryBytes,
+                                      " bytes) must be at least 32 KiB (", 32 * KiB, " bytes)."));
 
-template <int BasisFunctionNumber, int SharedRows = 0, int SharedCols = BasisFunctionNumber>
-consteval int getVolumeElementBlock() {
-  if constexpr (SharedRows > 0 && BasisFunctionNumber <= 64) {
-    if constexpr (SharedMatrix<Real, SharedRows, SharedCols, 8>::kBufferBytes <= kElementBlockSharedMemoryBudget) {
-      return 8;
-    } else {
-      return 4;
-    }
+// Align all volume work-groups to AoSoA kAoSoABlockSize = 4 so no warp splits across two AoSoA blocks; scale
+// threads/element to 64 for N_p > 32 shared-memory volume kernels to keep 256 threads/block at half the shared memory.
+template <int BasisFunctionNumber, int SharedRows = 0>
+consteval int getVolumeThreadPerElement() {
+  if constexpr (BasisFunctionNumber > 64 || (SharedRows > 0 && BasisFunctionNumber > 32)) {
+    return 64;
   } else {
-    return 4;
+    return 32;
   }
 }
 
-template <int BasisFunctionNumber, int SharedRows = 0, int SharedCols = BasisFunctionNumber>
-using VolumeWorkGroup = ElementWorkGroup<getVolumeElementBlock<BasisFunctionNumber, SharedRows, SharedCols>(),
-                                         (BasisFunctionNumber > 64) ? 64 : 32>;
+template <int BasisFunctionNumber, int SharedRows = 0>
+using VolumeWorkGroup = ElementWorkGroup<kAoSoABlockSize, getVolumeThreadPerElement<BasisFunctionNumber, SharedRows>()>;
+
+// Scale threads/element with N_p so SMEM-limited gradient blocks sustain 256 threads/block for N_p > 32 (16 warps/SM at
+// 2 blocks/SM on A100) and 512 threads/block for N_p > 64 (16 warps/SM at 1 block/SM on A100 at 64 regs/thread) with
+// zero extra shared memory.
+template <int BasisFunctionNumber>
+consteval int getGradientThreadPerElement() {
+  if constexpr (BasisFunctionNumber > 64) {
+    return 128;
+  } else if constexpr (BasisFunctionNumber > 32) {
+    return 64;
+  } else {
+    return 32;
+  }
+}
+
+template <int BasisFunctionNumber>
+using GradientWorkGroup = ElementWorkGroup<kAoSoABlockSize, getGradientThreadPerElement<BasisFunctionNumber>()>;
 
 template <int ConservedNumber, int Dimension, int Cols, int ElementBlock>
 consteval int getGradientBatchSize() {
@@ -120,6 +137,53 @@ consteval int getGradientBatchSize() {
     return 1;
   }
 }
+
+template <Usize BaseBytes, Usize StagingBytes, int MaxFaceQuadrature>
+[[nodiscard]] consteval bool canStageFaceInShared() {
+  return (MaxFaceQuadrature > 1) &&
+         (BaseBytes + StagingBytes + kSharedMemoryAlignmentHeadroomBytes <= kDeviceMaxSharedMemoryBytes);
+}
+
+template <typename ScalarType, int ElementBlock, int MaxScalarsPerElement>
+struct SharedFaceStaging {
+  static_assert(MaxScalarsPerElement > 0, makeStaticAssertMessage("SharedFaceStaging MaxScalarsPerElement (",
+                                                                  MaxScalarsPerElement, ") must be positive."));
+  // Odd element stride keeps both warp-contiguous stores along q_local and multi-element broadcasts bank-conflict-free.
+  static constexpr int kElementStride{(MaxScalarsPerElement % 2 == 0) ? (MaxScalarsPerElement + 1)
+                                                                      : MaxScalarsPerElement};
+  static constexpr Usize kBufferSize{static_cast<Usize>(ElementBlock * kElementStride)};
+  static constexpr Usize kBufferBytes{kBufferSize * sizeof(ScalarType)};
+
+  const sycl::local_accessor<ScalarType, 1>& buffer_;
+
+  [[nodiscard]] Usize elementOffset(const Isize local_element) const {
+    return static_cast<Usize>(local_element * kElementStride);
+  }
+
+  template <typename VolumeElementTrait, int ComponentCount, int ThreadPerElement>
+  void load(const ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const Isize element_number,
+            const FaceContiguousArrayView<const ScalarType, VolumeElementTrait, ComponentCount> face_array,
+            const Isize face_index, const Isize quadrature_number, const Isize destination_offset) const {
+    // Coalesced-memory performance contract: warp-aligned ThreadPerElement keeps face_array loads coalesced.
+    static_assert(ThreadPerElement >= 32 && std::has_single_bit(static_cast<Usize>(ThreadPerElement)),
+                  makeStaticAssertMessage(
+                      "SharedFaceStaging::load requires power-of-two warp-aligned ThreadPerElement (>= 32, got ",
+                      ThreadPerElement, ")."));
+    const Isize local_id = static_cast<Isize>(work_item.item_.get_local_id(0));
+    const Isize load_local_element = local_id / ThreadPerElement;
+    const Isize load_lane = local_id % ThreadPerElement;
+    const Isize load_element_index =
+        static_cast<Isize>(work_item.item_.get_group_linear_id()) * ElementBlock + load_local_element;
+    if (load_element_index < element_number) {
+      const ScalarType* face_data = face_array.faceData(load_element_index, face_index);
+      const Usize destination_base = this->elementOffset(load_local_element) + static_cast<Usize>(destination_offset);
+      const Isize scalar_count = ComponentCount * quadrature_number;
+      for (Isize offset = load_lane; offset < scalar_count; offset += ThreadPerElement) {
+        this->buffer_[destination_base + static_cast<Usize>(offset)] = face_data[offset];
+      }
+    }
+  }
+};
 
 template <int QuadratureNumber>
 consteval int getAdjacencyElementBlock() {

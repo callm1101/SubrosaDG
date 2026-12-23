@@ -1,0 +1,8 @@
+# Build outputs and local agent artifacts
+build/
+.agent/
+
+# CMake-generated headers
+**/SubrosaDG.cpp
+**/Cmake.cpp
+**/Version.cpp

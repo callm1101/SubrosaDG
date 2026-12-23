@@ -2,11 +2,11 @@
  * @file SolveControl.cpp
  * @brief The header file of SubrosaDG solve control.
  *
- * @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
+ * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2023-11-09
  *
  * @version 0.1.0
- * @copyright Copyright (c) 2022 - 2026 by SubrosaDG developers. All rights reserved.
+ * @copyright Copyright (c) 2022 - 2027 by SubrosaDG developers. All rights reserved.
  * SubrosaDG is free software and is distributed under the MIT license.
  */
 
@@ -26,6 +26,7 @@
 #include "Utils/BasicDataType.cpp"
 #include "Utils/Concept.cpp"
 #include "Utils/Enum.cpp"
+#include "Utils/WorkGroup.cpp"
 
 namespace SubrosaDG {
 
@@ -41,111 +42,6 @@ template <typename SimulationControl>
 struct SolverDevice;
 template <typename SimulationControl>
 struct ViewSolver;
-
-template <typename SimulationControl, typename Callback>
-inline void forEachVolumeElementType(Callback&& callback) {
-  if constexpr (SimulationControl::kDimension == 1) {
-    callback.template operator()<VolumeLineTrait<SimulationControl::kPolynomialOrder>>();
-  } else if constexpr (SimulationControl::kDimension == 2) {
-    if constexpr (HasTriangle<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumeTriangleTrait<SimulationControl::kPolynomialOrder>>();
-    }
-    if constexpr (HasQuadrangle<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumeQuadrangleTrait<SimulationControl::kPolynomialOrder>>();
-    }
-  } else if constexpr (SimulationControl::kDimension == 3) {
-    if constexpr (HasTetrahedron<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumeTetrahedronTrait<SimulationControl::kPolynomialOrder>>();
-    }
-    if constexpr (HasPyramid<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumePyramidTrait<SimulationControl::kPolynomialOrder>>();
-    }
-    if constexpr (HasHexahedron<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumeHexahedronTrait<SimulationControl::kPolynomialOrder>>();
-    }
-  }
-}
-
-template <typename SimulationControl, typename Callback>
-inline void forEachAdjacencyElementType(Callback&& callback) {
-  if constexpr (SimulationControl::kDimension == 1) {
-    callback.template operator()<AdjacencyPointTrait<SimulationControl::kPolynomialOrder>>();
-  } else if constexpr (SimulationControl::kDimension == 2) {
-    callback.template operator()<AdjacencyLineTrait<SimulationControl::kPolynomialOrder>>();
-  } else if constexpr (SimulationControl::kDimension == 3) {
-    if constexpr (HasAdjacencyTriangle<SimulationControl::kMeshModel>) {
-      callback.template operator()<AdjacencyTriangleTrait<SimulationControl::kPolynomialOrder>>();
-    }
-    if constexpr (HasAdjacencyQuadrangle<SimulationControl::kMeshModel>) {
-      callback.template operator()<AdjacencyQuadrangleTrait<SimulationControl::kPolynomialOrder>>();
-    }
-  }
-}
-
-template <typename AdjacencyElementTrait, typename SimulationControl, typename Callback>
-inline decltype(auto) dispatchAdjacencyParentVolumeElement([[maybe_unused]] const Isize parent_gmsh_type_number,
-                                                           Callback&& callback) {
-  if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Point) {
-    return callback.template operator()<VolumeLineTrait<SimulationControl::kPolynomialOrder>>();
-  } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Line) {
-    if constexpr (HasTriangle<SimulationControl::kMeshModel> && HasQuadrangle<SimulationControl::kMeshModel>) {
-      if (parent_gmsh_type_number == VolumeTriangleTrait<SimulationControl::kPolynomialOrder>::kGmshTypeNumber) {
-        return callback.template operator()<VolumeTriangleTrait<SimulationControl::kPolynomialOrder>>();
-      }
-      return callback.template operator()<VolumeQuadrangleTrait<SimulationControl::kPolynomialOrder>>();
-    } else if constexpr (HasTriangle<SimulationControl::kMeshModel>) {
-      return callback.template operator()<VolumeTriangleTrait<SimulationControl::kPolynomialOrder>>();
-    } else if constexpr (HasQuadrangle<SimulationControl::kMeshModel>) {
-      return callback.template operator()<VolumeQuadrangleTrait<SimulationControl::kPolynomialOrder>>();
-    }
-  } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Triangle) {
-    if constexpr (HasTetrahedron<SimulationControl::kMeshModel> && HasPyramid<SimulationControl::kMeshModel>) {
-      if (parent_gmsh_type_number == VolumeTetrahedronTrait<SimulationControl::kPolynomialOrder>::kGmshTypeNumber) {
-        return callback.template operator()<VolumeTetrahedronTrait<SimulationControl::kPolynomialOrder>>();
-      }
-      return callback.template operator()<VolumePyramidTrait<SimulationControl::kPolynomialOrder>>();
-    } else if constexpr (HasTetrahedron<SimulationControl::kMeshModel>) {
-      return callback.template operator()<VolumeTetrahedronTrait<SimulationControl::kPolynomialOrder>>();
-    }
-  } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
-    if constexpr (HasPyramid<SimulationControl::kMeshModel> && HasHexahedron<SimulationControl::kMeshModel>) {
-      if (parent_gmsh_type_number == VolumePyramidTrait<SimulationControl::kPolynomialOrder>::kGmshTypeNumber) {
-        return callback.template operator()<VolumePyramidTrait<SimulationControl::kPolynomialOrder>>();
-      }
-      return callback.template operator()<VolumeHexahedronTrait<SimulationControl::kPolynomialOrder>>();
-    } else if constexpr (HasHexahedron<SimulationControl::kMeshModel>) {
-      return callback.template operator()<VolumeHexahedronTrait<SimulationControl::kPolynomialOrder>>();
-    }
-  }
-}
-
-template <typename AdjacencyElementTrait, typename SimulationControl, typename Callback>
-inline void forEachAdjacencyParentVolumeElement(Callback&& callback) {
-  if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Point) {
-    callback.template operator()<VolumeLineTrait<SimulationControl::kPolynomialOrder>>();
-  } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Line) {
-    if constexpr (HasTriangle<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumeTriangleTrait<SimulationControl::kPolynomialOrder>>();
-    }
-    if constexpr (HasQuadrangle<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumeQuadrangleTrait<SimulationControl::kPolynomialOrder>>();
-    }
-  } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Triangle) {
-    if constexpr (HasTetrahedron<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumeTetrahedronTrait<SimulationControl::kPolynomialOrder>>();
-    }
-    if constexpr (HasPyramid<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumePyramidTrait<SimulationControl::kPolynomialOrder>>();
-    }
-  } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
-    if constexpr (HasPyramid<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumePyramidTrait<SimulationControl::kPolynomialOrder>>();
-    }
-    if constexpr (HasHexahedron<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumeHexahedronTrait<SimulationControl::kPolynomialOrder>>();
-    }
-  }
-}
 
 template <typename VolumeElementTrait, typename SimulationControl,
           EquationModelEnum EquationModelType = SimulationControl::kEquationModel>
@@ -197,7 +93,7 @@ struct VolumeElementSolverDeviceBase<VolumeElementTrait, SimulationControl, Equa
   Device::Array<Real, SimulationControl::kConservedVariableNumber, VolumeElementTrait::kBasisFunctionNumber>
       variable_basis_function_coefficient_;
 
-  Device::Array<Real, SimulationControl::kConservedVariableNumber, VolumeElementTrait::kAllAdjacencyQuadratureNumber>
+  Device::FaceContiguousArray<Real, VolumeElementTrait, SimulationControl::kConservedVariableNumber>
       variable_adjacency_quadrature_;
 
   Device::Array<Real, SimulationControl::kConservedVariableNumber, VolumeElementTrait::kBasisFunctionNumber>
@@ -219,6 +115,7 @@ template <typename VolumeElementTrait, typename SimulationControl,
           ViscousFluxEnum ViscousFluxType = SimulationControl::kViscousFlux>
 struct VolumeElementGradientSolver;
 
+// Host keeps volume-gradient buffers for ViscousFluxEnum::None so ViewSolver::stepView() can output Euler vorticity.
 template <typename VolumeElementTrait, typename SimulationControl>
 struct VolumeElementGradientSolver<VolumeElementTrait, SimulationControl, ViscousFluxEnum::None> {
   Eigen::Array<Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
@@ -230,38 +127,34 @@ struct VolumeElementGradientSolver<VolumeElementTrait, SimulationControl, Viscou
                              VolumeElementTrait::kBasisFunctionNumber>,
                Eigen::Dynamic, 1>
       variable_volume_gradient_residual_;
-  Eigen::Array<Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
-                             VolumeElementTrait::kAllAdjacencyQuadratureNumber>,
-               Eigen::Dynamic, 1>
-      variable_volume_gradient_adjacency_quadrature_;
 };
 
 template <typename VolumeElementTrait, typename SimulationControl>
-struct VolumeElementGradientSolver<VolumeElementTrait, SimulationControl, ViscousFluxEnum::BR1>
-    : VolumeElementGradientSolver<VolumeElementTrait, SimulationControl, ViscousFluxEnum::None> {
+struct VolumeElementGradientSolverBase {
   Eigen::Array<Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
                              VolumeElementTrait::kBasisFunctionNumber>,
                Eigen::Dynamic, 1>
-      variable_interface_gradient_basis_function_coefficient_;
+      variable_volume_gradient_residual_;
 
-  Eigen::Array<Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+  Eigen::Array<Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber,
                              VolumeElementTrait::kAllAdjacencyQuadratureNumber>,
                Eigen::Dynamic, 1>
-      variable_interface_gradient_adjacency_quadrature_;
+      variable_gradient_adjacency_quadrature_;
 };
+
+// BR1 fuses base and face lifting directly into variable_gradient_basis_function_coefficient_.
+template <typename VolumeElementTrait, typename SimulationControl>
+struct VolumeElementGradientSolver<VolumeElementTrait, SimulationControl, ViscousFluxEnum::BR1>
+    : VolumeElementGradientSolverBase<VolumeElementTrait, SimulationControl> {};
 
 template <typename VolumeElementTrait, typename SimulationControl>
 struct VolumeElementGradientSolver<VolumeElementTrait, SimulationControl, ViscousFluxEnum::BR2>
-    : VolumeElementGradientSolver<VolumeElementTrait, SimulationControl, ViscousFluxEnum::None> {
+    : VolumeElementGradientSolverBase<VolumeElementTrait, SimulationControl> {
+  // Stores pre-merged BR2 face gradients G_face = G_base|_{I_f} + eta_{E,f} * r_E^f|_{I_f}.
   Eigen::Array<Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
                              VolumeElementTrait::kAllAdjacencyNodeNumber>,
                Eigen::Dynamic, 1>
       variable_interface_gradient_basis_function_coefficient_;
-
-  Eigen::Array<Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
-                             VolumeElementTrait::kAllAdjacencyQuadratureNumber>,
-               Eigen::Dynamic, 1>
-      variable_interface_gradient_adjacency_quadrature_;
 };
 
 template <typename VolumeElementTrait, typename SimulationControl,
@@ -277,38 +170,25 @@ template <typename VolumeElementTrait, typename SimulationControl>
 struct VolumeElementGradientSolverDeviceBase {
   Device::Array<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
                 VolumeElementTrait::kBasisFunctionNumber>
-      variable_volume_gradient_basis_function_coefficient_;
-
-  Device::Array<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
-                VolumeElementTrait::kBasisFunctionNumber>
       variable_volume_gradient_residual_;
-  Device::Array<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
-                VolumeElementTrait::kAllAdjacencyQuadratureNumber>
-      variable_volume_gradient_adjacency_quadrature_;
+
+  Device::FaceContiguousArray<Real, VolumeElementTrait, SimulationControl::kConservedVariableNumber>
+      variable_gradient_adjacency_quadrature_;
 };
 
+// Device BR1 fuses base and face lifting directly into variable_gradient_basis_function_coefficient_; no separate
+// volume- or interface-gradient coefficient buffers are needed on device.
 template <typename VolumeElementTrait, typename SimulationControl>
 struct VolumeElementGradientSolverDevice<VolumeElementTrait, SimulationControl, ViscousFluxEnum::BR1>
-    : VolumeElementGradientSolverDeviceBase<VolumeElementTrait, SimulationControl> {
-  Device::Array<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
-                VolumeElementTrait::kBasisFunctionNumber>
-      variable_interface_gradient_basis_function_coefficient_;
-
-  Device::Array<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
-                VolumeElementTrait::kAllAdjacencyQuadratureNumber>
-      variable_interface_gradient_adjacency_quadrature_;
-};
+    : VolumeElementGradientSolverDeviceBase<VolumeElementTrait, SimulationControl> {};
 
 template <typename VolumeElementTrait, typename SimulationControl>
 struct VolumeElementGradientSolverDevice<VolumeElementTrait, SimulationControl, ViscousFluxEnum::BR2>
     : VolumeElementGradientSolverDeviceBase<VolumeElementTrait, SimulationControl> {
+  // Stores pre-merged BR2 face gradients G_face = G_base|_{I_f} + eta_{E,f} * r_E^f|_{I_f}.
   Device::Array<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
                 VolumeElementTrait::kAllAdjacencyNodeNumber>
       variable_interface_gradient_basis_function_coefficient_;
-
-  Device::Array<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
-                VolumeElementTrait::kAllAdjacencyQuadratureNumber>
-      variable_interface_gradient_adjacency_quadrature_;
 };
 
 template <typename VolumeElementTrait, typename SimulationControl>
@@ -341,7 +221,7 @@ struct VolumeElementSolver : VolumeElementSolverData<VolumeElementTrait, Simulat
   inline void copyVolumeElementBasisFunctionCoefficient();
 
   inline void computeVolumeElementDeltaTime(const Mesh<SimulationControl>& mesh,
-                                            /*const*/ Real courant_friedrichs_lewy_number, /*const*/ Real& delta_time);
+                                            /*const*/ Real courant_friedrichs_lewy_number, Real& delta_time);
 
   inline void rotateVolumeElementMesh(
       VolumeElementMesh<VolumeElementTrait>& volume_element_mesh,
@@ -354,12 +234,18 @@ struct VolumeElementSolver : VolumeElementSolverData<VolumeElementTrait, Simulat
 
   inline void computeVolumeElementGradientQuadrature(const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh);
 
-  template <bool IsSubtract, int ComponentCount>
-  inline void addAdjacencyQuadratureProjection(
+  static inline void subtractAdjacencyQuadratureProjection(
       const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh,
-      const Eigen::Matrix<Real, ComponentCount, VolumeElementTrait::kAllAdjacencyQuadratureNumber>&
-          adjacency_quadrature,
-      Eigen::Matrix<Real, ComponentCount, VolumeElementTrait::kBasisFunctionNumber>& residual) const;
+      const Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber,
+                          VolumeElementTrait::kAllAdjacencyQuadratureNumber>& adjacency_quadrature,
+      Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber, VolumeElementTrait::kBasisFunctionNumber>&
+          residual);
+
+  template <Usize FaceIndex>
+  inline void computeAdjacencyGradientFaceProjection(
+      const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh, /*const*/ Isize element_index,
+      Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+                    VolumeElementTrait::kPerAdjacencyNodeNumber[FaceIndex]>& projection) const;
 
   inline void updateVolumeElementBasisFunctionCoefficient(
       const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh,
@@ -401,11 +287,38 @@ struct VolumeElementSolverDevice : VolumeElementSolverDataDevice<VolumeElementTr
   inline void computeVolumeElementGradientQuadrature(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh);
 
+  template <bool StageFace, int ElementBlock, int ThreadPerElement>
+  static inline void subtractAdjacencyQuadratureProjectionFromShared(
+      const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, /*const*/ Isize element_number,
+      Device::DenseVectorView<const Real, VolumeElementTrait::kAllAdjacencyBasisValueNumber>
+          nodal_adjacency_basis_function,
+      Device::FaceContiguousArrayView<const Real, VolumeElementTrait, SimulationControl::kConservedVariableNumber>
+          adjacency_quadrature_array,
+      const Device::SharedFaceStaging<Real, ElementBlock,
+                                      SimulationControl::kConservedVariableNumber *
+                                          VolumeElementTrait::kMaxAdjacencyQuadratureNumber>& shared_face,
+      Device::SharedMatrix<Real, SimulationControl::kConservedVariableNumber, VolumeElementTrait::kBasisFunctionNumber,
+                           ElementBlock>& shared_residual);
+
+  template <bool AccumulateToVolume, bool StageFace, int BatchSize, int SharedCols, int ElementBlock,
+            int ThreadPerElement>
+  static inline void projectRank1FaceGradientToShared(
+      const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, /*const*/ Isize element_number,
+      Device::DenseVectorView<const Real, VolumeElementTrait::kAllAdjacencyBasisValueNumber>
+          nodal_adjacency_basis_function,
+      Device::FaceContiguousArrayView<const Real, VolumeElementTrait, SimulationControl::kConservedVariableNumber>
+          gradient_adjacency_quadrature_array,
+      Device::FaceContiguousArrayView<const Real, VolumeElementTrait, VolumeElementTrait::kDimension>
+          adjacency_normal_array,
+      /*const*/ Usize face, /*const*/ Isize component_base,
+      const Device::SharedFaceStaging<Real, ElementBlock,
+                                      (SimulationControl::kConservedVariableNumber + VolumeElementTrait::kDimension) *
+                                          VolumeElementTrait::kMaxAdjacencyQuadratureNumber>& shared_face,
+      Device::SharedMatrix<Real, BatchSize, SharedCols, ElementBlock>& shared_target);
+
   inline void updateVolumeElementBasisFunctionCoefficient(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
       const TimeIntegration<SimulationControl>& time_integration, /*const*/ int rk_step);
-
-  inline void updateVolumeElementBaseGradient(const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh);
 
   inline void updateVolumeElementBR1Gradient(const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh);
 
@@ -514,15 +427,9 @@ struct AdjacencyElementSolver : AdjacencyElementSolverData<AdjacencyElementTrait
   inline void computeInterfaceAdjacencyElementQuadrature(const Mesh<SimulationControl>& mesh,
                                                          Solver<SimulationControl>& solver);
 
-  [[nodiscard]] inline Eigen::Ref<
-      Eigen::Vector<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>>
-  getVariableVolumeGradientAdjacencyQuadrature(Solver<SimulationControl>& solver, const AdjacencyParent& parent,
-                                               /*const*/ Isize quadrature_node_sequence_in_parent);
-
-  [[nodiscard]] inline Eigen::Ref<
-      Eigen::Vector<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>>
-  getVariableInterfaceGradientAdjacencyQuadrature(Solver<SimulationControl>& solver, const AdjacencyParent& parent,
-                                                  /*const*/ Isize quadrature_node_sequence_in_parent);
+  [[nodiscard]] inline Eigen::Ref<Eigen::Vector<Real, SimulationControl::kConservedVariableNumber>>
+  getVariableGradientAdjacencyQuadrature(Solver<SimulationControl>& solver, const AdjacencyParent& parent,
+                                         /*const*/ Isize quadrature_node_sequence_in_parent);
 
   inline void computeInteriorAdjacencyElementGradientQuadrature(const Mesh<SimulationControl>& mesh,
                                                                 Solver<SimulationControl>& solver);
@@ -552,16 +459,12 @@ struct AdjacencyParentGradientViewDevice<VolumeElementTrait, SimulationControl, 
 template <typename VolumeElementTrait, typename SimulationControl>
 struct AdjacencyParentGradientViewDevice<VolumeElementTrait, SimulationControl, ViscousFluxEnum::BR2> {
   Device::ArrayView<const Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
-                    VolumeElementTrait::kBasisFunctionNumber>
-      variable_volume_gradient_basis_function_coefficient_;
-  Device::ArrayView<const Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
                     VolumeElementTrait::kAllAdjacencyNodeNumber>
       variable_interface_gradient_basis_function_coefficient_;
 };
 
 template <typename VolumeElementTrait, typename SimulationControl>
 struct AdjacencyInterfaceParentViewDevice : AdjacencyParentGradientViewDevice<VolumeElementTrait, SimulationControl> {
-  Isize number_{0};
   Device::ArrayView<const Real, SimulationControl::kConservedVariableNumber, VolumeElementTrait::kBasisFunctionNumber>
       variable_basis_function_coefficient_;
 
@@ -569,15 +472,12 @@ struct AdjacencyInterfaceParentViewDevice : AdjacencyParentGradientViewDevice<Vo
     const VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>& volume_element_solver =
         solver.*SolverDevice<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
     AdjacencyInterfaceParentViewDevice view;
-    view.number_ = volume_element_solver.number_;
     view.variable_basis_function_coefficient_ = volume_element_solver.variable_basis_function_coefficient_.view();
     if constexpr (IsNS<SimulationControl::kEquationModel>) {
       if constexpr (SimulationControl::kViscousFlux == ViscousFluxEnum::BR1) {
         view.variable_gradient_basis_function_coefficient_ =
             volume_element_solver.variable_gradient_basis_function_coefficient_.view();
       } else if constexpr (SimulationControl::kViscousFlux == ViscousFluxEnum::BR2) {
-        view.variable_volume_gradient_basis_function_coefficient_ =
-            volume_element_solver.variable_volume_gradient_basis_function_coefficient_.view();
         view.variable_interface_gradient_basis_function_coefficient_ =
             volume_element_solver.variable_interface_gradient_basis_function_coefficient_.view();
       }
@@ -592,12 +492,8 @@ struct AdjacencyFluxParentGradientViewDevice {};
 
 template <typename VolumeElementTrait, typename SimulationControl>
 struct AdjacencyFluxParentGradientViewDevice<VolumeElementTrait, SimulationControl, true> {
-  Device::ArrayView<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
-                    VolumeElementTrait::kAllAdjacencyQuadratureNumber>
-      variable_volume_gradient_adjacency_quadrature_;
-  Device::ArrayView<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
-                    VolumeElementTrait::kAllAdjacencyQuadratureNumber>
-      variable_interface_gradient_adjacency_quadrature_;
+  Device::FaceContiguousArrayView<Real, VolumeElementTrait, SimulationControl::kConservedVariableNumber>
+      variable_gradient_adjacency_quadrature_;
 };
 
 template <typename VolumeElementTrait, typename SimulationControl>
@@ -607,8 +503,7 @@ struct AdjacencyFluxParentViewDevice : AdjacencyInterfaceParentViewDevice<Volume
       nodal_adjacency_basis_function_;
   Device::ArrayView<const Real, SimulationControl::kDimension, VolumeElementTrait::kAllNodeNumber>
       variable_rotation_velocity_coefficient_;
-  Device::ArrayView<Real, SimulationControl::kConservedVariableNumber,
-                    VolumeElementTrait::kAllAdjacencyQuadratureNumber>
+  Device::FaceContiguousArrayView<Real, VolumeElementTrait, SimulationControl::kConservedVariableNumber>
       variable_adjacency_quadrature_;
 
   [[nodiscard]] static AdjacencyFluxParentViewDevice make(const MeshDevice<SimulationControl>& mesh,
@@ -624,10 +519,8 @@ struct AdjacencyFluxParentViewDevice : AdjacencyInterfaceParentViewDevice<Volume
     view.variable_rotation_velocity_coefficient_ = volume_element_solver.variable_rotation_velocity_coefficient_.view();
     view.variable_adjacency_quadrature_ = volume_element_solver.variable_adjacency_quadrature_.view();
     if constexpr (IsNS<SimulationControl::kEquationModel>) {
-      view.variable_volume_gradient_adjacency_quadrature_ =
-          volume_element_solver.variable_volume_gradient_adjacency_quadrature_.view();
-      view.variable_interface_gradient_adjacency_quadrature_ =
-          volume_element_solver.variable_interface_gradient_adjacency_quadrature_.view();
+      view.variable_gradient_adjacency_quadrature_ =
+          volume_element_solver.variable_gradient_adjacency_quadrature_.view();
     }
     return view;
   }
@@ -642,17 +535,12 @@ struct AdjacencyParentPackDataDevice<AdjacencyPointTrait<PolynomialOrder>, Simul
 
   ParentView<LineTrait, SimulationControl> line_;
 
-  template <typename VolumeElementTrait>
-  [[nodiscard]] constexpr ParentView<VolumeElementTrait, SimulationControl>& get() {
+  template <typename VolumeElementTrait, typename Self>
+  [[nodiscard]] constexpr decltype(auto) get(this Self&& self) {
     if constexpr (VolumeElementTrait::kElementType == ElementEnum::Line) {
-      return this->line_;
-    }
-  }
-
-  template <typename VolumeElementTrait>
-  [[nodiscard]] constexpr const ParentView<VolumeElementTrait, SimulationControl>& get() const {
-    if constexpr (VolumeElementTrait::kElementType == ElementEnum::Line) {
-      return this->line_;
+      return std::forward_like<Self>(self.line_);
+    } else {
+      static_assert(false, "Unsupported VolumeElementTrait for AdjacencyPointTrait.");
     }
   }
 };
@@ -669,25 +557,16 @@ struct AdjacencyParentPackDataDevice<AdjacencyLineTrait<PolynomialOrder>, Simula
                                            ParentView<QuadrangleTrait, SimulationControl>,
                                            EmptyParentVolumeViewDevice<1>> quadrangle_;
 
-  template <typename VolumeElementTrait>
-  [[nodiscard]] constexpr ParentView<VolumeElementTrait, SimulationControl>& get() {
-    if constexpr (HasTriangle<SimulationControl::kMeshModel> &&
-                  VolumeElementTrait::kElementType == ElementEnum::Triangle) {
-      return this->triangle_;
+  template <typename VolumeElementTrait, typename Self>
+  [[nodiscard]] constexpr decltype(auto) get(this Self&& self) {
+    using enum ElementEnum;
+    if constexpr (HasTriangle<SimulationControl::kMeshModel> && VolumeElementTrait::kElementType == Triangle) {
+      return std::forward_like<Self>(self.triangle_);
     } else if constexpr (HasQuadrangle<SimulationControl::kMeshModel> &&
-                         VolumeElementTrait::kElementType == ElementEnum::Quadrangle) {
-      return this->quadrangle_;
-    }
-  }
-
-  template <typename VolumeElementTrait>
-  [[nodiscard]] constexpr const ParentView<VolumeElementTrait, SimulationControl>& get() const {
-    if constexpr (HasTriangle<SimulationControl::kMeshModel> &&
-                  VolumeElementTrait::kElementType == ElementEnum::Triangle) {
-      return this->triangle_;
-    } else if constexpr (HasQuadrangle<SimulationControl::kMeshModel> &&
-                         VolumeElementTrait::kElementType == ElementEnum::Quadrangle) {
-      return this->quadrangle_;
+                         VolumeElementTrait::kElementType == Quadrangle) {
+      return std::forward_like<Self>(self.quadrangle_);
+    } else {
+      static_assert(false, "Unsupported VolumeElementTrait for AdjacencyLineTrait.");
     }
   }
 };
@@ -704,25 +583,15 @@ struct AdjacencyParentPackDataDevice<AdjacencyTriangleTrait<PolynomialOrder>, Si
                                            ParentView<PyramidTrait, SimulationControl>, EmptyParentVolumeViewDevice<1>>
       pyramid_;
 
-  template <typename VolumeElementTrait>
-  [[nodiscard]] constexpr ParentView<VolumeElementTrait, SimulationControl>& get() {
-    if constexpr (HasTetrahedron<SimulationControl::kMeshModel> &&
-                  VolumeElementTrait::kElementType == ElementEnum::Tetrahedron) {
-      return this->tetrahedron_;
-    } else if constexpr (HasPyramid<SimulationControl::kMeshModel> &&
-                         VolumeElementTrait::kElementType == ElementEnum::Pyramid) {
-      return this->pyramid_;
-    }
-  }
-
-  template <typename VolumeElementTrait>
-  [[nodiscard]] constexpr const ParentView<VolumeElementTrait, SimulationControl>& get() const {
-    if constexpr (HasTetrahedron<SimulationControl::kMeshModel> &&
-                  VolumeElementTrait::kElementType == ElementEnum::Tetrahedron) {
-      return this->tetrahedron_;
-    } else if constexpr (HasPyramid<SimulationControl::kMeshModel> &&
-                         VolumeElementTrait::kElementType == ElementEnum::Pyramid) {
-      return this->pyramid_;
+  template <typename VolumeElementTrait, typename Self>
+  [[nodiscard]] constexpr decltype(auto) get(this Self&& self) {
+    using enum ElementEnum;
+    if constexpr (HasTetrahedron<SimulationControl::kMeshModel> && VolumeElementTrait::kElementType == Tetrahedron) {
+      return std::forward_like<Self>(self.tetrahedron_);
+    } else if constexpr (HasPyramid<SimulationControl::kMeshModel> && VolumeElementTrait::kElementType == Pyramid) {
+      return std::forward_like<Self>(self.pyramid_);
+    } else {
+      static_assert(false, "Unsupported VolumeElementTrait for AdjacencyTriangleTrait.");
     }
   }
 };
@@ -739,25 +608,16 @@ struct AdjacencyParentPackDataDevice<AdjacencyQuadrangleTrait<PolynomialOrder>, 
                                            ParentView<HexahedronTrait, SimulationControl>,
                                            EmptyParentVolumeViewDevice<1>> hexahedron_;
 
-  template <typename VolumeElementTrait>
-  [[nodiscard]] constexpr ParentView<VolumeElementTrait, SimulationControl>& get() {
-    if constexpr (HasPyramid<SimulationControl::kMeshModel> &&
-                  VolumeElementTrait::kElementType == ElementEnum::Pyramid) {
-      return this->pyramid_;
+  template <typename VolumeElementTrait, typename Self>
+  [[nodiscard]] constexpr decltype(auto) get(this Self&& self) {
+    using enum ElementEnum;
+    if constexpr (HasPyramid<SimulationControl::kMeshModel> && VolumeElementTrait::kElementType == Pyramid) {
+      return std::forward_like<Self>(self.pyramid_);
     } else if constexpr (HasHexahedron<SimulationControl::kMeshModel> &&
-                         VolumeElementTrait::kElementType == ElementEnum::Hexahedron) {
-      return this->hexahedron_;
-    }
-  }
-
-  template <typename VolumeElementTrait>
-  [[nodiscard]] constexpr const ParentView<VolumeElementTrait, SimulationControl>& get() const {
-    if constexpr (HasPyramid<SimulationControl::kMeshModel> &&
-                  VolumeElementTrait::kElementType == ElementEnum::Pyramid) {
-      return this->pyramid_;
-    } else if constexpr (HasHexahedron<SimulationControl::kMeshModel> &&
-                         VolumeElementTrait::kElementType == ElementEnum::Hexahedron) {
-      return this->hexahedron_;
+                         VolumeElementTrait::kElementType == Hexahedron) {
+      return std::forward_like<Self>(self.hexahedron_);
+    } else {
+      static_assert(false, "Unsupported VolumeElementTrait for AdjacencyQuadrangleTrait.");
     }
   }
 };
@@ -803,47 +663,32 @@ struct AdjacencyFluxParentPackDevice
     return pack;
   }
 
-  [[nodiscard]] Device::VectorView<Real, SimulationControl::kConservedVariableNumber> getVariableAdjacencyQuadrature(
-      const AdjacencyParent& parent, const Isize quadrature_node_sequence_in_parent) const {
+  [[nodiscard]] Device::FaceMatrixView<Real, SimulationControl::kConservedVariableNumber,
+                                       AdjacencyElementTrait::kQuadratureNumber>
+  getVariableAdjacencyQuadratureFace(const AdjacencyParent& parent) const {
+    return this->dispatch(
+        parent.gmsh_type_,
+        [&]<typename VolumeElementTrait>(
+            const AdjacencyFluxParentViewDevice<VolumeElementTrait, SimulationControl>& parent_view)
+            -> Device::FaceMatrixView<Real, SimulationControl::kConservedVariableNumber,
+                                      AdjacencyElementTrait::kQuadratureNumber> {
+          return parent_view.variable_adjacency_quadrature_.template face<AdjacencyElementTrait::kQuadratureNumber>(
+              parent.index_, parent.adjacency_sequence_);
+        });
+  }
+
+  [[nodiscard]] Device::FaceMatrixView<Real, SimulationControl::kConservedVariableNumber,
+                                       AdjacencyElementTrait::kQuadratureNumber>
+  getVariableGradientAdjacencyQuadratureFace(const AdjacencyParent& parent) const {
     return this->dispatch(parent.gmsh_type_,
                           [&]<typename VolumeElementTrait>(
                               const AdjacencyFluxParentViewDevice<VolumeElementTrait, SimulationControl>& parent_view)
-                              -> Device::VectorView<Real, SimulationControl::kConservedVariableNumber> {
-                            return parent_view.variable_adjacency_quadrature_.slice(
-                                parent.index_, parent_view.number_,
-                                Device::Slice<SimulationControl::kConservedVariableNumber>::all(),
-                                Device::Slice<1>::seqN(quadrature_node_sequence_in_parent));
+                              -> Device::FaceMatrixView<Real, SimulationControl::kConservedVariableNumber,
+                                                        AdjacencyElementTrait::kQuadratureNumber> {
+                            return parent_view.variable_gradient_adjacency_quadrature_
+                                .template face<AdjacencyElementTrait::kQuadratureNumber>(parent.index_,
+                                                                                         parent.adjacency_sequence_);
                           });
-  }
-
-  [[nodiscard]] Device::VectorView<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>
-  getVariableVolumeGradientAdjacencyQuadrature(const AdjacencyParent& parent,
-                                               const Isize quadrature_node_sequence_in_parent) const {
-    return this->dispatch(
-        parent.gmsh_type_,
-        [&]<typename VolumeElementTrait>(
-            const AdjacencyFluxParentViewDevice<VolumeElementTrait, SimulationControl>& parent_view)
-            -> Device::VectorView<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension> {
-          return parent_view.variable_volume_gradient_adjacency_quadrature_.slice(
-              parent.index_, parent_view.number_,
-              Device::Slice<SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>::all(),
-              Device::Slice<1>::seqN(quadrature_node_sequence_in_parent));
-        });
-  }
-
-  [[nodiscard]] Device::VectorView<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>
-  getVariableInterfaceGradientAdjacencyQuadrature(const AdjacencyParent& parent,
-                                                  const Isize quadrature_node_sequence_in_parent) const {
-    return this->dispatch(
-        parent.gmsh_type_,
-        [&]<typename VolumeElementTrait>(
-            const AdjacencyFluxParentViewDevice<VolumeElementTrait, SimulationControl>& parent_view)
-            -> Device::VectorView<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension> {
-          return parent_view.variable_interface_gradient_adjacency_quadrature_.slice(
-              parent.index_, parent_view.number_,
-              Device::Slice<SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>::all(),
-              Device::Slice<1>::seqN(quadrature_node_sequence_in_parent));
-        });
   }
 };
 
@@ -910,19 +755,22 @@ struct SolverBase {
   std::fstream error_finout_;
   std::future<void> write_raw_binary_future_;
 
+  bool has_rotate_{false};
   Eigen::Vector<Real, SimulationControl::kDimension> rotation_center_;
   Eigen::Vector<Real, 3> rotation_axis_{0.0_r, 0.0_r, 1.0_r};
   Real rotation_angular_velocity_{0.0_r};
-  Eigen::Matrix<Real, SimulationControl::kDimension, SimulationControl::kDimension> rotation_matrix_;
+  Eigen::Matrix<Real, SimulationControl::kDimension, SimulationControl::kDimension> rotation_matrix_{
+      Eigen::Matrix<Real, SimulationControl::kDimension, SimulationControl::kDimension>::Identity()};
 
   Eigen::Vector<Real, SimulationControl::kConservedVariableNumber> residual_;
 };
 
 template <typename SimulationControl>
 struct SolverDeviceBase {
+  bool has_rotate_{false};
   Device::Vector<Real, SimulationControl::kDimension> rotation_center_;
   Device::Vector<Real, 3> rotation_axis_;
-  Real rotation_angular_velocity_{0.0};
+  Real rotation_angular_velocity_{0.0_r};
   Device::Matrix<Real, SimulationControl::kDimension, SimulationControl::kDimension> rotation_matrix_;
 
   Device::Vector<Real, SimulationControl::kConservedVariableNumber> residual_;
@@ -985,46 +833,38 @@ template <typename SimulationControl>
 struct Solver : SolverData<SimulationControl> {
   template <typename VolumeElementTrait>
   static VolumeElementSolver<VolumeElementTrait, SimulationControl> Solver::* getVolumeElement() {
-    if constexpr (SimulationControl::kDimension == 1) {
-      if constexpr (VolumeElementTrait::kElementType == ElementEnum::Line) {
-        return &Solver<SimulationControl>::line_;
-      }
-    } else if constexpr (SimulationControl::kDimension == 2) {
-      if constexpr (VolumeElementTrait::kElementType == ElementEnum::Triangle) {
-        return &Solver<SimulationControl>::triangle_;
-      } else if constexpr (VolumeElementTrait::kElementType == ElementEnum::Quadrangle) {
-        return &Solver<SimulationControl>::quadrangle_;
-      }
-    } else if constexpr (SimulationControl::kDimension == 3) {
-      if constexpr (VolumeElementTrait::kElementType == ElementEnum::Tetrahedron) {
-        return &Solver<SimulationControl>::tetrahedron_;
-      } else if constexpr (VolumeElementTrait::kElementType == ElementEnum::Pyramid) {
-        return &Solver<SimulationControl>::pyramid_;
-      } else if constexpr (VolumeElementTrait::kElementType == ElementEnum::Hexahedron) {
-        return &Solver<SimulationControl>::hexahedron_;
-      }
+    using enum ElementEnum;
+    if constexpr (SimulationControl::kDimension == 1 && VolumeElementTrait::kElementType == Line) {
+      return &Solver<SimulationControl>::line_;
+    } else if constexpr (SimulationControl::kDimension == 2 && VolumeElementTrait::kElementType == Triangle) {
+      return &Solver<SimulationControl>::triangle_;
+    } else if constexpr (SimulationControl::kDimension == 2 && VolumeElementTrait::kElementType == Quadrangle) {
+      return &Solver<SimulationControl>::quadrangle_;
+    } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Tetrahedron) {
+      return &Solver<SimulationControl>::tetrahedron_;
+    } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Pyramid) {
+      return &Solver<SimulationControl>::pyramid_;
+    } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Hexahedron) {
+      return &Solver<SimulationControl>::hexahedron_;
+    } else {
+      static_assert(false, "Unsupported VolumeElementTrait.");
     }
-    return nullptr;
   }
 
   template <typename AdjacencyElementTrait>
   static AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl> Solver::* getAdjacencyElement() {
-    if constexpr (SimulationControl::kDimension == 1) {
-      if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Point) {
-        return &Solver<SimulationControl>::point_;
-      }
-    } else if constexpr (SimulationControl::kDimension == 2) {
-      if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Line) {
-        return &Solver<SimulationControl>::line_;
-      }
-    } else if constexpr (SimulationControl::kDimension == 3) {
-      if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Triangle) {
-        return &Solver<SimulationControl>::triangle_;
-      } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
-        return &Solver<SimulationControl>::quadrangle_;
-      }
+    using enum ElementEnum;
+    if constexpr (SimulationControl::kDimension == 1 && AdjacencyElementTrait::kElementType == Point) {
+      return &Solver<SimulationControl>::point_;
+    } else if constexpr (SimulationControl::kDimension == 2 && AdjacencyElementTrait::kElementType == Line) {
+      return &Solver<SimulationControl>::line_;
+    } else if constexpr (SimulationControl::kDimension == 3 && AdjacencyElementTrait::kElementType == Triangle) {
+      return &Solver<SimulationControl>::triangle_;
+    } else if constexpr (SimulationControl::kDimension == 3 && AdjacencyElementTrait::kElementType == Quadrangle) {
+      return &Solver<SimulationControl>::quadrangle_;
+    } else {
+      static_assert(false, "Unsupported AdjacencyElementTrait.");
     }
-    return nullptr;
   }
 
   inline void initializeSolver(const Mesh<SimulationControl>& mesh);
@@ -1074,46 +914,38 @@ template <typename SimulationControl>
 struct SolverDevice : SolverDataDevice<SimulationControl> {
   template <typename VolumeElementTrait>
   static VolumeElementSolverDevice<VolumeElementTrait, SimulationControl> SolverDevice::* getVolumeElement() {
-    if constexpr (SimulationControl::kDimension == 1) {
-      if constexpr (VolumeElementTrait::kElementType == ElementEnum::Line) {
-        return &SolverDevice<SimulationControl>::line_;
-      }
-    } else if constexpr (SimulationControl::kDimension == 2) {
-      if constexpr (VolumeElementTrait::kElementType == ElementEnum::Triangle) {
-        return &SolverDevice<SimulationControl>::triangle_;
-      } else if constexpr (VolumeElementTrait::kElementType == ElementEnum::Quadrangle) {
-        return &SolverDevice<SimulationControl>::quadrangle_;
-      }
-    } else if constexpr (SimulationControl::kDimension == 3) {
-      if constexpr (VolumeElementTrait::kElementType == ElementEnum::Tetrahedron) {
-        return &SolverDevice<SimulationControl>::tetrahedron_;
-      } else if constexpr (VolumeElementTrait::kElementType == ElementEnum::Pyramid) {
-        return &SolverDevice<SimulationControl>::pyramid_;
-      } else if constexpr (VolumeElementTrait::kElementType == ElementEnum::Hexahedron) {
-        return &SolverDevice<SimulationControl>::hexahedron_;
-      }
+    using enum ElementEnum;
+    if constexpr (SimulationControl::kDimension == 1 && VolumeElementTrait::kElementType == Line) {
+      return &SolverDevice<SimulationControl>::line_;
+    } else if constexpr (SimulationControl::kDimension == 2 && VolumeElementTrait::kElementType == Triangle) {
+      return &SolverDevice<SimulationControl>::triangle_;
+    } else if constexpr (SimulationControl::kDimension == 2 && VolumeElementTrait::kElementType == Quadrangle) {
+      return &SolverDevice<SimulationControl>::quadrangle_;
+    } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Tetrahedron) {
+      return &SolverDevice<SimulationControl>::tetrahedron_;
+    } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Pyramid) {
+      return &SolverDevice<SimulationControl>::pyramid_;
+    } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Hexahedron) {
+      return &SolverDevice<SimulationControl>::hexahedron_;
+    } else {
+      static_assert(false, "Unsupported VolumeElementTrait.");
     }
-    return nullptr;
   }
 
   template <typename AdjacencyElementTrait>
   static AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl> SolverDevice::* getAdjacencyElement() {
-    if constexpr (SimulationControl::kDimension == 1) {
-      if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Point) {
-        return &SolverDevice<SimulationControl>::point_;
-      }
-    } else if constexpr (SimulationControl::kDimension == 2) {
-      if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Line) {
-        return &SolverDevice<SimulationControl>::line_;
-      }
-    } else if constexpr (SimulationControl::kDimension == 3) {
-      if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Triangle) {
-        return &SolverDevice<SimulationControl>::triangle_;
-      } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
-        return &SolverDevice<SimulationControl>::quadrangle_;
-      }
+    using enum ElementEnum;
+    if constexpr (SimulationControl::kDimension == 1 && AdjacencyElementTrait::kElementType == Point) {
+      return &SolverDevice<SimulationControl>::point_;
+    } else if constexpr (SimulationControl::kDimension == 2 && AdjacencyElementTrait::kElementType == Line) {
+      return &SolverDevice<SimulationControl>::line_;
+    } else if constexpr (SimulationControl::kDimension == 3 && AdjacencyElementTrait::kElementType == Triangle) {
+      return &SolverDevice<SimulationControl>::triangle_;
+    } else if constexpr (SimulationControl::kDimension == 3 && AdjacencyElementTrait::kElementType == Quadrangle) {
+      return &SolverDevice<SimulationControl>::quadrangle_;
+    } else {
+      static_assert(false, "Unsupported AdjacencyElementTrait.");
     }
-    return nullptr;
   }
 
   inline void transferSolverToDevice(const Solver<SimulationControl>& solver);

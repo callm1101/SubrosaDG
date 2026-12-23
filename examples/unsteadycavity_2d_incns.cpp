@@ -2,11 +2,11 @@
  * @file unsteadycavity_2d_incns.cpp
  * @brief The source file for SubrosaDG example unsteadycavity_2d_incns.
  *
- * @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
+ * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2024-11-30
  *
  * @version 0.1.0
- * @copyright Copyright (c) 2022 - 2026 by SubrosaDG developers. All rights reserved.
+ * @copyright Copyright (c) 2022 - 2027 by SubrosaDG developers. All rights reserved.
  * SubrosaDG is free software and is distributed under the MIT license.
  */
 
@@ -24,7 +24,7 @@ struct PhysicalModelData {
   // TransportModel
   static constexpr double kRayleighNumber = 3.4e5;
   static constexpr double kPrandtlNumber = 0.71;
-  static constexpr double kDynamicViscosity = 491.32473986153;  // std::sqrt(kPrandtlNumber / kRayleighNumber);
+  static constexpr double kDynamicViscosity = 0.00144507276429862;  // std::sqrt(kPrandtlNumber / kRayleighNumber);
   static constexpr double kThermalConductivity = kSpecificHeatConstantPressure * kDynamicViscosity / kPrandtlNumber;
 };
 

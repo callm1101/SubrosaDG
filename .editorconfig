@@ -11,11 +11,26 @@ charset = utf-8
 trim_trailing_whitespace = true
 insert_final_newline = true
 
-[*.cpp]
+[CMakeLists.txt]
+indent_size = 4
+
+[*.cmake]
+indent_size = 4
+
+[*.{h,hpp,cpp}]
 indent_size = 2
 
 [*.{tex,cls}]
 indent_size = 2
 
+[*.json]
+indent_size = 4
+
+[*.{yml,yaml}]
+indent_size = 2
+
 [.clang*]
 indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false

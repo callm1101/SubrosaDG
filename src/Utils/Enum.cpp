@@ -2,11 +2,11 @@
  * @file Enum.cpp
  * @brief The header file of SubrosaDG enum.
  *
- * @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
+ * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2023-11-07
  *
  * @version 0.1.0
- * @copyright Copyright (c) 2022 - 2026 by SubrosaDG developers. All rights reserved.
+ * @copyright Copyright (c) 2022 - 2027 by SubrosaDG developers. All rights reserved.
  * SubrosaDG is free software and is distributed under the MIT license.
  */
 
@@ -18,8 +18,8 @@
 namespace SubrosaDG {
 
 enum class LayoutEnum : std::uint8_t {
+  BlockedSoA,
   Dense,
-  Strided,
 };
 
 enum class CommandLineEnum : std::uint8_t {
@@ -68,12 +68,9 @@ enum class EquationModelEnum : std::uint8_t {
   IncompressibleEuler,
   IncompressibleNS,
   CompressibleRANS,
-  IdealMHD,
-  ViscousMHD,
 
   Euler,
   NS,
-  MHD
 };
 
 enum class SourceTermEnum : std::uint8_t {
@@ -90,7 +87,6 @@ enum class InitialConditionEnum : std::uint8_t {
 enum class InteriorConditionEnum : std::uint8_t {
   Static,
   Rotate,
-  Interface,
 };
 
 enum class BoundaryConditionEnum : std::uint8_t {

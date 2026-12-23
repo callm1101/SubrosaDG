@@ -2,11 +2,11 @@
  * @file ViewSolver.cpp
  * @brief Implementation of the ViewSolver class for handling view-related computations.
  *
- * @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
+ * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2026-11-23
  *
  * @version 0.1.0
- * @copyright Copyright (c) 2022 - 2026 by SubrosaDG developers. All rights reserved.
+ * @copyright Copyright (c) 2022 - 2027 by SubrosaDG developers. All rights reserved.
  * SubrosaDG is free software and is distributed under the MIT license.
  */
 
@@ -19,6 +19,7 @@
 #include <Eigen/Eigenvalues>
 #include <cmath>
 #include <filesystem>
+#include <utility>
 
 #include "Solver/SolveControl.cpp"
 #include "Solver/VariableConvertor.cpp"
@@ -65,30 +66,32 @@ struct ViewVariable {
   }
 
   [[nodiscard]] Real get(const ViewVariableEnum variable_type, const Isize column) const {
+    using enum ViewVariableEnum;
+    using enum VariableGradientEnum;
     const Eigen::Vector<Real, SimulationControl::kComputationalVariableNumber>& computational_variable =
         this->computational_.col(column);
     const Eigen::Vector<Real, SimulationControl::kPrimitiveVariableNumber * SimulationControl::kDimension>&
         primitive_variable_gradient = this->primitive_gradient_.col(column);
     switch (variable_type) {
-    case ViewVariableEnum::Density:
+    case Density:
       return Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
           computational_variable);
-    case ViewVariableEnum::Velocity:
+    case Velocity:
       return Variable<SimulationControl>::template getVector<ComputationalVariableEnum::Velocity>(
                  computational_variable)
           .norm();
-    case ViewVariableEnum::Temperature:
+    case Temperature:
       return PhysicalModel<SimulationControl, PhysicalModelData>::computeTemperatureFromInternalEnergy(
           Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::InternalEnergy>(
               computational_variable));
-    case ViewVariableEnum::Pressure:
+    case Pressure:
       return Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
           computational_variable);
-    case ViewVariableEnum::SoundSpeed:
+    case SoundSpeed:
       return PhysicalModel<SimulationControl, PhysicalModelData>::computeSoundSpeedFromDensityPressure(
           Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(computational_variable),
           Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(computational_variable));
-    case ViewVariableEnum::MachNumber:
+    case MachNumber:
       return Variable<SimulationControl>::template getVector<ComputationalVariableEnum::Velocity>(
                  computational_variable)
                  .norm() /
@@ -97,7 +100,7 @@ struct ViewVariable {
                      computational_variable),
                  Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
                      computational_variable));
-    case ViewVariableEnum::Entropy:
+    case Entropy:
       if constexpr (IsCompressible<SimulationControl::kEquationModel>) {
         return PhysicalModel<SimulationControl, PhysicalModelData>::computeEntropyFromDensityPressure(
             Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(computational_variable),
@@ -106,37 +109,29 @@ struct ViewVariable {
       } else {
         return 0.0_r;
       }
-    case ViewVariableEnum::Vorticity:
+    case Vorticity:
       if constexpr (SimulationControl::kDimension == 2) {
         // vorticity = dv/dx - du/dy
-        return VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityY,
-                                                                       VariableGradientEnum::X>(
+        return VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityY, X>(
                    primitive_variable_gradient) -
-               VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityX,
-                                                                       VariableGradientEnum::Y>(
+               VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityX, Y>(
                    primitive_variable_gradient);
       } else if constexpr (SimulationControl::kDimension == 3) {
         // vorticity = sqrt( (dw/dy - dv/dz)^2 + (du/dz - dw/dx)^2 + (dv/dx - du/dy)^2 )
         const Real partial_velocity_z_over_partial_y_minus_partial_velocity_y_over_partial_z =
-            VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityZ,
-                                                                    VariableGradientEnum::Y>(
+            VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityZ, Y>(
                 primitive_variable_gradient) -
-            VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityY,
-                                                                    VariableGradientEnum::Z>(
+            VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityY, Z>(
                 primitive_variable_gradient);
         const Real partial_velocity_x_over_partial_z_minus_partial_velocity_z_over_partial_x =
-            VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityX,
-                                                                    VariableGradientEnum::Z>(
+            VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityX, Z>(
                 primitive_variable_gradient) -
-            VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityZ,
-                                                                    VariableGradientEnum::X>(
+            VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityZ, X>(
                 primitive_variable_gradient);
         const Real partial_velocity_y_over_partial_x_minus_partial_velocity_x_over_partial_y =
-            VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityY,
-                                                                    VariableGradientEnum::X>(
+            VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityY, X>(
                 primitive_variable_gradient) -
-            VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityX,
-                                                                    VariableGradientEnum::Y>(
+            VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityX, Y>(
                 primitive_variable_gradient);
         return std::sqrt(partial_velocity_z_over_partial_y_minus_partial_velocity_y_over_partial_z *
                              partial_velocity_z_over_partial_y_minus_partial_velocity_y_over_partial_z +
@@ -144,17 +139,19 @@ struct ViewVariable {
                              partial_velocity_x_over_partial_z_minus_partial_velocity_z_over_partial_x +
                          partial_velocity_y_over_partial_x_minus_partial_velocity_x_over_partial_y *
                              partial_velocity_y_over_partial_x_minus_partial_velocity_x_over_partial_y);
+      } else {
+        return 0.0_r;
       }
-    case ViewVariableEnum::VelocityX:
+    case VelocityX:
       return Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::VelocityX>(
           computational_variable);
-    case ViewVariableEnum::VelocityY:
+    case VelocityY:
       return Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::VelocityY>(
           computational_variable);
-    case ViewVariableEnum::VelocityZ:
+    case VelocityZ:
       return Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::VelocityZ>(
           computational_variable);
-    case ViewVariableEnum::MachNumberX:
+    case MachNumberX:
       return Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::VelocityX>(
                  computational_variable) /
              PhysicalModel<SimulationControl, PhysicalModelData>::computeSoundSpeedFromDensityPressure(
@@ -162,7 +159,7 @@ struct ViewVariable {
                      computational_variable),
                  Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
                      computational_variable));
-    case ViewVariableEnum::MachNumberY:
+    case MachNumberY:
       return Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::VelocityY>(
                  computational_variable) /
              PhysicalModel<SimulationControl, PhysicalModelData>::computeSoundSpeedFromDensityPressure(
@@ -170,7 +167,7 @@ struct ViewVariable {
                      computational_variable),
                  Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
                      computational_variable));
-    case ViewVariableEnum::MachNumberZ:
+    case MachNumberZ:
       return Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::VelocityZ>(
                  computational_variable) /
              PhysicalModel<SimulationControl, PhysicalModelData>::computeSoundSpeedFromDensityPressure(
@@ -178,68 +175,65 @@ struct ViewVariable {
                      computational_variable),
                  Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
                      computational_variable));
-    case ViewVariableEnum::VorticityX:
-      return VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityZ,
-                                                                     VariableGradientEnum::Y>(
+    case VorticityX:
+      return VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityZ, Y>(
                  primitive_variable_gradient) -
-             VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityY,
-                                                                     VariableGradientEnum::Z>(
+             VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityY, Z>(
                  primitive_variable_gradient);
-    case ViewVariableEnum::VorticityY:
-      return VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityX,
-                                                                     VariableGradientEnum::Z>(
+    case VorticityY:
+      return VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityX, Z>(
                  primitive_variable_gradient) -
-             VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityZ,
-                                                                     VariableGradientEnum::X>(
+             VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityZ, X>(
                  primitive_variable_gradient);
-    case ViewVariableEnum::VorticityZ:
-      return VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityY,
-                                                                     VariableGradientEnum::X>(
+    case VorticityZ:
+      return VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityY, X>(
                  primitive_variable_gradient) -
-             VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityX,
-                                                                     VariableGradientEnum::Y>(
+             VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::VelocityX, Y>(
                  primitive_variable_gradient);
-    case ViewVariableEnum::HeatFluxX:
+    case HeatFluxX:
       if constexpr (SimulationControl::kTransportModel != TransportModelEnum::None) {
         const Real temperature =
             PhysicalModel<SimulationControl, PhysicalModelData>::computeTemperatureFromInternalEnergy(
                 Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::InternalEnergy>(
                     computational_variable));
         return -PhysicalModel<SimulationControl, PhysicalModelData>::computeThermalConductivity(temperature) *
-               VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::Temperature,
-                                                                       VariableGradientEnum::X>(
+               VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::Temperature, X>(
                    primitive_variable_gradient);
+      } else {
+        return 0.0_r;
       }
-    case ViewVariableEnum::HeatFluxY:
+    case HeatFluxY:
       if constexpr (SimulationControl::kTransportModel != TransportModelEnum::None) {
         const Real temperature =
             PhysicalModel<SimulationControl, PhysicalModelData>::computeTemperatureFromInternalEnergy(
                 Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::InternalEnergy>(
                     computational_variable));
         return -PhysicalModel<SimulationControl, PhysicalModelData>::computeThermalConductivity(temperature) *
-               VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::Temperature,
-                                                                       VariableGradientEnum::Y>(
+               VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::Temperature, Y>(
                    primitive_variable_gradient);
+      } else {
+        return 0.0_r;
       }
-    case ViewVariableEnum::HeatFluxZ:
+    case HeatFluxZ:
       if constexpr (SimulationControl::kTransportModel != TransportModelEnum::None) {
         const Real temperature =
             PhysicalModel<SimulationControl, PhysicalModelData>::computeTemperatureFromInternalEnergy(
                 Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::InternalEnergy>(
                     computational_variable));
         return -PhysicalModel<SimulationControl, PhysicalModelData>::computeThermalConductivity(temperature) *
-               VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::Temperature,
-                                                                       VariableGradientEnum::Z>(
+               VariableGradient<SimulationControl>::template getScalar<PrimitiveVariableEnum::Temperature, Z>(
                    primitive_variable_gradient);
+      } else {
+        return 0.0_r;
       }
-    case ViewVariableEnum::QCriterion: {
+    case QCriterion: {
       const Eigen::Matrix<Real, SimulationControl::kDimension, SimulationControl::kDimension>& velocity_gradient =
           VariableGradient<SimulationControl>::template getVectorGradient<PrimitiveVariableEnum::Velocity>(
               primitive_variable_gradient);
       return (velocity_gradient.trace() * velocity_gradient.trace() - (velocity_gradient * velocity_gradient).trace()) *
              0.5_r;
     }
-    case ViewVariableEnum::Lambda2:
+    case Lambda2:
       if constexpr (SimulationControl::kDimension == 3) {
         const Eigen::Matrix<Real, SimulationControl::kDimension, SimulationControl::kDimension>& velocity_gradient =
             VariableGradient<SimulationControl>::template getVectorGradient<PrimitiveVariableEnum::Velocity>(
@@ -253,6 +247,8 @@ struct ViewVariable {
         Eigen::SelfAdjointEigenSolver<Eigen::Matrix<Real, SimulationControl::kDimension, SimulationControl::kDimension>>
             eigen_solver(eigenvalue_matrix, Eigen::EigenvaluesOnly);
         return eigen_solver.eigenvalues()(1);
+      } else {
+        return 0.0_r;
       }
     default:
       return 0.0_r;
@@ -324,8 +320,9 @@ template <typename AdjacencyElementTrait, typename SimulationControl>
 template <typename VolumeElementTrait>
 inline void
 AdjacencyElementViewSolver<AdjacencyElementTrait, SimulationControl>::computeAdjacencyPerElementViewVariable(
-    const AdjacencyElementMesh<AdjacencyElementTrait>& adjacency_element_mesh, const Solver<SimulationControl>& solver,
-    const Isize element_local_index) {
+    const Mesh<SimulationControl>& mesh, const Solver<SimulationControl>& solver, const Isize element_local_index) {
+  const AdjacencyElementMesh<AdjacencyElementTrait>& adjacency_element_mesh =
+      mesh.*Mesh<SimulationControl>::template getAdjacencyElement<AdjacencyElementTrait>();
   const Isize element_index = adjacency_element_mesh.interior_number_ + element_local_index;
   const AdjacencyParent& parent = adjacency_element_mesh.left_parent_(element_index);
   const VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver =
@@ -348,13 +345,32 @@ AdjacencyElementViewSolver<AdjacencyElementTrait, SimulationControl>::computeAdj
       if constexpr (SimulationControl::kViscousFlux == ViscousFluxEnum::BR1) {
         all_conserved_variable_gradient.col(i) =
             volume_element_solver.variable_gradient_basis_function_coefficient_(parent.index_).col(volume_node);
-      } else if constexpr (SimulationControl::kViscousFlux == ViscousFluxEnum::BR2) {
-        all_conserved_variable_gradient.col(i) =
-            volume_element_solver.variable_volume_gradient_basis_function_coefficient_(parent.index_).col(volume_node) +
-            volume_element_solver.variable_interface_gradient_basis_function_coefficient_(parent.index_)
-                .col(node_start + i);
       }
     }
+  }
+  // Reconstruct unstabilized BR2 boundary gradient G_base + r_f offline without retaining a separate vol_grad buffer.
+  if constexpr (IsNS<SimulationControl::kEquationModel> && SimulationControl::kViscousFlux == ViscousFluxEnum::BR2) {
+    const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh =
+        mesh.*Mesh<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
+    const Eigen::Map<const Eigen::Vector<Isize, AdjacencyElementTrait::kAllNodeNumber>> node_index(
+        VolumeElementTrait::kPerAdjacencyNodeIndex.data() + node_start);
+    const Eigen::Matrix<Real, VolumeElementTrait::kBasisFunctionNumber, VolumeElementTrait::kBasisFunctionNumber>&
+        mass_inverse = volume_element_mesh.local_mass_matrix_inverse_(parent.index_);
+    Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+                  AdjacencyElementTrait::kAllNodeNumber>
+        projection;
+    static_for<VolumeElementTrait::kAdjacencyNumber>([&]<Usize I> {
+      if constexpr (VolumeElementTrait::kPerAdjacencyNodeNumber[I] == AdjacencyElementTrait::kAllNodeNumber) {
+        if (std::cmp_equal(I, parent.adjacency_sequence_)) {
+          volume_element_solver.template computeAdjacencyGradientFaceProjection<I>(volume_element_mesh, parent.index_,
+                                                                                   projection);
+        }
+      }
+    });
+    all_conserved_variable_gradient.noalias() =
+        volume_element_solver.variable_volume_gradient_residual_(parent.index_) *
+            mass_inverse(Eigen::placeholders::all, node_index) +
+        projection * mass_inverse(node_index, node_index);
   }
   this->view_variable_(element_local_index).convertComputationalFromConserved(all_conserved_variable);
   this->view_variable_(element_local_index)
@@ -369,8 +385,9 @@ AdjacencyElementViewSolver<AdjacencyElementTrait, SimulationControl>::computeAdj
 
 template <typename AdjacencyElementTrait, typename SimulationControl>
 inline void AdjacencyElementViewSolver<AdjacencyElementTrait, SimulationControl>::computeAdjacencyElementViewVariable(
-    const AdjacencyElementMesh<AdjacencyElementTrait>& adjacency_element_mesh,
-    const Solver<SimulationControl>& solver) {
+    const Mesh<SimulationControl>& mesh, const Solver<SimulationControl>& solver) {
+  const AdjacencyElementMesh<AdjacencyElementTrait>& adjacency_element_mesh =
+      mesh.*Mesh<SimulationControl>::template getAdjacencyElement<AdjacencyElementTrait>();
   tbb::parallel_for(tbb::blocked_range<Isize>(0, adjacency_element_mesh.boundary_number_),
                     [&](const tbb::blocked_range<Isize>& range) -> void {
                       for (Isize i = range.begin(); i < range.end(); i++) {
@@ -378,8 +395,8 @@ inline void AdjacencyElementViewSolver<AdjacencyElementTrait, SimulationControl>
                         const Isize parent_gmsh_type = adjacency_element_mesh.left_parent_(element_index).gmsh_type_;
                         dispatchAdjacencyParentVolumeElement<AdjacencyElementTrait, SimulationControl>(
                             parent_gmsh_type, [&]<typename VolumeElementTrait>() -> void {
-                              this->template computeAdjacencyPerElementViewVariable<VolumeElementTrait>(
-                                  adjacency_element_mesh, solver, i);
+                              this->template computeAdjacencyPerElementViewVariable<VolumeElementTrait>(mesh, solver,
+                                                                                                        i);
                             });
                       }
                     });
@@ -388,34 +405,18 @@ inline void AdjacencyElementViewSolver<AdjacencyElementTrait, SimulationControl>
 template <typename SimulationControl>
 inline void ViewSolver<SimulationControl>::computeViewVariable(const Mesh<SimulationControl>& mesh,
                                                                const Solver<SimulationControl>& solver) {
-  if constexpr (SimulationControl::kDimension == 1) {
-    this->line_.computeVolumeElementViewVariable(solver.line_);
-    this->point_.computeAdjacencyElementViewVariable(mesh.point_, solver);
-  } else if constexpr (SimulationControl::kDimension == 2) {
-    if constexpr (HasTriangle<SimulationControl::kMeshModel>) {
-      this->triangle_.computeVolumeElementViewVariable(solver.triangle_);
-    }
-    if constexpr (HasQuadrangle<SimulationControl::kMeshModel>) {
-      this->quadrangle_.computeVolumeElementViewVariable(solver.quadrangle_);
-    }
-    this->line_.computeAdjacencyElementViewVariable(mesh.line_, solver);
-  } else if constexpr (SimulationControl::kDimension == 3) {
-    if constexpr (HasTetrahedron<SimulationControl::kMeshModel>) {
-      this->tetrahedron_.computeVolumeElementViewVariable(solver.tetrahedron_);
-    }
-    if constexpr (HasPyramid<SimulationControl::kMeshModel>) {
-      this->pyramid_.computeVolumeElementViewVariable(solver.pyramid_);
-    }
-    if constexpr (HasHexahedron<SimulationControl::kMeshModel>) {
-      this->hexahedron_.computeVolumeElementViewVariable(solver.hexahedron_);
-    }
-    if constexpr (HasAdjacencyTriangle<SimulationControl::kMeshModel>) {
-      this->triangle_.computeAdjacencyElementViewVariable(mesh.triangle_, solver);
-    }
-    if constexpr (HasAdjacencyQuadrangle<SimulationControl::kMeshModel>) {
-      this->quadrangle_.computeAdjacencyElementViewVariable(mesh.quadrangle_, solver);
-    }
-  }
+  forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
+    VolumeElementViewSolver<VolumeElementTrait, SimulationControl>& volume_element_view_solver =
+        this->*getVolumeElement<VolumeElementTrait>();
+    const VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver =
+        solver.*Solver<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
+    volume_element_view_solver.computeVolumeElementViewVariable(volume_element_solver);
+  });
+  forEachAdjacencyElementType<SimulationControl>([&]<typename AdjacencyElementTrait>() -> void {
+    AdjacencyElementViewSolver<AdjacencyElementTrait, SimulationControl>& adjacency_element_view_solver =
+        this->*getAdjacencyElement<AdjacencyElementTrait>();
+    adjacency_element_view_solver.computeAdjacencyElementViewVariable(mesh, solver);
+  });
 }
 
 template <typename SimulationControl>
@@ -427,7 +428,9 @@ inline void Solver<SimulationControl>::stepView(Mesh<SimulationControl>& mesh,
   this->updateBoundaryVariable(mesh, view_solver.time_);
   this->updateInterfaceVariable(mesh);
   this->computeVolumeGradientQuadrature(mesh);
-  this->computeAdjacencyGradientQuadrature(mesh);
+  if constexpr (IsNS<SimulationControl::kEquationModel>) {
+    this->computeAdjacencyGradientQuadrature(mesh);
+  }
   this->updateGradientBasisFunctionCoefficient(mesh);
   view_solver.computeViewVariable(mesh, *this);
 }

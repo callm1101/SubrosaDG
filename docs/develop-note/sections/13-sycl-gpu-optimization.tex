@@ -1,0 +1,725 @@
+% !TeX root = ../develop-note.tex
+
+\section{SYCL Parallel Execution and Operator Kernel Design}
+\label{sec:sycl-gpu-optimization}
+
+High-order discontinuous Galerkin discretizations expose abundant element-local parallelism, yet executing the host-side elemental loops of \autoref{alg:step-solver} directly on GPUs performs poorly\cite{klocknerNodalDiscontinuousGalerkin2009}. Every explicit Runge--Kutta stage evaluates distinct mathematical operators---dense volume quadrature, unstructured surface flux evaluation, local mass-matrix inversion with BR1/BR2 viscous lifting, and ALE mesh rotation with non-conforming sliding interfaces---each placing different demands on floating-point throughput, off-chip memory bandwidth, L2 cache residency, work-group local memory, and register pressure. SubrosaDG targets heterogeneous accelerators through \textbf{SYCL~2020}\cite{thekhronossyclworkinggroupSYCL2020Specification2023}, designing its parallel execution model, shared-memory staging, and kernel fusion directly around the matrix operators in \autoref{eq:gemm-residual}--\autoref{eq:gemm-gradient} and the three-tier USM layout in \autoref{fig:memory-layout}.
+
+\subsection*{SYCL Execution Model and Core Parallel Primitives}
+
+To translate elemental matrix operators cleanly onto modern SIMT hardware while remaining portable across SYCL backends, the device layer builds on four core software primitives (\autoref{fig:sycl-execution-mapping} and \autoref{fig:workgroup-shared-layout}):
+\begin{itemize}
+  \item \textbf{In-order command queue with asynchronous stepping}: The device execution queue is configured with \texttt{sycl::\codebreak property::\codebreak queue::\codebreak in\_order} (\texttt{src/Utils/Constant.cpp}), enforcing intra-stage producer--consumer dependencies natively without explicit event chains. \texttt{SolverDevice::stepSolver} enqueues all Runge--Kutta stages asynchronously without an end-of-step \texttt{queue.wait()}, synchronizing with the host only for periodic residual/checkpoint transfers and at the completion of \texttt{System::solve()}.
+  \item \textbf{Unified 2D multi-element work-group geometry (\texttt{ElementWorkGroup})}: Mapping one work-group to a single element causes adjacent sub-group lanes to stride across matrix entries rather than consecutive elements, sacrificing coalesced access on \texttt{BlockedSoA} storage. Instead, \texttt{ElementWorkGroup<B\_blk, T\_e>} (\texttt{src/Utils/WorkGroup.cpp}) factors a 1D work-group of $B_{\mathrm{blk}}\cdot T_{e}$ work-items into two logical axes (\autoref{fig:workgroup-shared-layout}a):
+  \begin{equation}
+    \label{eq:workgroup-mapping}
+    b_{\mathrm{loc}}=\texttt{local\_id}\bmod B_{\mathrm{blk}},\qquad
+    t_{\mathrm{loc}}=\lfloor\texttt{local\_id}/B_{\mathrm{blk}}\rfloor,\qquad
+    b=\texttt{group\_id}\cdot B_{\mathrm{blk}}+b_{\mathrm{loc}},
+  \end{equation}
+  where the fast dimension $b_{\mathrm{loc}}$ spans $B_{\mathrm{blk}}$ consecutive elements and the slow dimension $t_{\mathrm{loc}}$ provides $T_{e}$ cooperative work-items per element. Both \texttt{VolumeWorkGroup} and \texttt{GradientWorkGroup} fix $B_{\mathrm{blk}}=\texttt{kAoSoABlockSize}=4$ so every work-group aligns $1{:}1$ with a single AoSoA block (\autoref{eq:aosoa-offset}): four consecutive FP64 elements occupy one $32\,\text{B}$ sector and four adjacent matrix rows fill a single $128\,\text{B}$ cache line, without splitting a warp across separate AoSoA blocks. Meanwhile, $T_{e}\in\{32,64,128\}$ scales with $N_{p}$ to maintain high warp occupancy under tight shared-memory ceilings. Tail work-items ($b\geqslant E$, \texttt{!work\_item.isValid()}) guard memory and arithmetic operations while participating unconditionally in every \texttt{work\_item.barrier()}.
+  \item \textbf{Target-derived shared-memory budgeting and bank-conflict-free \texttt{SharedMatrix}}: Because SYCL single-source compilation requires identical \texttt{constexpr} template arguments on host and device (and runtime \texttt{local\_mem\_size} queries may report only the default local-memory limit), \texttt{cmake/\codebreak Device\codebreak SharedMemory.cmake} resolves \texttt{kDeviceMax\codebreak SharedMemoryBytes} at configure time from the AOT target architecture (overridable via \texttt{DEVICE\_MAX\_\codebreak SHARED\_MEMORY\_BYTES}) and parameterizes four compile-time rules in \texttt{src/Utils/WorkGroup.cpp}:
+  \begin{equation}
+    \label{eq:workgroup-consteval}
+    \begin{aligned}
+      B_{\mathrm{blk}}&=\texttt{kAoSoABlockSize}=4,\qquad
+      T_{e}^{\mathrm{vol}}=\begin{cases}64,& N_{p}>64\;\lor\;(R_{\mathrm{sh}}>0\land N_{p}>32),\\ 32,& \text{otherwise},\end{cases}\\
+      T_{e}^{\mathrm{grad}}&=\begin{cases}128,& N_{p}>64,\\ 64,& 32<N_{p}\leqslant 64,\\ 32,& N_{p}\leqslant 32,\end{cases}\qquad
+      B_{M}=\max\Bigl\{b\in\{N_{\mathrm{var}}d,\,N_{\mathrm{var}},\,d,\,1\}:\;4\,b\,C_{\mathrm{sh}}\,\mathrm{sizeof}(\texttt{Real})\leqslant S_{\mathrm{grad}}\Bigr\},\\
+      S_{\mathrm{grad}}&=\max\bigl\{s\in\{136,96,64,32\}\,\text{KiB}:\;s\leqslant\texttt{kDeviceMaxSharedMemoryBytes}\bigr\}\quad(32\,\text{KiB}\text{ in CPU/dev mode}),\\
+      \texttt{kStageFace}&=\bigl(N_{q,\max}^{\mathrm{face}}>1\bigr)\;\land\;\bigl(\texttt{BaseBytes}+\texttt{StagingBytes}+1\,\text{KiB}\leqslant\texttt{kDeviceMaxSharedMemoryBytes}\bigr),
+    \end{aligned}
+  \end{equation}
+  where $C_{\mathrm{sh}}=N_{p}$ for BR1 and $C_{\mathrm{sh}}=2N_{p}+N_{p,\max}^{\mathrm{face}}$ for fused BR2. Intra-element shared tiles reside in \texttt{Device::SharedMatrix<Real, R, C, 4>}, indexed as
+  \begin{equation}
+    \label{eq:shared-matrix-offset}
+    \mathrm{idx}(r,c,b_{\mathrm{loc}})=(r\cdot C+c)\,B_{\mathrm{blk}}+b_{\mathrm{loc}}.
+  \end{equation}
+  When threads write distinct columns ($c=t_{\mathrm{loc}}$), adjacent lanes address contiguous $8\,\text{B}$ words across all $32$ shared-memory banks with zero bank conflicts; when threads read a uniform quadrature or face column ($c=q_{\mathrm{loc}}$), all $T_{e}$ lanes of element $b_{\mathrm{loc}}$ share one address and receive data via hardware broadcast.
+  \item \textbf{Cooperative odd-strided face staging (\texttt{SharedFaceStaging})}: Per-element face buffers use \texttt{Face\codebreak Contiguous\codebreak Array} (\autoref{fig:memory-layout}) so surface kernels write contiguous quadrature points $q_{\mathrm{loc}}$ per face with full-sector coalescing. Reading that same layout directly from an element-fast volume or gradient kernel would scatter four adjacent lanes ($b_{\mathrm{loc}}=0\dots 3$) across four separate memory sectors. \texttt{Device::\codebreak SharedFaceStaging} (\texttt{src/Utils/WorkGroup.cpp}) resolves this write-fast/read-slow duality by temporarily remapping work-items to \texttt{load\_elem} $=\lfloor\texttt{lid}/T_{e}\rfloor$ and \texttt{load\_lane} $=\texttt{lid}\bmod T_{e}$ during global loads (streaming contiguous $q_{\mathrm{loc}}$ per face at full coalescing), storing into shared memory with an \textbf{odd element stride} (\texttt{kElementStride} $=2\lfloor S/2\rfloor+1$ when the per-element scalar count $S$ is even), and resuming element-fast execution after a barrier without bank conflicts (\autoref{fig:workgroup-shared-layout}b).
+\end{itemize}
+
+\begin{figure}[!htb]
+  \centering
+  \begin{tikzpicture}[scale=1.0, every node/.style={font=\scriptsize}]
+    \tikzset{
+      syclbox/.style={draw,rounded corners=3pt,text width=7.55cm,inner xsep=4pt,inner ysep=3.5pt,minimum height=0.72cm,align=center,font=\scriptsize},
+      hwbox/.style={draw,rounded corners=3pt,text width=7.55cm,inner xsep=4pt,inner ysep=3.5pt,minimum height=0.72cm,align=center,font=\scriptsize}
+    }
+
+    \node[font=\footnotesize\bfseries] at (3.90,5.38) {SYCL~2020 Software Abstraction};
+    \node[font=\footnotesize\bfseries] at (13.60,5.38) {GPU Hardware Execution \& Memory Hierarchy};
+
+    \node[syclbox,fill=blue!8,draw=blue!55!black] (q) at (3.90,4.62) {\texttt{sycl::queue} (\texttt{in\_order}) --- async RK stage submission};
+    \node[syclbox,fill=blue!12,draw=blue!65!black] (nd) at (3.90,3.72) {\texttt{sycl::nd\_range<1>} --- $\lceil E/B_{\mathrm{blk}}\rceil$ work-groups ($B_{\mathrm{blk}}=4$)};
+    \node[syclbox,fill=teal!12,draw=teal!65!black] (wg) at (3.90,2.82) {Work-group ($4\times T_{e}$) + \texttt{SharedMatrix} / \texttt{SharedFaceStaging}};
+    \node[syclbox,fill=orange!14,draw=orange!70!black] (sg) at (3.90,1.92) {Sub-group ($32$ work-items)\\[-0.5pt]Coalesced AoSoA and face memory transfers};
+    \node[syclbox,fill=green!12,draw=green!55!black] (wi) at (3.90,1.02) {Work-item (\texttt{nd\_item<1>}) --- private \texttt{StaticMatrix} / \texttt{Vector}};
+    \node[syclbox,fill=purple!10,draw=purple!65!black] (usm) at (3.90,0.12) {64-bit \texttt{UsmBuffer}\\[-0.5pt]\texttt{BlockedSoA} ($B=4$) + \texttt{FaceContiguousArray}};
+
+    \node[hwbox,fill=gray!9,draw=gray!65!black] (hq) at (13.60,4.62) {In-order device command stream\\[-0.5pt](host synchronization only on I/O and completion)};
+    \node[hwbox,fill=gray!9,draw=gray!65!black] (hnd) at (13.60,3.72) {Streaming Multiprocessors / Compute Units\\[-0.5pt]distributed across the accelerator};
+    \node[hwbox,fill=teal!8,draw=teal!60!black] (hwg) at (13.60,2.82) {Resident thread block + target-configured\\[-0.5pt]on-chip SRAM and hardware work-group barrier};
+    \node[hwbox,fill=orange!10,draw=orange!65!black] (hsg) at (13.60,1.92) {SIMT warp / wavefront ($32\,\text{B}$ sector, $128\,\text{B}$ cache line)};
+    \node[hwbox,fill=green!8,draw=green!50!black] (hwi) at (13.60,1.02) {Execution lane + per-SM register file\\[-0.5pt](zero local-stack spills across all kernels)};
+    \node[hwbox,fill=purple!7,draw=purple!60!black] (husm) at (13.60,0.12) {Device HBM / GDDR global memory + shared L2 cache};
+
+    \foreach \a/\b in {q/hq, nd/hnd, wg/hwg, sg/hsg, wi/hwi, usm/husm} {
+      \draw[-{Latex[length=5pt]},thick,gray!75!black] (\a.east) -- (\b.west);
+    }
+  \end{tikzpicture}
+  \caption{Mapping of SubrosaDG's SYCL~2020 execution model and three-tier USM data abstractions onto the GPU hardware execution and memory hierarchy.}
+  \label{fig:sycl-execution-mapping}
+\end{figure}
+
+\begin{figure}[!htb]
+  \centering
+  \begin{tikzpicture}[scale=1.0, every node/.style={font=\scriptsize}]
+    % Top panel (a): Unified ElementWorkGroup<4, T_e> aligned 1:1 with AoSoA B = 4
+    \begin{scope}[xshift=0cm, yshift=5.65cm]
+      \node[font=\footnotesize\bfseries,anchor=west] at (0,4.82) {(a) Unified \texttt{ElementWorkGroup<4, T\_e>} ($B_{\mathrm{blk}}=\texttt{kAoSoABlockSize}=4$) aligned $1{:}1$ with AoSoA $B=4$};
+
+      \draw[-{Latex[length=4pt]},thick,blue!75!black] (0.55,4.14) -- (7.51,4.14)
+        node[midway,above=1pt,font=\scriptsize]{Fast dim $b_{\mathrm{loc}}=\texttt{lid}\bmod 4$ ($1$ AoSoA block)};
+      \draw[-{Latex[length=4pt]},thick,teal!75!black] (0.28,3.98) -- (0.28,0.56)
+        node[midway,left=2pt,rotate=90,anchor=south,font=\scriptsize]{Slow dim $t_{\mathrm{loc}}=0\dots T_{e}{-}1$};
+
+      \foreach \row in {0,...,3} {
+        \foreach \col in {0,...,3} {
+          \pgfmathtruncatemacro{\lid}{\row*4+\col}
+          \draw[fill=blue!12,draw=blue!65!black] (0.55+\col*1.74, 3.48-\row*0.52) rectangle ++(1.68,0.46);
+          \node[font=\tiny] at (0.55+\col*1.74+0.84, 3.71-\row*0.52) {\texttt{lid}\,\lid\;($e_{\col},t_{\row}$)};
+        }
+      }
+      \node[font=\tiny,gray!60!black] at (4.03,1.48) {$\vdots$\quad $T_{e}\in\{32,64,128\}$ scales with $N_{p}$ ($128$--$512$ threads/block)};
+      \foreach \col in {0,...,3} {
+        \draw[fill=teal!12,draw=teal!65!black] (0.55+\col*1.74, 0.54) rectangle ++(1.68,0.46);
+        \node[font=\tiny] at (0.55+\col*1.74+0.84, 0.77) {($e_{\col},t_{T_{e}-1}$)};
+      }
+
+      \draw[rounded corners=3pt,fill=green!8,draw=green!55!black] (7.95,3.04) rectangle (17.50,4.16);
+      \node[anchor=north west,align=left,font=\scriptsize] at (8.12,4.08) {\textcolor{green!55!black}{\textbf{1:1 Block Alignment ($B_{\mathrm{blk}}=B=4$)}}:\\[-1pt]$4\times 8\,\text{B}=32\,\text{B}$ full sector; $4\times$ row unroll fills one $128\,\text{B}$ cache line};
+
+      \draw[rounded corners=3pt,fill=red!7,draw=red!60!black] (7.95,1.80) rectangle (17.50,2.88);
+      \node[anchor=north west,align=left,font=\scriptsize] at (8.12,2.80) {\textcolor{red!75!black}{\textbf{Why 1 WG/elem and mismatched $B_{\mathrm{blk}}>4$ are avoided}}:\\[-1pt]1 WG/elem breaks coalescing; $B_{\mathrm{blk}}>4$ splits warps across AoSoA blocks};
+
+      \draw[rounded corners=3pt,fill=orange!8,draw=orange!70!black] (7.95,0.54) rectangle (17.50,1.64);
+      \node[anchor=north west,align=left,font=\scriptsize] at (8.12,1.56) {\textcolor{orange!80!black}{\textbf{Barrier Convergence Discipline}} (tail items $b\geqslant E$):\\[-1pt]Guard ld/st \& math via \texttt{valid\_element\_}, yet \textbf{hit every barrier}};
+    \end{scope}
+
+    \draw[gray!35,thick] (0,5.88) -- (17.50,5.88);
+
+    % Bottom panel (b): SharedMatrix bank layout + SharedFaceStaging cooperative transpose
+    \begin{scope}[xshift=0cm, yshift=0cm]
+      \node[font=\footnotesize\bfseries,anchor=west] at (0,5.44) {(b) On-chip local memory: \texttt{SharedMatrix<Real,R,C,4>} (left) and odd-strided \texttt{SharedFaceStaging} (right)};
+
+      % Left sub-block: SharedMatrix (x = 0..8.50)
+      \draw[rounded corners=3pt,fill=blue!4,draw=blue!55!black] (0,0.20) rectangle (8.50,5.12);
+      \node[anchor=north west,font=\scriptsize\bfseries,blue!80!black] at (0.14,5.02) {\texttt{SharedMatrix}: $\mathrm{idx}=(rC+c)\cdot 4+b_{\mathrm{loc}}$};
+      \node[anchor=north west,font=\tiny,gray!55!black] at (0.14,4.62) {1.\ Write ($c=t_{\mathrm{loc}}$): contiguous $8\,\text{B}$ slots span all $32$ banks ($0$ conflicts)};
+      \foreach \i/\lbl/\bk/\col in {
+        0/{$(t_{0},e_{0})$}/{Bk 0--1}/blue!15,
+        1/{$(t_{0},e_{1})$}/{Bk 2--3}/orange!16,
+        2/{$(t_{0},e_{2})$}/{Bk 4--5}/teal!15,
+        3/{$(t_{0},e_{3})$}/{Bk 6--7}/green!15,
+        4/{$\cdots$}/{$\cdots$}/gray!12,
+        5/{$(t_{3},e_{3})$}/{Bk 30--31}/green!15} {
+        \draw[fill=\col,draw=gray!70!black] (0.17+\i*1.36, 3.52) rectangle ++(1.36,0.74);
+        \node[font=\tiny] at (0.17+\i*1.36+0.68, 4.02) {\lbl};
+        \node[font=\tiny,gray!65!black] at (0.17+\i*1.36+0.68, 3.69) {\bk};
+      }
+      \draw[dashed,thick,orange!85!black] (0.14,3.02) -- (8.36,3.02);
+      \node[fill=blue!4,text=orange!85!black,font=\tiny\bfseries,inner sep=2pt] at (4.25,3.02) {\texttt{work\_item.barrier()}};
+      \node[anchor=north west,font=\tiny,teal!75!black] at (0.14,2.76) {2.\ Read (uniform $c=q_{\mathrm{loc}}$): identical address per $e_{i}\Rightarrow$ HW broadcast};
+      \foreach \i/\lbl/\col in {
+        0/{$(r,q_{\mathrm{loc}},e_{0})$}/blue!15,
+        1/{$(r,q_{\mathrm{loc}},e_{1})$}/orange!16,
+        2/{$(r,q_{\mathrm{loc}},e_{2})$}/teal!15,
+        3/{$(r,q_{\mathrm{loc}},e_{3})$}/green!15} {
+        \draw[fill=\col,draw=gray!70!black] (0.20+\i*2.04, 1.56) rectangle ++(1.94,0.58);
+        \node[font=\tiny] at (0.20+\i*2.04+0.97, 1.85) {\lbl};
+        \draw[-{Latex[length=3pt]},thick,teal!75!black] (0.20+\i*2.04+0.97, 1.56) -- (0.20+\i*2.04+0.55, 0.88);
+        \draw[-{Latex[length=3pt]},thick,teal!75!black] (0.20+\i*2.04+0.97, 1.56) -- (0.20+\i*2.04+1.39, 0.88);
+      }
+      \node[font=\tiny,teal!75!black] at (4.25,0.54) {Broadcast to all $t_{\mathrm{loc}}$ of $e_{i}$ (bank-conflict-free)};
+
+      % Right sub-block: SharedFaceStaging (x = 8.95..17.50)
+      \draw[rounded corners=3pt,fill=teal!5,draw=teal!65!black] (8.95,0.20) rectangle (17.50,5.12);
+      \node[anchor=north west,font=\scriptsize\bfseries,teal!80!black] at (9.10,5.02) {\texttt{SharedFaceStaging}: resolves write-fast / read-slow};
+      \node[anchor=north west,font=\tiny,gray!55!black] at (9.10,4.62) {1.\ Load phase: remap lanes to \texttt{load\_elem=lid/T\_e}, \texttt{load\_lane=lid\%T\_e}};
+      \draw[rounded corners=2pt,fill=purple!10,draw=purple!65!black] (9.15,3.52) rectangle (17.30,4.28);
+      \node[font=\tiny,align=center] at (13.225,3.90) {Global \texttt{FaceContiguousArray}: warp streams contiguous $q_{\mathrm{loc}}$ of $1$ face\\[1.5pt]\textcolor{purple!80!black}{Fully coalesced $32\,\text{B}$ sector loads (avoids element-strided reads)}};
+      \draw[-{Latex[length=4pt]},thick,teal!75!black] (13.225,3.52) -- (13.225,3.16);
+      \node[font=\tiny\bfseries,orange!85!black] at (13.225,3.00) {store into odd-strided SMEM (\texttt{kElementStride} $=2\lfloor S/2\rfloor+1$) + \texttt{barrier()}};
+      \draw[rounded corners=2pt,fill=green!10,draw=green!55!black] (9.15,1.50) rectangle (17.30,2.76);
+      \node[font=\tiny,align=center] at (13.225,2.13) {2.\ Compute phase: resume element-fast $(b_{\mathrm{loc}},t_{\mathrm{loc}})$ indexing\\[1.5pt]Elements $e_{0..3}$ sit at $b_{\mathrm{loc}}\cdot\texttt{kElementStride}$ (odd stride prevents bank clash)\\[1.5pt]\textcolor{green!55!black}{Decouples coalesced global face fetch from element-parallel projection}};
+      \node[font=\tiny,teal!80!black,align=center] at (13.225,0.78) {Enabled at compile time via \texttt{canStageFaceInShared<>()} whenever\\[-1pt]$\text{BaseBytes}+\text{StagingBytes}+1\,\text{KiB}\leqslant\texttt{kDeviceMaxSharedMemoryBytes}$};
+    \end{scope}
+  \end{tikzpicture}
+  \caption{(a) Unified \texttt{ElementWorkGroup<4, T\_e>} decomposition aligning $B_{\mathrm{blk}}=4$ $1{:}1$ with AoSoA $B=4$ blocks while scaling $T_{e}\in\{32,64,128\}$ with $N_{p}$; (b) bank-conflict-free \texttt{SharedMatrix} write/broadcast layout (left) paired with odd-strided \texttt{SharedFaceStaging} (right) to keep \texttt{FaceContiguousArray} loads fully warp-coalesced.}
+  \label{fig:workgroup-shared-layout}
+\end{figure}
+
+\subsection*{Volume Integration and Strong-Form Gradient Kernels}
+
+The elemental volume operators in \autoref{eq:gemm-residual} and \autoref{eq:gemm-gradient} assemble the conservative volume residual $\mathbf{R}_{E}^{\mathrm{vol}}=\mathbf{Q}_{E}^{\mathrm{vol}}\hat{\nabla}\bm{\Phi}+\mathbf{Q}_{E}^{\mathrm{src}}\bm{\Phi}$ and the strong-form volume gradient residual $\mathbf{R}_{E}^{\mathrm{vol,grad}}=\mathbf{G}_{E}^{\mathrm{strong}}\bm{\Phi}$ (\texttt{src/Solver/\codebreak SpatialDiscrete.cpp}). Materializing the full quadrature matrices $\mathbf{Q}_{E}^{\mathrm{vol}}\in\mathbb{R}^{N_{\mathrm{var}}\times(dN_{q})}$ and $\mathbf{G}_{E}^{\mathrm{strong}}\in\mathbb{R}^{(dN_{\mathrm{var}})\times N_{q}}$ in global memory would inflate VRAM usage and off-chip traffic by $O(N_{q})$, whereas looping serially over all $N_{q}$ quadrature points per work-item repeatedly re-reads elemental coefficients $\mathbf{U}_{E},\mathbf{W}_{E}$ and drives register spills. SubrosaDG resolves both constraints through quadrature-tiled on-chip producer--consumer fusion (\autoref{fig:volume-fusion-associativity} and \autoref{alg:sycl-volume-kernels}).
+
+\textbf{Quadrature-tiled volume flux and source fusion (\texttt{computeVolume\codebreak Element\codebreak Quadrature})}: Using \texttt{Volume\codebreak WorkGroup<}$N_{p}$\texttt{>} ($B_{\mathrm{blk}}=4$, $T_{e}\in\{32,64\}$ from \autoref{eq:workgroup-consteval}), the kernel partitions the $N_{q}$ quadrature points into tiles of width $B_{Q}=T_{e}$ (only $\lceil N_{q}/T_{e}\rceil$ tiles per element; e.g., $4$ tiles at $p=3$ for hexahedra with $N_{q}=125$). Each tile executes two barrier-separated phases:
+\begin{enumerate}
+  \item \textbf{Producer phase (quadrature-parallel)}: Work-item $(b_{\mathrm{loc}},t_{\mathrm{loc}})$ evaluates a single quadrature point $q=q_{\mathrm{base}}+t_{\mathrm{loc}}$, interpolates $\mathbf{u}_{q}$ (and $\mathbf{w}_{q}$ for Navier--Stokes), skips $\mathbf{v}_{\mathrm{g}}$ on static elements (\texttt{element\_index\_ < static\_number}), evaluates physical fluxes via \texttt{Device::DenseMatrixView} wrappers reusing the unified physics interfaces, and writes the $N_{\mathrm{var}}d$ cofactor-weighted flux components into \texttt{SharedFlux} (appending $N_{\mathrm{var}}$ rows in place when a volumetric source such as Boussinesq buoyancy \autoref{eq:source-boussinesq} is active). Because \texttt{BlockedSoA} exposes compile-time strides, the basis interpolation loops in \texttt{VariableConvertor.cpp} apply \texttt{\#pragma clang loop unroll(disable)} on the outer basis index $n$ while keeping \texttt{\#pragma unroll} on the inner component index, preventing aggressive full unrolling from exhausting the register file on high-order elements.
+  \item \textbf{Consumer phase (basis-column-parallel)}: After \texttt{work\_item.barrier()}, the same $T_{e}$ work-items partition the $N_{p}$ basis columns via strided ownership $n=t_{\mathrm{loc}}+c\,T_{e}$ ($c=0,\dots,\lceil N_{p}/T_{e}\rceil-1$). Each work-item reads the pre-transposed direction-major reference gradient matrix $(\hat{\nabla}\bm{\Phi})^{\mathrm{T}}\in\mathbb{R}^{N_{p}\times(dN_{q})}$ (row $aN_{q}+q$) with stride-1 L1 locality across $n$, broadcasts flux entries from \texttt{SharedFlux}, and accumulates into register-private \texttt{StaticMatrix} \texttt{res\_acc}, writing \texttt{variable\_residual\_} to global AoSoA memory only once after all tiles finish.
+\end{enumerate}
+
+\textbf{Strong-form volume gradient integration (\texttt{computeVolumeElement\codebreak GradientQuadrature})}: Discretizing the auxiliary gradient equation in \textbf{strong form} (\autoref{eq:22}--\autoref{eq:gemm-gradient}) provides both a numerical and an architectural advantage over the weak form: it avoids discrete integration-by-parts aliasing on curved elements (maintaining machine-zero constant free-stream gradients) and completely eliminates the weak-form surface gradient flux buffer $\mathbf{G}_{E,e}^{\mathrm{vol}}$ on every face. The tiled GPU kernel (\autoref{fig:volume-fusion-associativity}b) maps naturally onto two phases:
+\begin{enumerate}
+  \item \textbf{Producer phase}: Each work-item interpolates the reference gradient $\hat{\nabla}\mathbf{u}_{h}(\bm{\xi}_{q})\in\mathbb{R}^{N_{\mathrm{var}}\times d}$ using direction-major \texttt{nodal\_gradient\_basis\_function\_} (row $aN_{q}+q$, stride-1 L1 access across $q$), applies the cofactor metric $\mathbf{J}_{q}^{w}=|\mathbf{J}_{q}|[\mathbf{J}_{q}]^{-\mathrm{T}}w_{q}$ in registers, and stores the $N_{\mathrm{var}}d$ weighted physical gradient rows into \texttt{SharedWeightedGradient} without staging Jacobian matrices in shared memory.
+  \item \textbf{Consumer phase}: After \texttt{work\_item.barrier()}, work-items read the compact pre-transposed basis matrix $\bm{\Phi}^{\mathrm{T}}\in\mathbb{R}^{N_{p}\times N_{q}}$ (\texttt{nodal\_basis\_function\_transpose\_}, $d\times$ smaller than $(\hat{\nabla}\bm{\Phi})^{\mathrm{T}}$, stride-1 across $n$) and broadcast \texttt{SharedWeightedGradient} into register accumulators.
+\end{enumerate}
+
+\textbf{Compile-time specialization for inviscid models}: For Euler equations (\texttt{ViscousFluxEnum::\codebreak None}), all gradient stages in \texttt{Solver::\codebreak stepSolver} and \texttt{SolverDevice::\codebreak stepSolver} are guarded by \texttt{if constexpr (IsNS<\codebreak Simulation\codebreak Control::\codebreak kEquationModel>)}, and \texttt{VolumeElement\codebreak GradientSolverDevice<..., ViscousFluxEnum::None>} is specialized as an empty struct. Inviscid runs therefore compile out all gradient kernels and allocate zero device gradient memory, while host-side \texttt{VolumeElement\codebreak GradientSolver} remains available for offline vorticity post-processing.
+
+\begin{figure}[!htb]
+  \centering
+  \begin{tikzpicture}[scale=1.0, every node/.style={font=\scriptsize}]
+    % Top panel (a): Producer-Consumer fused volume flux + source
+    \begin{scope}[xshift=0cm, yshift=4.25cm]
+      \node[font=\footnotesize\bfseries,anchor=west] at (0,4.28) {(a) Quadrature-tiled volume flux/source fusion (\texttt{computeVolumeElementQuadrature})};
+
+      \draw[rounded corners=4pt,dashed,gray!65,fill=gray!4] (0,0.88) rectangle (17.50,3.96);
+      \node[anchor=north east,font=\scriptsize\bfseries,gray!60!black] at (17.34,3.90) {\texttt{for (q\_base = 0; q\_base < N\_q; q\_base += T\_e)}};
+
+      \node[draw,rounded corners=3pt,fill=blue!10,minimum width=4.85cm,minimum height=1.68cm,align=center] (prod) at (2.64,2.68) {\textbf{1.\ Producer} ($q=q_{\mathrm{base}}+t_{\mathrm{loc}}$)\\[1pt]Interp $\mathbf{u}_{q},\mathbf{w}_{q}$ (\texttt{unroll(disable)} outer $n$)\\[1pt]Eval $(\mathbf{F}_{\mathrm{e}}^{\mathrm{ALE}}-\mathbf{F}_{\mathrm{v}})\mathbf{J}_{q}^{w}$ (+ optional $\mathbf{S}_{q}$)\\[1pt]via \texttt{DenseMatrixView} (skip $\mathbf{v}_{\mathrm{g}}$ static)};
+
+      \node[draw,rounded corners=3pt,fill=teal!12,minimum width=4.05cm,minimum height=1.68cm,align=center] (shf) at (8.58,2.68) {\textbf{\texttt{SharedFlux}} (local mem.)\\[1pt]$N_{\mathrm{var}}d$ rows (+$N_{\mathrm{var}}$ if source)\\[1pt]Tile width $B_{Q}=T_{e}$\\[1pt]\textcolor{teal!75!black}{Zero global $\mathbf{Q}_{E}^{\mathrm{vol}}$ buffer}};
+
+      \node[draw,rounded corners=3pt,fill=orange!12,minimum width=4.85cm,minimum height=1.68cm,align=center] (cons) at (14.82,2.68) {\textbf{2.\ Consumer} ($n=t_{\mathrm{loc}}+c\,T_{e}$)\\[1pt]Broadcast \texttt{SharedFlux} per $q_{\mathrm{loc}}$\\[1pt]Read $(\hat{\nabla}\bm{\Phi})^{\mathrm{T}}$ (dir-major, stride-1)\\[1pt]Accumulate into private \texttt{res\_acc}};
+
+      \draw[-{Latex[length=4.5pt]},thick,blue!75!black] (prod.east) -- (shf.west)
+        node[midway,above=2pt,font=\scriptsize]{write};
+      \draw[-{Latex[length=4.5pt]},thick,orange!85!black] (shf.east) -- (cons.west)
+        node[midway,above=2pt,font=\scriptsize]{barrier}
+        node[midway,below=2pt,font=\scriptsize]{bcast};
+
+      \node[draw,rounded corners=2pt,fill=blue!5,font=\tiny,minimum width=8.25cm,minimum height=0.56cm,align=center] (stat) at (4.35,1.28) {Only $\lceil N_{q}/T_{e}\rceil$ global coefficient reads of $\mathbf{U}_{E},\mathbf{W}_{E}$ (cuts $O(N_{q})$ traffic)};
+
+      \node[draw,rounded corners=3pt,fill=green!12,font=\tiny,minimum width=7.25cm,minimum height=0.56cm,align=center] (reg) at (13.65,1.28) {\texttt{StaticMatrix} \texttt{res\_acc} ($N_{\mathrm{var}}\times\lceil N_{p}/T_{e}\rceil$ private registers)};
+      \draw[-{Latex[length=4.5pt]},thick,green!55!black] (cons.south) -- (cons.south |- reg.north);
+
+      \node[draw,rounded corners=3pt,fill=purple!10,minimum width=10.20cm,minimum height=0.54cm,align=center] (out) at (8.75,0.22) {Single coalesced AoSoA ($B=4$) USM write after tile loop $\longrightarrow$ \texttt{variable\_residual\_} ($\mathbf{R}_{E}^{\mathrm{vol}}$)};
+      \draw[-{Latex[length=4.5pt]},thick,purple!75!black] (reg.south) -- ++(0,-0.16) -| (out.east);
+    \end{scope}
+
+    \draw[gray!35,thick] (0,4.06) -- (17.50,4.06);
+
+    % Bottom panel (b): Strong-Form Volume Gradient Integration
+    \begin{scope}[xshift=0cm, yshift=0cm]
+      \node[font=\footnotesize\bfseries,anchor=west] at (0,3.66) {(b) Strong-form volume gradient integration (\texttt{computeVolumeElementGradientQuadrature})};
+
+      % Left: Mathematical rationale box (0..5.25)
+      \draw[rounded corners=3pt,fill=blue!4,draw=blue!55!black] (0,0.18) rectangle (5.25,3.34);
+      \node[anchor=north west,font=\scriptsize\bfseries,blue!80!black] at (0.15,3.24) {Why Strong Form?};
+      \node[anchor=north west,font=\scriptsize,align=left] at (0.15,2.76) {Avoids weak-form $\mathbf{h}_{\mathrm{w}}^{\mathrm{vol}}=\mathbf{u}^{-}\otimes\mathbf{n}$:\\[3pt]$\bullet$ Zero weak-form face flux buffer\\[-1pt]\phantom{$\bullet$ }(saves $O(E\cdot dN_{\mathrm{var}}N_{q,\partial})$ VRAM)\\[3pt]$\bullet$ No curved-element discrete IBP\\[-1pt]\phantom{$\bullet$ }aliasing (exact constant states)\\[3pt]$\bullet$ Reads compact $\bm{\Phi}^{\mathrm{T}}$ ($d\times$ smaller)};
+
+      % Right: Strong Form tiled pipeline (5.75..17.50)
+      \draw[rounded corners=4pt,dashed,teal!60!black,fill=teal!3] (5.75,0.18) rectangle (17.50,3.34);
+      \node[anchor=north west,font=\scriptsize\bfseries,teal!80!black] at (5.90,3.24) {Tiled Strong-Form Pipeline: $\mathbf{R}_{E}^{\mathrm{vol,grad}}={\textstyle\sum_{q}}\bigl(\mathbf{J}_{q}^{w}\hat{\nabla}\mathbf{u}_{h}(\bm{\xi}_{q})\bigr)\bm{\Phi}_{q}$};
+
+      \node[draw,rounded corners=3pt,fill=blue!10,minimum width=3.65cm,minimum height=1.50cm,align=center] (sp1) at (7.78,2.04) {\textbf{1.\ Producer}\\Interp $\hat{\nabla}\mathbf{u}_{h}(\bm{\xi}_{q})$ via\\dir-major $\hat{\nabla}\bm{\Phi}$ ($aN_{q}+q$)\\Apply $\mathbf{J}_{q}^{w}$ in registers};
+
+      \node[draw,rounded corners=3pt,fill=teal!12,minimum width=3.15cm,minimum height=1.50cm,align=center] (sp2) at (11.68,2.04) {\textbf{\texttt{SharedWeightedGrad}}\\$N_{\mathrm{var}}d$ rows, width $T_{e}$\\(no Jacobian SMEM)\\Bank-conflict-free};
+
+      \node[draw,rounded corners=3pt,fill=orange!12,minimum width=3.65cm,minimum height=1.50cm,align=center] (sp3) at (15.52,2.04) {\textbf{2.\ Consumer}\\Read $\bm{\Phi}^{\mathrm{T}}$ (stride-1 L1)\\Broadcast weighted grad\\Accumulate $\mathbf{R}_{E}^{\mathrm{vol,grad}}$};
+
+      \draw[-{Latex[length=4pt]},thick,blue!75!black] (sp1.east) -- (sp2.west);
+      \draw[-{Latex[length=4pt]},thick,orange!85!black] (sp2.east) -- (sp3.west);
+
+      \node[draw,rounded corners=2pt,fill=green!12,font=\tiny,minimum width=11.20cm,minimum height=0.62cm,align=center] at (11.625,0.68) {Single coalesced AoSoA writeback $\longrightarrow$ \texttt{variable\_volume\_gradient\_residual\_} (compiled out for Euler models)};
+    \end{scope}
+  \end{tikzpicture}
+  \caption{(a) Quadrature-tiled producer--consumer fusion in \texttt{computeVolumeElement\codebreak Quadrature} with loop-unroll register control and stride-1 $(\hat{\nabla}\bm{\Phi})^{\mathrm{T}}$ reads; (b) strong-form volume gradient pipeline in \texttt{computeVolumeElement\codebreak Gradient\codebreak Quadrature} using direction-major $\hat{\nabla}\bm{\Phi}$, \texttt{SharedWeightedGradient}, and compact $\bm{\Phi}^{\mathrm{T}}$.}
+  \label{fig:volume-fusion-associativity}
+\end{figure}
+
+\begin{algorithm}[!htb]
+  \caption{SYCL quadrature-tiled volume flux/source fusion and strong-form volume gradient integration.}
+  \label{alg:sycl-volume-kernels}
+  \DontPrintSemicolon
+  {\small
+  \KwIn{\texttt{VolumeWorkGroup<}$N_{p}$\texttt{>} ($B_{\mathrm{blk}}=4$, $T_{e}\in\{32,64\}$), AoSoA ($B=4$) views $\mathbf{U}$, $\mathbf{W}$, $\mathbf{J}^{w}$, direction-major $\hat{\nabla}\bm{\Phi}$ / $(\hat{\nabla}\bm{\Phi})^{\mathrm{T}}$, $\bm{\Phi}$ / $\bm{\Phi}^{\mathrm{T}}$, static count $E_{\mathrm{stat}}$.}
+  \textbf{Launch} \texttt{cgh.parallel\_for(WorkGroup::getNdRange(E), [=](sycl::nd\_item<1> idx))}\;
+  Decode $b_{\mathrm{loc}},t_{\mathrm{loc}},b,\texttt{valid}$ via \autoref{eq:workgroup-mapping}; allocate \texttt{sycl::local\_accessor} (\texttt{SharedFlux} or \texttt{SharedWeightedGradient})\;
+  Zero register-private \texttt{StaticMatrix} accumulator \texttt{res\_acc} over $C_{\mathrm{thr}}=\lceil N_{p}/T_{e}\rceil$ owned basis columns\;
+  \For{$q_{\mathrm{base}}\leftarrow 0$ \KwTo $N_{q}-1$ \textbf{step} $T_{e}$}{
+    $q\leftarrow q_{\mathrm{base}}+t_{\mathrm{loc}}$\;
+    \If{\texttt{valid} \textbf{and} $q<N_{q}$}{
+      \eIf{volume residual kernel (\texttt{computeVolumeElementQuadrature})}{
+        Interpolate $\mathbf{u}_{q}$ (outer \texttt{unroll(disable)} $n$, inner \texttt{\#pragma unroll} $m$); if $b\geqslant E_{\mathrm{stat}}$ interpolate $\mathbf{v}_{\mathrm{g},q}$ else $\mathbf{0}$\;
+        Compute $\mathbf{F}_{q}=(\mathbf{F}_{\mathrm{e}}^{\mathrm{ALE}}-\mathbf{F}_{\mathrm{v}})\mathbf{J}_{q}^{w}$ into register \texttt{StaticMatrix} via \texttt{DenseMatrixView}; write \texttt{SharedFlux}$(:,\,t_{\mathrm{loc}})$\;
+        If source enabled, compute $\mathbf{S}_{q}|\mathbf{J}_{q}|w_{q}$ and append to \texttt{SharedFlux}$(N_{\mathrm{var}}d{:},\,t_{\mathrm{loc}})$\;
+      }{
+        \tcp*[h]{Strong-form gradient kernel (\texttt{computeVolumeElementGradientQuadrature})}\;
+        Interpolate $\hat{\nabla}\mathbf{u}_{h}(\bm{\xi}_{q})$ using direction-major $\hat{\nabla}\bm{\Phi}(a N_{q}+q, n)$ (stride-1 L1 read across $q$)\;
+        Transform $\mathbf{G}_{q}\leftarrow\mathbf{J}_{q}^{w}\,\hat{\nabla}\mathbf{u}_{h}(\bm{\xi}_{q})$ in registers; write \texttt{SharedWeightedGradient}$(:,\,t_{\mathrm{loc}})$\;
+      }
+    }
+    \texttt{work\_item.barrier()} \tcp*[r]{executed unconditionally by all work-items}
+    \If{\texttt{valid}}{
+      \For{$q_{\mathrm{loc}}\leftarrow 0$ \KwTo $\min(T_{e},\,N_{q}-q_{\mathrm{base}})-1$}{
+        $q'\leftarrow q_{\mathrm{base}}+q_{\mathrm{loc}}$\;
+        \eIf{volume residual kernel}{
+          Broadcast \texttt{SharedFlux}$(:,q_{\mathrm{loc}})$; read $(\hat{\nabla}\bm{\Phi})^{\mathrm{T}}(n,\,a N_{q}+q')$ (stride-1 across $n$); update \texttt{res\_acc} (+ source $\mathbf{S}_{q'}\Phi_{q',n}$)\;
+        }{
+          Read $\bm{\Phi}^{\mathrm{T}}(n, q')$ (stride-1 across $n$) for owned columns $n=t_{\mathrm{loc}}+c\,T_{e}$\;
+          Broadcast \texttt{SharedWeightedGradient}$(:,q_{\mathrm{loc}})$ and accumulate $\texttt{res\_acc}(:,c)\mathrel{+}=\mathbf{G}_{q'}\,\Phi_{q',n}$\;
+        }
+      }
+    }
+    \If{$q_{\mathrm{base}}+T_{e}<N_{q}$}{\texttt{work\_item.barrier()}\;}
+  }
+  \If{\texttt{valid}}{Write \texttt{res\_acc} once to global AoSoA \texttt{variable\_residual\_} (or \texttt{variable\_volume\_gradient\_residual\_})\;}
+  }
+\end{algorithm}
+
+\subsection*{Unstructured Surface Fluxes, Mesh Locality, and RFO-Free Writeback}
+
+Surface integration evaluates the convective and viscous numerical fluxes $\mathbf{h}_{\mathrm{e}}-\mathbf{h}_{\mathrm{v}}$ and the gradient lifting jumps $\mathbf{s}_{\mathrm{w}}$ across interior, boundary, and sliding-interface faces (\texttt{src/Solver/SpatialDiscrete.cpp}). Unstructured face kernels face four structural GPU bottlenecks: (i) evaluating $N_{q,e}$ face quadrature points independently re-reads the $N_{p}^{\mathrm{face}}$ parent trace nodes $N_{q,e}$ times; (ii) raw mesh element numbering and hash-table face insertion scatter spatial locality; (iii) scattering a single face's quadrature points into an element-strided array touches only one $8\,\text{B}$ lane per $32\,\text{B}$ cache sector, inducing partial-sector Read-For-Ownership (RFO) read amplification whenever the array exceeds L2 capacity; and (iv) storing expanded $(dN_{\mathrm{var}})$-component gradient face fluxes wastes $d\times$ global memory and bandwidth. SubrosaDG addresses all four through three coupled design mechanisms.
+
+\textbf{Single-buffer shared-memory time multiplexing (\texttt{AdjacencyWorkGroup})}: Exploiting face-trace sparsity \autoref{eq:face-trace-zero}, \texttt{Device::AdjacencyWorkGroup<}$N_{q,e}$\texttt{>} maps $B_{\mathrm{blk}}$ faces along the fast axis and $T_{e}\geqslant N_{q,e}$ work-items along the quadrature axis (scaling from $(64,1)$ for $N_{q,e}=1$ and $(8,8)$ for $N_{q,e}\leqslant 8$ to $(4,32)$ at $N_{q,e}=25$). Rather than reserving separate shared arrays for every field, each work-group allocates \textbf{one} \texttt{sycl::local\_accessor} sized to the widest phase and time-multiplexes it across five barrier-delimited stages (\autoref{fig:surface-multiplex-sorting}a):
+\begin{align*}
+  \mathbf{u}^{-}
+  &\;\longrightarrow\;
+  \mathbf{v}_{\mathrm{g}}\;\text{(uniform rotating guard)}
+  \;\longrightarrow\;
+  \mathbf{u}^{+}
+  \;\longrightarrow\;
+  \mathbf{w}^{-}\;\text{(pre-merged }\mathbf{G}_{E^{-},e}^{\mathrm{face}}\text{)}
+  \;\longrightarrow\;
+  \mathbf{w}^{+}\;\text{(pre-merged }\mathbf{G}_{E^{+},e}^{\mathrm{face}}\text{)}.
+\end{align*}
+In each phase, work-items cooperatively load the $N_{p}^{\mathrm{face}}$ parent trace coefficients once into the shared buffer, synchronize, and interpolate all $N_{q,e}$ quadrature points in parallel. Because fused BR2 directly pre-merges $\mathbf{G}_{E,e}^{\mathrm{face}}=\mathbf{W}_{E}^{\mathrm{vol}}(:,\mathcal{I}_{e})+\eta_{E,e}\mathbf{W}_{E|e}^{\mathrm{int}}(:,\mathcal{I}_{e})$, Phases~4--5 fetch a single face-trace matrix instead of loading $\mathbf{W}_{E}^{\mathrm{vol}}$ and $\mathbf{W}_{E|e}^{\mathrm{int}}$ separately. Face-orientation lookup tables (\texttt{kRightQuadratureSequence}) are stored as \texttt{static constexpr} class members to avoid private-stack spills.
+
+\textbf{Initialization-time dual locality preprocessing (\texttt{src/Mesh/Element.cpp})}: Two zero-runtime-cost preprocessing passes align unstructured mesh topology with the memory hierarchy (\autoref{fig:hilbert-reordering}):
+\begin{enumerate}
+  \item \textbf{Per-zone Skilling Hilbert volume reordering (\texttt{reorderVolumeElementIndicesByHilbert})}: Static and rotating zones are reordered independently along a $d$-dimensional Hilbert space-filling curve via Skilling's bitwise transposition algorithm\cite{skillingProgrammingHilbertCurve2004} ($21$ bits/axis in 3D, $31$ bits/axis in 2D, using double-precision corner-vertex centroids so all polynomial orders share an identical ordering, with deterministic tie-breaking by \texttt{gmsh\_tag}). Consequently, every $B=4$ AoSoA block groups four spatially adjacent elements (a $2\times 2$ or $2\times 2\times 1$ neighborhood).
+  \item \textbf{Deterministic face sorting (\texttt{sortAdjacencyElementTag})}: After volume reordering, interior, boundary, and sliding-interface face lists are sorted lexicographically by parent tuple $(\texttt{parent\_type},\,\texttt{local\_face\_id},\,E^{-},\,E^{+})$ (prepending \texttt{boundary\_condition\_type} on boundary faces and ordering static parents first on sliding interfaces), clustering accesses to shared parent blocks in L1/L2 cache and eliminating mixed-element warp divergence.
+\end{enumerate}
+
+\textbf{Rank-1 face-gradient compression and RFO-free sector-aligned writeback}: Because the interior gradient lifting flux has the rank-1 outer-product form $\mathbf{h}_{\mathrm{w}}^{\mathrm{int}}|\mathbf{J}_{\mathrm{s}}|w=\mathbf{s}_{E,q}\otimes\mathbf{n}_{E,q}$ (\autoref{eq:gemm-gradient}), the surface gradient kernel writes only the $N_{\mathrm{var}}$-component weighted scalar jump $\mathbf{s}_{L}=+\frac{1}{2}(\mathbf{u}^{+}-\mathbf{u}^{-})|\mathbf{J}_{\mathrm{s}}|w$ to $E^{-}$ and $-\mathbf{s}_{L}$ to $E^{+}$ (\texttt{variable\_gradient\_adjacency\_quadrature\_}), reducing face-gradient storage and write traffic by a factor of $d$ (paired with precomputed per-element outward normals \texttt{adjacency\_normal\_vector\_}). Both flux and gradient face buffers use \texttt{FaceContiguousArray} (\autoref{fig:memory-layout}), storing \texttt{(element, face, component, q\_local)} contiguously and padding each face block to $32\,\text{B}$ sectors (\autoref{fig:surface-multiplex-sorting}b). In \texttt{FaceMatrixView::storeQuadrature} and \texttt{storeNegatedQuadrature} (\texttt{src/Utils/MatrixDevice.cpp}), lanes $q<N_{\mathrm{pad}}$ explicitly zero the trailing alignment padding scalars so every $32\,\text{B}$ sector is written in full, allowing the L2 controller to bypass RFO allocation entirely.
+
+\begin{figure}[!htbp]
+  \centering
+  \begin{tikzpicture}[scale=1.0, every node/.style={font=\scriptsize}]
+    % Panel (a): Raw Gmsh tags & per-zone split (x = 0.00 .. 4.80)
+    \draw[rounded corners=3pt,fill=red!4,draw=red!55!black] (0,0.05) rectangle (4.80,5.88);
+    \node[anchor=north west,font=\scriptsize\bfseries,red!75!black] at (0.14,5.78) {(a) Raw Mesh \& Zone Split};
+
+    \foreach \ix/\iy/\rawid/\isblk in {
+      0/0/0/1,  1/0/9/0,  2/0/14/0, 3/0/2/1,
+      0/1/11/0, 1/1/5/0,  2/1/7/0,  3/1/12/0,
+      0/2/6/0,  1/2/15/0, 2/2/1/1,  3/2/8/0,
+      0/3/3/1,  1/3/10/0, 2/3/13/0, 3/3/4/0} {
+      \ifnum\isblk=1
+        \draw[fill=red!16,draw=red!70!black,thick] (0.56+\ix*0.92, 1.78+\iy*0.86) rectangle ++(0.92,0.86);
+        \node[font=\tiny\bfseries,red!75!black,anchor=north west,inner sep=1.5pt] at (0.56+\ix*0.92+0.04, 1.78+\iy*0.86+0.82) {\#\rawid};
+      \else
+        \draw[fill=white,draw=gray!65] (0.56+\ix*0.92, 1.78+\iy*0.86) rectangle ++(0.92,0.86);
+        \node[font=\tiny,gray!65!black,anchor=north west,inner sep=1.5pt] at (0.56+\ix*0.92+0.04, 1.78+\iy*0.86+0.82) {\#\rawid};
+      \fi
+    }
+    \fill[red!75!black] (1.02,2.14) circle (1.8pt);
+    \fill[red!75!black] (2.86,3.86) circle (1.8pt);
+    \fill[red!75!black] (3.78,2.14) circle (1.8pt);
+    \fill[red!75!black] (1.02,4.72) circle (1.8pt);
+    \draw[dashed,thick,red!75!black,-{Latex[length=3.5pt]}] (1.02,2.14) -- (2.86,3.86);
+    \draw[dashed,thick,red!75!black,-{Latex[length=3.5pt]}] (2.86,3.86) -- (3.78,2.14);
+    \draw[dashed,thick,red!75!black,-{Latex[length=3.5pt]}] (3.78,2.14) -- (1.02,4.72);
+
+    \draw[rounded corners=2pt,fill=white,draw=red!45!black] (0.16,0.20) rectangle (4.64,1.56);
+    \node[font=\tiny,align=left,anchor=west] at (0.24,0.88) {\textcolor{red!75!black}{\textbf{Unordered IDs \#0--\#3}}: scattered\\[-0.5pt]across regions $\Rightarrow$ poor L1/L2 reuse\\[1.5pt]\textbf{Per-zone split}: Static / Rotate sorted\\[-0.5pt]separately; corner centroids ($p{=}1\dots 5$)};
+
+    % Arrow (a) -> (b)
+    \draw[-{Latex[length=5pt]},very thick,blue!75!black] (4.86,3.50) -- (6.04,3.50);
+    \node[font=\tiny\bfseries,blue!75!black,align=center,above=2pt] at (5.45,3.50) {normalize\\+ quantize};
+    \node[font=\tiny,gray!60!black,align=center,below=2pt] at (5.45,3.50) {Skilling\\bitwise};
+
+    % Panel (b): Skilling Hilbert curve encoding & sort (x = 6.10 .. 11.40)
+    \draw[rounded corners=3pt,fill=blue!4,draw=blue!60!black] (6.10,0.05) rectangle (11.40,5.88);
+    \node[anchor=north west,font=\scriptsize\bfseries,blue!80!black] at (6.24,5.78) {(b) Skilling Hilbert (\texttt{Element.cpp})};
+
+    \foreach \ix/\iy/\hid/\col in {
+      0/0/0/blue!15,   1/0/1/blue!15,   1/1/2/blue!15,   0/1/3/blue!15,
+      0/2/4/orange!17, 0/3/5/orange!17, 1/3/6/orange!17, 1/2/7/orange!17,
+      2/2/8/teal!15,   2/3/9/teal!15,   3/3/10/teal!15,  3/2/11/teal!15,
+      3/1/12/green!15, 2/1/13/green!15, 2/0/14/green!15, 3/0/15/green!15} {
+      \draw[fill=\col,draw=gray!65] (6.91+\ix*0.92, 1.78+\iy*0.86) rectangle ++(0.92,0.86);
+      \node[font=\tiny\bfseries,anchor=north west,inner sep=1.5pt] at (6.91+\ix*0.92+0.04, 1.78+\iy*0.86+0.82) {\hid};
+    }
+    \draw[thick,gray!75!black] (8.75,1.78) -- (8.75,5.22);
+    \draw[thick,gray!75!black] (6.91,3.50) -- (10.59,3.50);
+
+    \draw[very thick,blue!80!black,-{Latex[length=4.5pt]},rounded corners=2pt]
+      (7.37,2.21) -- (8.29,2.21) -- (8.29,3.07) -- (7.37,3.07) --
+      (7.37,3.93) -- (7.37,4.79) -- (8.29,4.79) -- (8.29,3.93) --
+      (9.21,3.93) -- (9.21,4.79) -- (10.13,4.79) -- (10.13,3.93) --
+      (10.13,3.07) -- (9.21,3.07) -- (9.21,2.21) -- (10.13,2.21);
+    \fill[blue!85!black] (7.37,2.21) circle (2.0pt);
+
+    \draw[rounded corners=2pt,fill=white,draw=blue!50!black] (6.26,0.20) rectangle (11.24,1.56);
+    \node[font=\tiny,align=left,anchor=west] at (6.34,0.88) {\textbf{1.} \texttt{double} bbox $\to [0,1]^{d}$; $21$/$31$-bit int\\[1.5pt]\textbf{2.} Skilling \texttt{AxestoTranspose} + Gray $\to$ \texttt{uint64\_t}\\[1.5pt]\textbf{3.} Sort by \texttt{(hilbert\_key, gmsh\_tag)} $\to$ new $E$};
+
+    % Arrow (b) -> (c)
+    \draw[-{Latex[length=5pt]},very thick,teal!75!black] (11.46,3.50) -- (12.64,3.50);
+    \node[font=\tiny\bfseries,teal!75!black,align=center,above=2pt] at (12.05,3.50) {remap IDs\\+ face sort};
+    \node[font=\tiny,gray!60!black,align=center,below=2pt] at (12.05,3.50) {$1{:}1$ with\\AoSoA $B{=}4$};
+
+    % Panel (c): Resulting AoSoA B=4 blocks & downstream face sort (x = 12.70 .. 17.50)
+    \draw[rounded corners=3pt,fill=teal!4,draw=teal!65!black] (12.70,0.05) rectangle (17.50,5.88);
+    \node[anchor=north west,font=\scriptsize\bfseries,teal!80!black] at (12.84,5.81) {(c) AoSoA ($B{=}4$) \& Face Sort};
+
+    \node[anchor=west,font=\tiny\bfseries,gray!65!black] at (12.86,5.29) {Reordered 1D array ($2{\times}2$ quads):};
+    \foreach \bi/\btxt/\bsub/\bcol in {
+      0/{Block 0: $\{0,1,2,3\}$}/{BL quad}/blue!15,
+      1/{Block 1: $\{4,5,6,7\}$}/{TL quad}/orange!17,
+      2/{Block 2: $\{8,9,10,11\}$}/{TR quad}/teal!15,
+      3/{Block 3: $\{12,13,14,15\}$}/{BR quad}/green!15} {
+      \draw[rounded corners=2pt,fill=\bcol,draw=gray!70!black] (12.86, 4.70-\bi*0.56) rectangle (17.34, 5.14-\bi*0.56);
+      \node[font=\tiny\bfseries,anchor=west] at (12.96, 4.92-\bi*0.56) {\btxt};
+      \node[font=\tiny,gray!60!black,anchor=east] at (17.24, 4.92-\bi*0.56) {\bsub};
+    }
+
+    \draw[-{Latex[length=4pt]},thick,teal!75!black] (13.65,2.98) -- (13.65,2.60);
+    \node[font=\tiny,teal!80!black,anchor=west] at (13.78,2.79) {\texttt{sortAdjacencyElementTag}};
+
+    \draw[rounded corners=2pt,fill=white,draw=teal!55!black] (12.86,1.34) rectangle (17.34,2.56);
+    \node[font=\tiny,align=left,anchor=west] at (12.94,1.95) {\textbf{Face sort key} (after Hilbert remap):\\[-0.5pt]\texttt{(parent\_type, face\_id, E\textsuperscript{-}, E\textsuperscript{+})}\\[1.5pt]Shared faces of adjacent blocks cluster\\[-0.5pt]in contiguous warps $\Rightarrow$ L1/L2 reuse};
+
+    \draw[rounded corners=2pt,fill=green!12,draw=green!55!black] (12.86,0.20) rectangle (17.34,1.18);
+    \node[font=\tiny,align=left,anchor=west] at (12.94,0.69) {\textcolor{green!50!black}{\textbf{Zero-Runtime-Cost Locality:}}\\[-0.5pt]Compact $B=4$ blocks + homogeneous\\[-0.5pt]face batches across unstructured meshes};
+  \end{tikzpicture}
+  \caption{Initialization-time per-zone Skilling Hilbert reordering and deterministic face sorting (\texttt{src/Mesh/\codebreak Element.cpp}): (a) raw mesh numbering scatters consecutive element IDs across distant regions; (b) per-zone bounding-box normalization, quantization, and Skilling bitwise encoding (\texttt{HilbertCurve<d>::encode}, illustrated for order-$2$ 2D) map spatially adjacent elements to consecutive indices; (c) every four reordered elements form a compact $2\times 2$ (3D: $2\times 2\times 1$) neighborhood aligned $1{:}1$ with \texttt{BlockedSoA} ($B=4$) blocks and clustered further by \texttt{sortAdjacencyElementTag}.}
+  \label{fig:hilbert-reordering}
+\end{figure}
+
+\begin{figure}[!htb]
+  \centering
+  \begin{tikzpicture}[scale=1.0, every node/.style={font=\scriptsize}]
+    % Top panel (a): Single local_accessor time-multiplexing with direct pre-merged G_face
+    \begin{scope}[xshift=0cm, yshift=3.45cm]
+      \node[font=\footnotesize\bfseries,anchor=west] at (0,3.88) {(a) Single \texttt{sycl::local\_accessor} time-multiplexing with pre-merged $\mathbf{G}_{E,e}^{\mathrm{face}}$ (\texttt{AdjacencyWorkGroup})};
+
+      \foreach \idx/\ttl/\sz/\sub/\col in {
+        0/{Phase 1: $\mathbf{u}^{-}$}/{Left state}/{Trace nodes $\mathcal{I}_{e}^{-}$}/blue!12,
+        1/{Phase 2: $\mathbf{v}_{\mathrm{g}}$}/{Mesh vel.}/{Uniform rot.\ guard}/teal!12,
+        2/{Phase 3: $\mathbf{u}^{+}$}/{Right state}/{Trace + orient.\ tbl}/blue!12,
+        3/{Phase 4: $\mathbf{w}^{-}$}/{Left grad.}/{Pre-merged $\mathbf{G}^{-}$}/orange!14,
+        4/{Phase 5: $\mathbf{w}^{+}$}/{Right grad.}/{Pre-merged $\mathbf{G}^{+}$}/orange!14} {
+        \draw[rounded corners=3pt,fill=\col,draw=gray!75!black] (\idx*3.58, 1.98) rectangle ++(3.16,1.52);
+        \node[font=\scriptsize\bfseries] at (\idx*3.58+1.58, 3.26) {\ttl};
+        \node[font=\scriptsize,gray!60!black] at (\idx*3.58+1.58, 2.90) {\sz};
+        \node[font=\scriptsize] at (\idx*3.58+1.58, 2.54) {\sub};
+        \node[font=\tiny,teal!75!black] at (\idx*3.58+1.58, 2.20) {coop.\ load $\rightarrow$ interp};
+      }
+      \foreach \idx in {0,1,2,3} {
+        \draw[-{Latex[length=4pt]},thick,orange!85!black] (\idx*3.58+3.16, 2.74) -- (\idx*3.58+3.58, 2.74);
+      }
+      \node[font=\scriptsize,orange!80!black] at (8.75,1.66) {All five phases reuse \textbf{one} local buffer separated by \texttt{work\_item.barrier()} (sized to the widest gradient trace)};
+
+      \node[draw,rounded corners=3pt,fill=green!10,minimum width=8.65cm,minimum height=0.84cm,align=center] (flx) at (4.35,0.82) {Evaluate $\mathbf{h}_{\mathrm{e}}(\mathbf{u}^{-},\mathbf{u}^{+},\mathbf{v}_{\mathrm{g}})-\mathbf{h}_{\mathrm{v}}(\mathbf{w}^{-},\mathbf{w}^{+})$ at $q_{e}=t_{\mathrm{loc}}$\\[-1pt](\texttt{static constexpr} \texttt{kRightQuadratureSequence}, zero spills)};
+      \node[draw,rounded corners=3pt,fill=purple!10,minimum width=7.90cm,minimum height=0.84cm,align=center] (wr) at (13.55,0.82) {Full-sector \texttt{FaceContiguousArray} writeback:\\[-1pt]\texttt{storeQuadrature}($+\mathbf{Q}$) / \texttt{storeNegated}($-\mathbf{Q}$) + zero pad};
+      \draw[-{Latex[length=4.5pt]},thick,green!55!black] (flx.east) -- (wr.west);
+    \end{scope}
+
+    \draw[gray!35,thick] (0,3.44) -- (17.50,3.44);
+
+    % Bottom panel (b): Naive Element-Strided RFO vs. Rank-1 + Full-Sector FaceContiguousArray
+    \begin{scope}[xshift=0cm, yshift=0cm]
+      \node[font=\footnotesize\bfseries,anchor=west] at (0,3.04) {(b) Eliminating partial-sector RFO and redundant gradient storage on unstructured face writes};
+
+      % Left half: Naive strided scatter (0..8.45)
+      \draw[rounded corners=3pt,fill=red!5,draw=red!60!black] (0,0.18) rectangle (8.45,2.72);
+      \node[anchor=north west,font=\scriptsize\bfseries,red!75!black] at (0.16,2.62) {1.\ Element-Strided Scatter + Full Tensor (Pitfall)};
+      \node[anchor=north west,font=\scriptsize,align=left] at (0.16,2.14) {$\bullet$ Writing full $\mathbf{h}_{\mathrm{w}}^{\mathrm{int}}\in\mathbb{R}^{(dN_{\mathrm{var}})\times N_{q,e}}$ inflates buffer $d\times$\\[2pt]$\bullet$ Each face lane touches only $1$ scalar ($8\,\text{B}$) per $32\,\text{B}$ sector\\[2pt]$\bullet$ Partial-sector writes trigger L2 Read-For-Ownership (RFO),\\[-1pt]\phantom{$\bullet$ }reading unmodified cache lines from DRAM before writing};
+
+      % Right half: Adopted Rank-1 + FaceContiguousArray (8.95..17.50)
+      \draw[rounded corners=3pt,fill=green!6,draw=green!55!black] (8.95,0.18) rectangle (17.50,2.72);
+      \node[anchor=north west,font=\scriptsize\bfseries,green!50!black] at (9.11,2.62) {2.\ Rank-1 Jump ($\mathbf{s}_{E,q}\otimes\mathbf{n}_{E,q}$) + \texttt{FaceContiguousArray}};
+      \node[anchor=north west,font=\scriptsize,align=left] at (9.11,2.14) {$\bullet$ Store only $N_{\mathrm{var}}$ scalar jumps $\mathbf{s}_{E,q}$ ($d\times$ memory reduction)\\[-1pt]\phantom{$\bullet$ }and reconstruct $\mathbf{s}_{E,q}\otimes\mathbf{n}_{E,q}$ on the fly during lifting\\[2pt]$\bullet$ Contiguous \texttt{(elem, face, comp, q\_local)} padded to $32\,\text{B}$\\[2pt]$\bullet$ Explicit zero-fill of trailing pad writes \textbf{full sectors} (zero RFO)};
+    \end{scope}
+  \end{tikzpicture}
+  \caption{(a) Single-buffer \texttt{sycl::local\_accessor} time-multiplexing in \texttt{AdjacencyWorkGroup} with direct pre-merged $\mathbf{G}_{E,e}^{\mathrm{face}}$ reads and full-sector writeback; (b) contrast between element-strided full-tensor face writes (inducing partial-sector RFO) and SubrosaDG's rank-1 jump compression paired with $32\,\text{B}$ sector-aligned \texttt{FaceContiguousArray} writeback.}
+  \label{fig:surface-multiplex-sorting}
+\end{figure}
+
+\subsection*{Local Mass-Matrix Inversion, Explicit RK Update, and Fused BR1/BR2 Lifting}
+
+The remaining major operators project face quadratures onto basis functions and multiply by the dense elemental inverse mass matrix $\mathbf{M}_{E}^{-1}\in\mathbb{R}^{N_{p}\times N_{p}}$ (\autoref{eq:gemm-residual}--\autoref{eq:gemm-gradient}): \texttt{updateVolume\codebreak Element\codebreak BasisFunction\codebreak Coefficient} (\texttt{src/Solver/\codebreak TimeIntegration.cpp}) for the explicit RK stage update, and the fused viscous lifting kernels \texttt{updateVolume\codebreak Element\codebreak BR1Gradient} / \texttt{updateVolume\codebreak Element\codebreak BR2Gradient} (\texttt{src/Solver/\codebreak SpatialDiscrete.cpp}). Evaluating the base gradient $\mathbf{W}_{E}^{\mathrm{vol}}=\mathbf{R}_{E}^{\mathrm{vol,grad}}\mathbf{M}_{E}^{-1}$ in a separate pass and then accumulating face liftings into $\mathbf{W}_{E}$ in global memory both persists an extra $E\cdot dN_{\mathrm{var}}N_{p}$ field and performs $N_{\mathrm{f}}$ read--modify--write passes over $\mathbf{W}_{E}$, thrashing L2 capacity on large 3D meshes.
+
+\textbf{Forward single-kernel BR1/BR2 fusion}: In \texttt{updateVolumeElementBR2Gradient} (\autoref{fig:mass-br2-architecture} and \autoref{alg:sycl-mass-br2}), \texttt{GradientWorkGroup<}$N_{p}$\texttt{>} ($B_{\mathrm{blk}}=4$, $T_{e}\in\{32,64,128\}$) processes $B_{M}$ gradient components per batch (\autoref{eq:workgroup-consteval}), automatically adapting $B_{M}\in\{N_{\mathrm{var}}d,N_{\mathrm{var}},d,1\}$ to the target architecture's shared-memory ceiling across polynomial orders $p=1\dots 5$. Each work-group keeps \texttt{shared\_base} ($\mathbf{W}_{E}^{\mathrm{vol}}$), \texttt{shared\_total} ($\mathbf{W}_{E}$), and \texttt{shared\_face\_projection} entirely on chip:
+\begin{enumerate}
+  \item \textbf{Base inversion}: Load $\mathbf{R}_{E}^{\mathrm{vol,grad}}$ into \texttt{shared\_total}, contract against $\mathbf{M}_{E}^{-1}$ via \texttt{Device::\codebreak multiplyShared\codebreak ByMatrixColumn}, and store $\mathbf{W}_{E}^{\mathrm{vol}}$ directly into \texttt{shared\_base}---eliminating any persistent global $\mathbf{W}_{E}^{\mathrm{vol}}$ array during time stepping (offline \texttt{ViewSolver::stepView()} reconstructs unstabilized physical boundary gradients $\mathbf{W}_{E}^{\mathrm{vol}}+\mathbf{W}_{E|e}^{\mathrm{int}}$ on demand without retaining $\mathbf{W}_{E}^{\mathrm{vol}}$ in solver state).
+  \item \textbf{On-chip face lifting and pre-merged trace emission}: Iterate over faces $e=0\dots N_{\mathrm{f}}-1$ (outer loop marked \texttt{unroll(disable)}): stage face $e$'s scalar jumps and outward normals via \texttt{SharedFaceStaging} when \texttt{canStageFaceInShared<>()} holds, reconstruct the rank-1 projection $\mathbf{G}_{E,e}^{\mathrm{int}}\bm{\Phi}_{e}$ into \texttt{shared\_face\_projection} (\texttt{projectRank1\codebreak FaceGradient\codebreak ToShared}, factoring $\mathbf{n}_{E,q}\phi_{a}(\bm{\xi}_{q})$ once across all $N_{\mathrm{var}}$ variables whenever $B_{M}=N_{\mathrm{var}}d$), contract against $\mathbf{M}_{E}^{-1}(\mathcal{I}_{e},:)$ into register \texttt{lift\_sums}, accumulate $\mathbf{W}_{E}$ strictly \textbf{on chip} in \texttt{shared\_total}, and emit the pre-merged stabilized face-trace gradient $\mathbf{G}_{E,e}^{\mathrm{face}}=\texttt{shared\_base}+\eta_{E,e}\texttt{lift\_sums}$ wherever \texttt{kVolumeToAdjacencyNodeIndex}$[e\cdot N_{p}+n]\geqslant 0$ (using \texttt{br2\_face\_multiplier\_} on hybrid meshes).
+  \item \textbf{Single coalesced writeback}: Write $\mathbf{W}_{E}$ from \texttt{shared\_total} to global AoSoA memory \textbf{once} per component batch.
+\end{enumerate}
+For BR1 viscous fluxes (\texttt{updateVolumeElementBR1Gradient}), face projections are summed directly onto \texttt{shared\_total} before a single $\mathbf{M}_{E}^{-1}$ multiplication (\autoref{eq:gemm-gradient}), allocating no face-trace gradient buffer.
+
+\textbf{Cache-line-aligned $\mathbf{M}_{E}^{-1}$ contraction and explicit RK update}: Both fused gradient lifting and \texttt{updateVolume\codebreak Element\codebreak BasisFunction\codebreak Coefficient} stream columns of $\mathbf{M}_{E}^{-1}$ through \texttt{Device::\codebreak multiplyShared\codebreak ByMatrixColumn} (\texttt{src/Utils/\codebreak MatrixDevice.cpp}). Applying \texttt{\#pragma clang loop unroll\_count(4)} to its inner row loop matches AoSoA $B=4$ directly: four consecutive rows of a column span exactly one $128\,\text{B}$ cache line, issuing four independent loads in flight to expose memory-level parallelism. In the explicit RK update kernel, \texttt{SharedFaceStaging} likewise restores coalesced global reads of $\mathbf{Q}_{E,e}^{\mathrm{face}}$ before projecting face fluxes onto basis functions, multiplying by $\mathbf{M}_{E}^{-1}$, and applying the three-coefficient RK combination \autoref{eq:rk-unified}.
+
+\textbf{GPU code-generation invariants}: Three compiler-level discipline rules maintain predictable register usage and zero local-stack spills across all volume, face, and mass-inversion kernels: (i) declare compile-time topology and orientation tables (\texttt{kPerAdjacencyNodeIndex}, \texttt{kVolumeToAdjacencyNodeIndex}, \texttt{kRightQuadratureSequence}) as \texttt{static constexpr} class members so they remain in constant/instruction memory rather than spilling to private stack; (ii) keep \texttt{face\_node} as the innermost flattened projection index to preserve warp-uniform shared-memory broadcasts; and (iii) pair outer \texttt{unroll(disable)} (bounding live registers) with targeted inner \texttt{unroll\_count(4)} on AoSoA matrix contractions (filling $128\,\text{B}$ cache lines).
+
+\begin{figure}[!htb]
+  \centering
+  \begin{tikzpicture}[scale=1.0, every node/.style={font=\scriptsize}]
+    % Top tier: Target-derived consteval selector (0..17.50)
+    \draw[rounded corners=3pt,fill=blue!7,draw=blue!65!black] (0,6.46) rectangle (17.50,7.68);
+    \node[anchor=north west,font=\footnotesize\bfseries,blue!80!black] at (0.18,7.58) {Compile-Time Work-Group \& Shared-Memory Budgeting (\texttt{WorkGroup.cpp}, \autoref{eq:workgroup-consteval})};
+    \node[draw,rounded corners=2pt,fill=white,font=\tiny,minimum width=5.20cm,minimum height=0.54cm,align=center] at (2.86,6.84) {Unified $B_{\mathrm{blk}}=4$ aligned $1{:}1$ with AoSoA};
+    \node[draw,rounded corners=2pt,fill=white,font=\tiny,minimum width=5.20cm,minimum height=0.54cm,align=center] at (8.75,6.84) {$T_{e}^{\mathrm{grad}}\in\{32,64,128\}$ scales with $N_{p}$};
+    \node[draw,rounded corners=2pt,fill=white,font=\tiny,minimum width=5.20cm,minimum height=0.54cm,align=center] at (14.64,6.84) {$B_{M}\in\{N_{\mathrm{var}}d,N_{\mathrm{var}},d,1\}$ fits $S_{\mathrm{grad}}$};
+
+    % Middle tier: Fused BR2 single-kernel pipeline (2.78..6.22)
+    \draw[rounded corners=4pt,dashed,gray!65,fill=gray!4] (0,2.78) rectangle (17.50,6.22);
+    \node[anchor=north west,font=\scriptsize\bfseries,gray!60!black] at (0.16,6.14) {Forward-Fused \texttt{updateVolumeElementBR2Gradient} (\texttt{src/Solver/SpatialDiscrete.cpp}, on-chip \texttt{shared\_base} + \texttt{shared\_total})};
+
+    \node[draw,rounded corners=3pt,fill=blue!10,minimum width=4.05cm,minimum height=1.74cm,align=center] (base) at (2.24,4.82) {\textbf{1.\ Base Inversion}\\[1pt]Load $\mathbf{R}_{E}^{\mathrm{vol,grad}}\to\texttt{sh\_total}$\\[1pt]\texttt{multiplySharedByMatrixCol}\\[1pt]($4\times$ row unroll $\to 128\,\text{B}$)\\[1pt]Write $\mathbf{W}_{E}^{\mathrm{vol}}\to\texttt{sh\_base}$};
+
+    \node[draw,rounded corners=3pt,fill=teal!12,minimum width=4.40cm,minimum height=1.74cm,align=center] (stage) at (7.06,4.82) {\textbf{2.\ Face Stage + Rank-1 Proj.}\\[1pt]\texttt{for face = 0..N\_f-1} (no unroll)\\[1pt]\texttt{SharedFaceStaging} ($\mathbf{S}_{E,e},\mathbf{N}_{E,e}$)\\[1pt]\texttt{projectRank1FaceGradient}\\[1pt]Factor $\mathbf{n}_{E,q}\phi_{a}\to\texttt{sh\_face\_proj}$};
+
+    \node[draw,rounded corners=3pt,fill=orange!12,minimum width=4.80cm,minimum height=1.74cm,align=center] (lift) at (12.24,4.82) {\textbf{3.\ Cross-Comp.\ $\mathbf{M}_{E}^{-1}$ Lift}\\[1pt]Load $(\mathbf{M}_{E}^{-1})_{\mathcal{I}_{e}[a],\,n}$ \textbf{once}\\[1pt]\texttt{\#pragma unroll} across $B_{M}$\\[1pt]On-chip \texttt{sh\_total} $\mathrel{+}=$ \texttt{lift}\\[1pt]\textcolor{orange!85!black}{Zero global $N_{\mathrm{f}}\times$ RMW traffic}};
+
+    \node[draw,rounded corners=3pt,fill=purple!10,minimum width=2.20cm,minimum height=1.74cm,align=center] (regs) at (16.20,4.82) {\textbf{Registers}\\[2pt]\texttt{lift\_sums}\\($B_{M}$ scalars)\\[2pt]No stack\\spills};
+
+    \draw[-{Latex[length=4pt]},thick,blue!75!black] (base.east) -- (stage.west);
+    \draw[-{Latex[length=4pt]},thick,teal!75!black] (stage.east) -- (lift.west);
+    \draw[-{Latex[length=4pt]},thick,orange!85!black] (lift.east) -- (regs.west);
+
+    % Center pill inside middle tier
+    \node[draw,rounded corners=3pt,fill=white,minimum width=14.40cm,minimum height=0.50cm,align=center] (pill) at (8.75,3.26) {Eliminates standalone global $\mathbf{W}_{E}^{\mathrm{vol}}$ ($E\cdot dN_{\mathrm{var}}N_{p}$ scalars) and $N_{\mathrm{f}}$ global read--modify--write passes on $\mathbf{W}_{E}$};
+
+    % Bottom tier: Two side-by-side outputs (0..8.50 and 9.00..17.50)
+    \draw[rounded corners=3pt,fill=green!8,draw=green!55!black] (0,0.16) rectangle (8.50,2.30);
+    \node[anchor=north west,font=\scriptsize\bfseries,green!55!black] at (0.16,2.20) {4a.\ Pre-Merged Stabilized Face Trace ($\mathbf{G}_{E,e}^{\mathrm{face}}$)};
+    \node[anchor=north west,font=\scriptsize,align=left] at (0.16,1.80) {If $a_{\mathrm{rev}}=\texttt{kVolToAdj}[e\cdot N_{p}+n]\geqslant 0$:\\[-1pt]write $\texttt{sh\_base}+\eta_{E,e}\texttt{lift\_sums}$ (hybrid: \texttt{br2\_face\_multiplier\_})};
+    \draw[fill=green!18,draw=green!55!black,rounded corners=2pt] (0.18,0.32) rectangle (8.32,0.84);
+    \node[font=\tiny\bfseries,green!55!black] at (4.25,0.58) {Direct face/interface read; offline \texttt{ViewSolver} rebuilds $\mathbf{W}^{\mathrm{vol}}+\mathbf{r}_{e}$};
+
+    \draw[rounded corners=3pt,fill=purple!8,draw=purple!65!black] (9.00,0.16) rectangle (17.50,2.30);
+    \node[anchor=north west,font=\scriptsize\bfseries,purple!75!black] at (9.16,2.20) {4b.\ Single Coalesced Total Gradient Write ($\mathbf{W}_{E}$)};
+    \node[anchor=north west,font=\scriptsize,align=left] at (9.16,1.80) {After all $N_{\mathrm{f}}$ faces accumulate on chip in \texttt{shared\_total}:\\[-1pt]write $\mathbf{W}_{E}(c_{\mathrm{base}}{:},n)\leftarrow\texttt{shared\_total}$ \textbf{once} to AoSoA ($B=4$)};
+    \draw[fill=purple!15,draw=purple!65!black,rounded corners=2pt] (9.18,0.32) rectangle (17.32,0.84);
+    \node[font=\tiny\bfseries,purple!75!black] at (13.25,0.58) {One global write per batch $\longrightarrow$ volume viscous flux kernel};
+
+    \draw[-{Latex[length=4.5pt]},thick,green!55!black] (5.50,3.00) -- (5.50,2.60) -| (4.25,2.30);
+    \draw[-{Latex[length=4.5pt]},thick,purple!75!black] (12.00,3.00) -- (12.00,2.60) -| (13.25,2.30);
+  \end{tikzpicture}
+  \caption{Forward-fused local mass-matrix inversion and BR2 viscous lifting under target-derived shared-memory budgets: unified $B_{\mathrm{blk}}=4$, cooperative \texttt{SharedFaceStaging}, rank-1 face projection, $4\times$-unrolled $\mathbf{M}_{E}^{-1}$ contraction, on-chip total-gradient accumulation eliminating $N_{\mathrm{f}}\times$ global RMW passes, and direct emission of pre-merged $\mathbf{G}_{E,e}^{\mathrm{face}}$.}
+  \label{fig:mass-br2-architecture}
+\end{figure}
+
+\begin{algorithm}[!htbp]
+  \caption{SYCL forward-fused BR2 viscous lifting with \texttt{SharedFaceStaging}, rank-1 projection, and $4\times$-unrolled $\mathbf{M}_{E}^{-1}$.}
+  \label{alg:sycl-mass-br2}
+  \DontPrintSemicolon
+  {\small
+  \KwIn{Traits $N_{p},N_{\mathrm{f}},N_{p,e}^{\mathrm{face}},N_{q,e}$; \texttt{GradientWorkGroup<}$N_{p}$\texttt{>} ($B_{\mathrm{blk}}=4$, $T_{e}\in\{32,64,128\}$), $(B_{M},\texttt{kStageFace})$ from \autoref{eq:workgroup-consteval}; AoSoA views $\mathbf{M}_{E}^{-1},\mathbf{R}^{\mathrm{vol,grad}},\mathbf{G}^{\mathrm{face}},\mathbf{W}$, \texttt{FaceContiguous} views $\mathbf{S},\mathbf{N}$, optional \texttt{br2\_face\_multiplier\_}.}
+  \textbf{Launch} \texttt{cgh.parallel\_for(WorkGroup::getNdRange(E), ...)} with \texttt{shared\_base}, \texttt{shared\_total}, \texttt{shared\_face\_projection}, and optional \texttt{shared\_face\_stage}\;
+  Decode $b_{\mathrm{loc}},t_{\mathrm{loc}},b,\texttt{valid}$ via \autoref{eq:workgroup-mapping}\;
+  \For{$c_{\mathrm{base}}\leftarrow 0$ \KwTo $N_{\mathrm{var}}d-1$ \textbf{step} $B_{M}$}{
+    \If{\texttt{valid}}{Load $\mathbf{R}_{E}^{\mathrm{vol,grad}}(c_{\mathrm{base}}{:},n)$ into \texttt{shared\_total} across $n=t_{\mathrm{loc}}+k T_{e}$\;}
+    \texttt{work\_item.barrier()}\;
+    \If{\texttt{valid}}{
+      \For{$n\leftarrow t_{\mathrm{loc}}$ \KwTo $N_{p}-1$ \textbf{step} $T_{e}$}{
+        \texttt{Device::multiplySharedByMatrixColumn}(\texttt{shared\_total}, $\mathbf{M}_{E}^{-1}$, $n$, \texttt{base\_sums}) \tcp*[r]{\texttt{unroll\_count(4)} $\to 128\,\text{B}$ line}
+        Store $\texttt{shared\_base}(:,n)\leftarrow\texttt{base\_sums}$\;
+      }
+    }
+    \texttt{work\_item.barrier()}\;
+    \For(\tcp*[f]{\texttt{unroll(disable)} on outer face loop}){$e\leftarrow 0$ \KwTo $N_{\mathrm{f}}-1$}{
+      \If{\texttt{kStageFace}}{
+        Cooperatively load face $e$'s $\mathbf{S}_{E,e}$ and $\mathbf{N}_{E,e}$ via \texttt{SharedFaceStaging::load} (warp-coalesced along $q_{\mathrm{loc}}$) + \texttt{work\_item.barrier()}\;
+      }
+      \If{\texttt{valid}}{
+        \texttt{projectRank1FaceGradientToShared}: reconstruct $(\mathbf{s}_{E,q}\otimes\mathbf{n}_{E,q})\bm{\Phi}_{e}$ into \texttt{shared\_face\_projection} (factoring $\mathbf{n}_{E,q}\phi_{a}$ across all $N_{\mathrm{var}}$ when $B_{M}=N_{\mathrm{var}}d$)\;
+      }
+      \texttt{work\_item.barrier()}\;
+      \If{\texttt{valid}}{
+        Determine $\eta_{E,e}=c_{\mathrm{BR2}}N_{\mathrm{f}}$ (or $c_{\mathrm{BR2}}\texttt{br2\_face\_multiplier\_}[e]$ on hybrid meshes)\;
+        \For{$n\leftarrow t_{\mathrm{loc}}$ \KwTo $N_{p}-1$ \textbf{step} $T_{e}$}{
+          Compute $\texttt{lift}\leftarrow\sum_{a=0}^{N_{p,e}^{\mathrm{face}}-1}\texttt{shared\_face\_projection}(:,a)\cdot(\mathbf{M}_{E}^{-1})_{\mathcal{I}_{e}[a],\,n}$ (inner \texttt{\#pragma unroll})\;
+          \eIf{$e=0$}{$\texttt{shared\_total}(:,n)\leftarrow\texttt{shared\_base}(:,n)+\texttt{lift}$\tcp*[r]{on-chip total gradient}}{$\texttt{shared\_total}(:,n)\mathrel{+}=\texttt{lift}$\tcp*[r]{zero global RMW}}
+          $a_{\mathrm{rev}}\leftarrow\texttt{kVolumeToAdjacencyNodeIndex}[e\cdot N_{p}+n]$\;
+          \If{$a_{\mathrm{rev}}\geqslant 0$}{Write $\texttt{shared\_base}(:,n)+\eta_{E,e}\texttt{lift}\to\mathbf{G}_{E,e}^{\mathrm{face}}(c_{\mathrm{base}}{:},\,\text{off}_{e}+a_{\mathrm{rev}})$\;}
+        }
+      }
+      \If{$e+1<N_{\mathrm{f}}$}{\texttt{work\_item.barrier()}\;}
+    }
+    \If{\texttt{valid}}{Write \texttt{shared\_total} \textbf{once} to global AoSoA $\mathbf{W}_{E}(c_{\mathrm{base}}{:},n)$\;}
+    \If{$c_{\mathrm{base}}+B_{M}<N_{\mathrm{var}}d$}{\texttt{work\_item.barrier()}\;}
+  }
+  }
+\end{algorithm}
+
+\subsection*{ALE Mesh Rotation and Non-Conforming Sliding Interfaces}
+
+Moving-mesh ALE simulations execute two geometry-coupled steps at every Runge--Kutta stage (\autoref{eq:rotate-geometry-direct} and \autoref{fig:sliding-interface}, implemented in \texttt{src/Mesh/Geometry.cpp} and \texttt{src/Solver/RotatingInterface.cpp}): rigid-body rotation of $\Omega_{\mathrm{r}}$ and non-conforming state/gradient exchange across $\Gamma_{\mathrm{I}}$.
+
+\textbf{Direct orthogonal geometric update}: At each stage time $t^{(i-1)}$, a lightweight \texttt{cgh.single\_task} evaluates the $d\times d$ Rodrigues rotation matrix $\mathbf{R}(\theta)$ on device. \texttt{VolumeWorkGroup} and \texttt{AdjacencyWorkGroup} kernels then update rotating nodal mesh velocities $\mathbf{v}_{\mathrm{g}}=\bm{\omega}\times(\mathbf{x}-\mathbf{x}_{c})$ (with \texttt{node\_coordinate\_initial\_} allocated strictly for the \texttt{rotate\_number\_} rotating elements) and orthogonally rotate the cached initial cofactor metrics $|\mathbf{J}_{0}|[\mathbf{J}_{0}]^{-\mathrm{T}}w$, per-element outward face normals $\mathbf{n}_{E,0}$ (\texttt{rotateVolumeElementGeometry<HasAdjacencyNormal>}, operating directly on \texttt{FaceContiguousArray} normals in Navier--Stokes mode), face quadrature coordinates, and adjacency normals without recomputing polynomial Jacobians.
+
+\textbf{Register-safe non-conforming sliding-interface exchange}: On sliding interfaces, \texttt{updateAdjacencyElement\codebreak InterfaceVariable} and \texttt{updateAdjacencyElement\codebreak InterfaceVariableGradient} launch \texttt{AdjacencyWorkGroup<}$N_{q,e}$\texttt{>} with one work-item per face quadrature point. Unlike interior faces, \texttt{sycl::local\_accessor} staging is \textbf{deliberately omitted}: after rotation, quadrature points belonging to the same query face generally map onto different opposite-side donor faces, leaving no shared-memory reuse across lanes. Because each thread executes a CSR candidate loop with nonlinear curved-face inversion, register pressure is controlled through four structural choices:
+\begin{enumerate}
+  \item Precomputed angular-envelope pruning (\autoref{fig:interface-3d-envelope}) tests candidates via $(\cos\theta_{c},\sin\theta_{c},\cos\Delta\theta)$ dot products using \texttt{sycl::rsqrt}, avoiding trigonometric calls inside the search loop;
+  \item The 2D Newton coordinate inversion is hoisted to a single call site to avoid duplicating live state across branches;
+  \item Face interpolation uses division-free 1D equispaced tensor-product Lagrange evaluation (\autoref{eq:tensor-lagrange}) with register-safe element selection (\texttt{selectValue}), avoiding runtime Vandermonde arrays that spill to private stack;
+  \item Matched donor face indices and face basis vectors are cached in \texttt{AdjacencyElementMeshDevice}, enabling \texttt{updateAdjacencyElement\codebreak InterfaceVariableGradient} to directly interpolate the pre-merged \texttt{BlockedSoA} face-trace gradients $\mathbf{G}_{E,e}^{\mathrm{face}}$ without repeating the geometric search.
+\end{enumerate}
+
+\subsection*{Verification, Performance Characteristics, and Algorithmic Outlook}
+
+To validate both algebraic fidelity and how the kernel designs above behave across distinct hardware regimes, the current solver is evaluated across a 24-core / 32-thread host CPU (\textbf{Intel Core i9-14900K}, oneTBB + Eigen), a consumer GPU with a low $1{:}64$ FP64-to-FP32 throughput ratio (NVIDIA RTX~4090: $1.39\,\text{TFLOP/s}$ steady FP64, $903\,\text{GB/s}$ streaming copy, DFMA ridge $1.54\,\text{FLOP/B}$, $72\,\text{MB}$ L2, $99\,\text{KiB}$ opt-in SMEM/SM), and a compute-class GPU with full-rate FP64 (NVIDIA A100-SXM4-40GB: $8.94\,\text{TFLOP/s}$ scalar DFMA / $19.16\,\text{TFLOP/s}$ Tensor Core DMMA, $1{,}365\,\text{GB/s}$ streaming copy, DFMA ridge $6.55\,\text{FLOP/B}$, $40\,\text{MB}$ L2, $163\,\text{KiB}$ opt-in SMEM/SM). The primary benchmark is a 3D rotating-sphere Navier--Stokes simulation (\texttt{rotatingsphere\_3d\_incns}: $E=29{,}524$ hexahedra, $N_{\mathrm{var}}=5$, $d=3$, BR2, SSPRK3) across $p\in\{1,\dots,4\}$ in FP64 plus $p=3$ in FP32, complemented by BR1, $p=5$ cavity (\texttt{lidcavity\_3d\_incns}), hybrid-mesh (\texttt{vawt\_3d\_incns}), inviscid 3D Euler (\texttt{vortex\_3d\_ceuler}), and $195\text{k}$-element scaling cases.
+
+\textbf{Numerical verification and SYCL portability}: Three checks confirm algebraic fidelity and portability:
+\begin{itemize}
+  \item \textbf{Host CPU vs.\ GPU parity}: Across $p\in\{1,\dots,5\}$, BR1/BR2, hybrid \texttt{vawt\_3d\_incns}, and inviscid \texttt{vortex\_3d\_ceuler}, FP64 CPU and GPU solutions match to machine precision ($1.26\times 10^{-16}$--$6.03\times 10^{-16}$ relative $L^{2}$ difference over conservative DOFs and $15$-digit agreement on integrated wall forces).
+  \item \textbf{Cross-GPU parity}: Comparing RTX~4090 (\texttt{sm\_89}) and A100 (\texttt{sm\_80}) on \texttt{rotatingsphere\_3d\_incns} yields relative $L^{2}$ differences of $7.61\times 10^{-16}$ ($p=1$), $4.42\times 10^{-15}$ ($p=2$), and $1.25\times 10^{-14}$ ($p=3$), with wall-force agreement to $\leqslant 5.5\times 10^{-14}$.
+  \item \textbf{Non-CUDA SYCL backend portability}: Compiling the same kernels for \texttt{spir64\_x86\_64} on Intel OpenCL CPU reproduces Host CPU and CUDA GPU results within $\leqslant 3.33\times 10^{-15}$ relative $L^{2}$ error, including tail work-groups ($E\bmod 4\neq 0$) and rotating sliding interfaces.
+\end{itemize}
+
+\begin{figure}[!htb]
+  \centering
+  \begin{tikzpicture}[scale=1.0, every node/.style={font=\scriptsize}]
+    \begin{loglogaxis}[
+      width=12.6cm,
+      height=5.6cm,
+      xmin=0.35, xmax=55,
+      ymin=250, ymax=42000,
+      xlabel={Arithmetic Intensity [$\mathrm{FLOP}/\mathrm{Byte}$]},
+      ylabel={FP64 Throughput [$\mathrm{GFLOP/s}$]},
+      xlabel style={font=\scriptsize,yshift=2pt},
+      ylabel style={font=\scriptsize,yshift=-2pt},
+      tick label style={font=\scriptsize},
+      grid=both,
+      grid style={line width=0.2pt, draw=gray!25},
+      major grid style={line width=0.4pt, draw=gray!40},
+      legend style={font=\scriptsize,at={(0.02,0.97)},anchor=north west,fill=white,fill opacity=0.92,draw=gray!60,inner sep=2pt,row sep=-0.5pt,cells={anchor=west}},
+      clip=false,
+    ]
+      % A100 empirical Tensor Core FP64 ceiling (1364.6 GB/s, 19159.8 GFLOP/s, ridge = 14.04)
+      \addplot[thick,dashed,purple!75!black,domain=0.35:55,samples=80] {min(19159.8, 1364.6*x)};
+      \addlegendentry{A100 Tensor Core DMMA ($19.2\,\text{TF}$, ridge $14.0$)}
+
+      % A100 empirical Scalar DFMA FP64 ceiling (1364.6 GB/s, 8935.1 GFLOP/s, ridge = 6.55)
+      \addplot[very thick,purple!80!black,domain=0.35:55,samples=80] {min(8935.1, 1364.6*x)};
+      \addlegendentry{A100 Scalar DFMA ($8.94\,\text{TF}$, $1{,}365\,\text{GB/s}$, ridge $6.55$)}
+
+      % RTX 4090 steady-clock DFMA + empirical copy ceiling (902.6 GB/s, 1390.1 GFLOP/s, ridge = 1.54)
+      \addplot[very thick,blue!80!black,domain=0.35:55,samples=80] {min(1390.1, 902.6*x)};
+      \addlegendentry{RTX~4090 Scalar DFMA ($1.39\,\text{TF}$, $903\,\text{GB/s}$, ridge $1.54$)}
+
+      % Ridge vertical markers
+      \draw[thin,dashed,blue!60] (axis cs:1.540,250) -- (axis cs:1.540,1390.1);
+      \node[font=\tiny,blue!80!black,anchor=south west,inner sep=1.5pt] at (axis cs:1.58,265) {$1.54$};
+      \draw[thin,dashed,purple!60] (axis cs:6.548,250) -- (axis cs:6.548,8935.1);
+      \node[font=\tiny,purple!80!black,fill=white,fill opacity=0.88,text opacity=1,anchor=west,inner sep=1.5pt] at (axis cs:6.78,760) {$6.55$};
+
+      % Measured p=3 FP64 kernels on RTX 4090 (filled marks)
+      \addplot[only marks,mark=*,mark size=2.4pt,teal!75!black] coordinates {(27.48, 1291) (26.63, 1345)};
+      \addplot[only marks,mark=square*,mark size=2.3pt,orange!85!black] coordinates {(4.73, 985) (2.88, 977)};
+      \addplot[only marks,mark=triangle*,mark size=2.7pt,red!75!black] coordinates {(5.75, 1195) (1.30, 678)};
+
+      % Measured p=3 FP64 kernels on A100-SXM4-40GB (open white-filled marks)
+      \addplot[only marks,mark=*,mark size=2.6pt,draw=teal!75!black,fill=white,thick] coordinates {(26.61, 2718) (25.18, 3923)};
+      \addplot[only marks,mark=square*,mark size=2.4pt,draw=orange!85!black,fill=white,thick] coordinates {(4.43, 2573) (2.34, 1997)};
+      \addplot[only marks,mark=triangle*,mark size=2.8pt,draw=red!75!black,fill=white,thick] coordinates {(4.48, 2288) (1.28, 1030)};
+
+      % Clean non-overlapping callout labels
+      \node[font=\scriptsize,teal!75!black,fill=white,fill opacity=0.88,text opacity=1,inner sep=1.5pt,anchor=south] (lblvg) at (axis cs:22.0,5500) {\texttt{VolGrad}};
+      \draw[thin,teal!75!black] (lblvg.south) -- (axis cs:25.0,4200);
+
+      \node[font=\scriptsize,teal!75!black,fill=white,fill opacity=0.88,text opacity=1,inner sep=1.5pt,anchor=west] (lblvf) at (axis cs:34.0,2750) {\texttt{VolQuad}};
+      \draw[thin,teal!75!black] (lblvf.west) -- (axis cs:28.2,2718);
+
+      \node[font=\scriptsize,orange!85!black,fill=white,fill opacity=0.88,text opacity=1,inner sep=1.5pt,anchor=south] (lblff) at (axis cs:4.75,3800) {\texttt{IntAdjQuad}};
+      \draw[thin,orange!85!black] (lblff.south) -- (axis cs:4.45,2820);
+
+      \node[font=\scriptsize,red!75!black,fill=white,fill opacity=0.88,text opacity=1,inner sep=1.5pt,anchor=west] (lblbr2) at (axis cs:8.2,2150) {\texttt{BR2Grad}};
+      \draw[thin,red!75!black] (lblbr2.west) -- (axis cs:4.85,2275);
+
+      \node[font=\scriptsize,orange!85!black,fill=white,fill opacity=0.88,text opacity=1,inner sep=1.5pt,anchor=south east] (lblfg) at (axis cs:1.52,2950) {\texttt{IntAdjGrad}};
+      \draw[thin,orange!85!black] (lblfg.south east) -- (axis cs:2.18,2080);
+
+      \node[font=\scriptsize,red!75!black,fill=white,fill opacity=0.88,text opacity=1,inner sep=1.5pt,anchor=north] (lblrk) at (axis cs:1.28,430) {\texttt{RKUpd}};
+      \draw[thin,red!75!black] (lblrk.north) -- (axis cs:1.30,610);
+
+      % Compact marker legend tucked into bottom-right
+      \node[font=\scriptsize,fill=white,fill opacity=0.92,text opacity=1,draw=gray!50,inner sep=2.5pt,align=left,anchor=south east] at (axis cs:51,285) {Filled: RTX~4090\quad Open: A100\\[-0.5pt]$\bullet$ Volume\quad $\blacksquare$ Surface\quad $\blacktriangle$ Mass / BR2};
+    \end{loglogaxis}
+  \end{tikzpicture}
+  \caption{Empirical FP64 Roofline characterization of the six primary $p=3$ DG operators on \texttt{rotatingsphere\_\codebreak 3d\_\codebreak incns} across RTX~4090 (filled) and A100-SXM4-40GB (open): volume operators saturate RTX~4090 compute, surface and fused BR2 sit in the $1.54$--$6.55\,\text{FLOP/B}$ band, and $\mathbf{M}_{E}^{-1}$ RK updates remain bandwidth-bound.}
+  \label{fig:sycl-roofline-profile}
+\end{figure}
+
+\textbf{Roofline characterization and operator profile}: Framing each operator with the Roofline bound $P\leqslant\min(P_{\max},\,B_{\max}\cdot\mathrm{AI})$\cite{williamsRooflineInsightfulVisual2009} (\autoref{fig:sycl-roofline-profile}) and inspecting the end-to-end timings (\autoref{tab:gpu-performance-summary}) and $p=3$ single-stage breakdown (\autoref{tab:operator-profile}) confirms three clear architectural regimes:
+\begin{enumerate}
+  \item \textbf{High-AI volume kernels vs.\ bandwidth-bound mass inversion}: Quadrature-tiled \texttt{VolQuad} and strong-form \texttt{VolGrad} achieve $\mathrm{AI}\approx 25$--$27\,\text{FLOP/B}$, saturating RTX~4090's FP64 pipeline ($95.9\%$--$98.5\%$, $1{,}291$--$1{,}345\,\text{GFLOP/s}$) and reaching $2{,}718$--$3{,}923\,\text{GFLOP/s}$ on A100. By contrast, \texttt{updateVolume\codebreak Element\codebreak BasisFunction\codebreak Coefficient} ($\mathrm{AI}\approx 1.3\,\text{FLOP/B}$) streams dense $\mathbf{M}_{E}^{-1}$ and remains memory-bandwidth-bound on both GPUs.
+  \item \textbf{Hardware-dependent transition band ($1.54$--$6.55\,\text{FLOP/B}$)}: Surface flux integration ($\mathrm{AI}\approx 4.4$--$4.7$), rank-1 face-gradient jumps ($\mathrm{AI}\approx 2.3$--$2.9$), and fused BR2 lifting ($\mathrm{AI}\approx 4.5$--$5.8$) sit between the two devices' DFMA ridge points---compute-bound on RTX~4090 ($90\%$--$95\%$ FP64 active) yet bandwidth-bound on A100. Across all eight FP64 workloads, RTX~4090 achieves $5.6\times$--$8.2\times$ and A100 achieves $10.1\times$--$18.3\times$ speedup over the i9-14900K host CPU, with A100 leading RTX~4090 by $1.80\times$--$2.25\times$. In FP32 ($p=3$), lifting RTX~4090's $1{:}64$ FP64 ceiling elevates its speedup over i9-14900K to $25.4\times$ ($21.51$ vs.\ $545.26\,\text{ms/step}$) and lets it outperform A100 ($33.70\,\text{ms/step}$, $16.2\times$ over CPU) by $1.57\times$.
+  \item \textbf{Clean hotspot concentration and scaling}: All $17$ per-stage kernels execute with strictly zero local-stack spills, and host launch overhead remains $<0.2\%$ of step time. On A100 ($p=3$), rotation and sliding-interface exchange consume just $2.4\%$ of a full step and surface fluxes $9.1\%$, leaving $88.5\%$ cleanly concentrated in dense volume integration ($52.7\%$) and $\mathbf{M}_{E}^{-1}$-bound lifting/RK kernels ($35.8\%$). Scaling \texttt{lidcavity\_3d\_incns} ($p=3$ FP64) from $29.8\text{k}$ to $195.1\text{k}$ hexahedra ($12.49\,\text{M}$ spatial DOFs, $19.36\,\text{GiB}$ VRAM) sustains a flat throughput of $0.102\,\text{GDOF/s}$ on A100.
+\end{enumerate}
+
+\begin{table}[!t]
+  \centering
+  \caption{Representative end-to-end step timing (steady-state median per time step), cross-platform speedup against the Intel Core i9-14900K host CPU, and peak process VRAM across the solver test matrix.}
+  \label{tab:gpu-performance-summary}
+  {\scriptsize
+  \setlength{\tabcolsep}{3.5pt}
+  \renewcommand{\arraystretch}{1.07}
+  \begin{tabular}{@{}lrrrrrrr@{}}
+    \toprule
+    Case ($N_{p}/N_{q}$ or Mesh) & i9-14900K & RTX~4090 & A100 & 4090 / CPU & A100 / CPU & A100 / 4090 & Peak VRAM [MiB] \\
+    & [ms] & [ms] & [ms] & Speedup & Speedup & Speedup & (4090 / A100) \\
+    \midrule
+    \multicolumn{8}{@{}l}{\textit{Primary benchmark: \texttt{rotatingsphere\_3d\_incns} ($29{,}524$ Hex, BR2, SSPRK3, FP64)}} \\
+    $p=1$ ($8/27$) & $89.56$ & $11.43$ & $\mathbf{5.29}$ & $7.83\times$ & $16.93\times$ & $2.16\times$ & $930\,/\,960$ \\
+    $p=2$ ($27/64$) & $279.00$ & $36.39$ & $\mathbf{18.49}$ & $7.67\times$ & $15.09\times$ & $1.97\times$ & $1{,}682\,/\,1{,}712$ \\
+    $p=3$ ($64/125$) & $825.65$ & $127.02$ & $\mathbf{58.61}$ & $6.50\times$ & $14.09\times$ & $2.17\times$ & $3{,}430\,/\,3{,}460$ \\
+    $p=4$ ($125/216$) & $3{,}079.72$ & $426.18$ & $\mathbf{203.61}$ & $7.23\times$ & $15.13\times$ & $2.09\times$ & $7{,}432\,/\,7{,}462$ \\
+    \midrule
+    \multicolumn{8}{@{}l}{\textit{Single-precision (FP32) comparison: \texttt{rotatingsphere\_3d\_incns} ($29{,}524$ Hex, BR2, SSPRK3)}} \\
+    $p=3$ ($64/125$, FP32) & $545.26$ & $\mathbf{21.51}$ & $33.70$ & $25.35\times$ & $16.18\times$ & $0.64\times^{\dagger}$ & $1{,}936\,/\,1{,}966$ \\
+    \midrule
+    \multicolumn{8}{@{}l}{\textit{Extended physics, high-order, and hybrid-mesh coverage (FP64)}} \\
+    \texttt{rotatingsphere} $p=3$ BR1 & $758.48$ & $111.95$ & $\mathbf{49.74}$ & $6.78\times$ & $15.25\times$ & $2.25\times$ & $3{,}104\,/\,3{,}134$ \\
+    \texttt{lidcavity} $p=5$ BR2 ($4{,}096$ Hex) & $1{,}074.15$ & $191.69$ & $\mathbf{106.49}$ & $5.60\times$ & $10.09\times$ & $1.80\times$ & $2{,}582\,/\,2{,}612$ \\
+    \texttt{vawt\_3d\_incns} $p=3$ BR2 ($76.5\text{k}$ hybrid) & $787.37$ & $109.29$ & $\mathbf{57.26}$ & $7.20\times$ & $13.75\times$ & $1.91\times$ & $3{,}964\,/\,3{,}994$ \\
+    \texttt{vortex\_3d\_ceuler} $p=3$ ($8.96\text{k}$ Hex) & $99.65$ & $12.12$ & $\mathbf{5.45}$ & $8.22\times$ & $18.29\times$ & $2.22\times$ & $978\,/\,1{,}008$ \\
+    \bottomrule
+  \end{tabular}
+  \vspace{2pt}
+  {\scriptsize\raggedright\par
+  $^{\dagger}$In FP32, RTX~4090 ($82.6\,\text{TFLOP/s}$ FP32, $72\,\text{MB}$ L2) outperforms A100 ($19.5\,\text{TFLOP/s}$ FP32) by $1.57\times$.\par}}
+\end{table}
+
+\begin{table}[!htb]
+  \centering
+  \caption{Single-RK-stage FP64 operator breakdown on \texttt{rotatingsphere\_3d\_incns} ($p=3$, $17$ device kernels per stage, strictly zero local-stack spills across all kernels).}
+  \label{tab:operator-profile}
+  {\scriptsize
+  \setlength{\tabcolsep}{3.5pt}
+  \renewcommand{\arraystretch}{1.07}
+  \begin{tabular}{@{}lrrrrrr@{}}
+    \toprule
+    Operator / Kernel & 4090 & A100 & A100 & A100 DRAM & AI (4090 / A100) & Throughput (4090 / A100) \\
+    & [ms] & [ms] & Share [\%] & R+W [GB] & [FLOP/B] & [GFLOP/s] \\
+    \midrule
+    \texttt{computeVolumeElementQuadrature} & $13.87$ & $6.59$ & $33.7$ & $0.67$ & $27.5\,/\,26.6$ & $1{,}291\,/\,2{,}718$ \\
+    \texttt{updateVolumeElementBR2Gradient} & $9.76$ & $5.10$ & $26.1$ & $2.61$ & $5.8\,/\,4.5$ & $1{,}195\,/\,2{,}288$ \\
+    \texttt{computeVolumeElementGradientQuadrature} & $10.75$ & $3.68$ & $18.8$ & $0.57$ & $26.6\,/\,25.2$ & $1{,}345\,/\,3{,}923$ \\
+    \texttt{updateVolumeElementBasisFunc.Coeff.} & $2.90$ & $1.91$ & $9.8$ & $1.55$ & $1.3\,/\,1.3$ & $678\,/\,1{,}030$ \\
+    \texttt{computeInteriorAdjacencyElem.Quadrature} & $3.38$ & $1.29$ & $6.6$ & $0.75$ & $4.7\,/\,4.4$ & $985\,/\,2{,}573$ \\
+    \texttt{computeInteriorAdjacencyElem.Grad.Quad.} & $0.74$ & $0.36$ & $1.8$ & $0.31$ & $2.9\,/\,2.3$ & $977\,/\,1{,}997$ \\
+    Rotation, sliding interface \& boundary ($11$ kernels) & $0.76$ & $0.61$ & $3.1$ & $0.45$ & --- & --- \\
+    \midrule
+    \textbf{Single-RK total ($17$ kernels)} & $\mathbf{42.16}$ & $\mathbf{19.54}$ & $\mathbf{100.0}$ & $\mathbf{6.91}$ & $\mathbf{8.5\,/\,7.3}$ & $\mathbf{1{,}196\,/\,2{,}581}$ \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\textbf{Algorithmic outlook for higher polynomial orders}: Because surface evaluation and moving-mesh coupling now account for only a small fraction of runtime, the remaining dominant cost ($88.5\%$ on A100 at $p=3$) reflects two asymptotic properties of the general-element dense-matrix formulation at high order ($p\geqslant 4$): dense volume contractions require $O(p^{2d})$ operations with basis tables that eventually outgrow L1 cache, and explicit elemental inverse mass matrices $\mathbf{M}_{E}^{-1}\in\mathbb{R}^{N_{p}\times N_{p}}$ scale as $O(p^{2d})$ in global memory and bandwidth. Three natural mathematical extensions build directly upon the present \texttt{BlockedSoA} ($B=4$) layout and SYCL execution model: (i) \textbf{tensor-product sum-factorization}\cite{orszagSpectralMethodsProblems1980,kronbichlerFastMatrixFreeEvaluation2019} on quadrilateral and hexahedral elements, factoring dense $O(p^{2d})$ volume contractions into separable 1D sweeps of $O(d p^{d+1})$ complexity with register-resident 1D basis matrices; (ii) \textbf{weight-adjusted discontinuous Galerkin (WADG) mass inversion}\cite{chanWeightAdjustedDiscontinuousGalerkin2017}, approximating $\mathbf{M}_{E}^{-1}\mathbf{r}\approx\mathbf{M}_{\mathrm{ref}}^{-1}\bm{\Phi}^{\mathrm{T}}\mathbf{W}\mathbf{J}_{E}^{-1}\bm{\Phi}\mathbf{M}_{\mathrm{ref}}^{-1}\mathbf{r}$ through the same separable 1D operators to eliminate explicit per-element $\mathbf{M}_{E}^{-1}$ storage while preserving curved-element over-integration; and (iii) \textbf{hybrid-mesh and multi-GPU extensions}, combining affine reference-mass scaling ($\mathbf{M}_{E}^{-1}=|\mathbf{J}_{E}|^{-1}\mathbf{M}_{\mathrm{ref}}^{-1}$) and batched FP64 Tensor Core contractions (via SYCL \texttt{joint\_matrix}) for simplices and pyramids with multi-queue distributed domain decomposition.

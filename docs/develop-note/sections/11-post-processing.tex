@@ -1,0 +1,55 @@
+% !TeX root = ../develop-note.tex
+
+\section{Post Processing}
+
+SubrosaDG decouples time integration from visualization post-processing. During simulation, only compact raw binary checkpoints of the elemental basis-function coefficients $\mathbf{U}_{E}$ are written to disk. During the post-processing phase, each checkpoint is reloaded, rotated meshes and boundary/interface gradients are reconstructed at the snapshot time $t$, derived flow variables and wall forces are computed, and high-order visualization files are emitted.
+
+\subsection*{Derived Flow and Vortex-Identification Variables}
+
+Because SubrosaDG uses nodal Lagrange basis functions, the columns of $\mathbf{U}_{E}$ directly hold the conservative state at the $N_{p}$ element nodes, and the columns of the reconstructed gradient matrix hold $\nabla\mathbf{u}$ at the same nodes (using strong-form $\mathbf{w}_{h}^{\mathrm{vol}}$ evaluated on host for Euler equations, $\mathbf{w}_{h}^{\mathrm{vol}}+\mathbf{w}_{h}^{\mathrm{int}}$ for BR1 volume/boundary and BR2 volume nodes, and the unstabilized physical gradient $\mathbf{w}_{h}^{\mathrm{vol}}+\mathbf{w}_{h|e}^{\mathrm{int}}$ reconstructed offline from \texttt{variable\_volume\_gradient\_residual\_} and the rank-1 face projection for BR2 boundary nodes so no separate $\mathbf{W}_{E}^{\mathrm{vol}}$ buffer is required during time stepping). After converting conservative states and gradients to primitive quantities $(\rho,\mathbf{v},T,p,\nabla\mathbf{v},\nabla T)$, all supported visualization variables (\texttt{ViewVariableEnum}) are computed at each node:
+\begin{itemize}
+  \item \textbf{Primary thermodynamic and kinematic fields}: density $\rho$, velocity vector $\mathbf{v}$ (exported as a 3-component vector in 2D/3D and as a signed scalar in 1D, alongside individual components \texttt{VelocityX/Y/Z}), temperature $T=e/c_{v}$, pressure $p$, sound speed $c$, Mach vector $\mathbf{v}/c$ (with components \texttt{MachNumberX/Y/Z}), and compressible entropy $s=p/\rho^{\gamma}$.
+  \item \textbf{Vorticity}: scalar $\omega_{z}$ in 2D, and vector $\bm{\omega}_{\mathrm{vort}}$ (with components \texttt{VorticityX/Y/Z} and magnitude $\|\bm{\omega}_{\mathrm{vort}}\|_{2}$) in 3D:
+  \begin{equation}
+    \omega_{z}=v_{,x}-u_{,y}\quad(\text{2D}),\qquad
+    \bm{\omega}_{\mathrm{vort}}=\nabla\times\mathbf{v}=\begin{bNiceMatrix}
+      w_{,y}-v_{,z}\\
+      u_{,z}-w_{,x}\\
+      v_{,x}-u_{,y}
+    \end{bNiceMatrix}\quad(\text{3D}).
+  \end{equation}
+  \item \textbf{Fourier heat flux}: for viscous models with nonzero thermal conductivity $\kappa(T)$,
+  \begin{equation}
+    \mathbf{q}=-\kappa(T)\nabla T.
+  \end{equation}
+  \item \textbf{$Q$-criterion}\cite{huntEddiesStreamsConvergence1988}: the second invariant of the velocity gradient tensor,
+  \begin{equation}
+    \label{eq:q-criterion}
+    Q=\dfrac{1}{2}\left[\left(\operatorname{tr}(\nabla\mathbf{v})\right)^{2}-\operatorname{tr}\!\left((\nabla\mathbf{v})^{2}\right)\right],
+  \end{equation}
+  which simplifies to $Q=\frac{1}{2}(\|\bm{\Omega}\|_{F}^{2}-\|\mathbf{S}\|_{F}^{2})$ in incompressible flows, identifying rotation-dominated vortex regions where $Q>0$.
+  \item \textbf{$\lambda_{2}$-criterion (3D)}\cite{jeongIdentificationVortex1995}: decomposing the velocity gradient into its symmetric strain-rate tensor $\mathbf{S}$ and antisymmetric spin tensor $\bm{\Omega}$,
+  \begin{equation}
+    \label{eq:lambda2-criterion}
+    \mathbf{S}=\dfrac{1}{2}\left(\nabla\mathbf{v}+(\nabla\mathbf{v})^{\mathrm{T}}\right),\qquad
+    \bm{\Omega}=\dfrac{1}{2}\left(\nabla\mathbf{v}-(\nabla\mathbf{v})^{\mathrm{T}}\right),
+  \end{equation}
+  the $\lambda_{2}$ scalar is defined as the median eigenvalue ($\lambda_{1}\leqslant\lambda_{2}\leqslant\lambda_{3}$) of the real symmetric tensor $\mathbf{S}^{2}+\bm{\Omega}^{2}$, where vortex cores correspond to $\lambda_{2}<0$.
+\end{itemize}
+
+\subsection*{Wall Force Integration}
+
+For every physical wall boundary group $\Gamma_{\mathrm{wall}}$ (slip, isothermal no-slip, or adiabatic no-slip) in 2D and 3D, the total aerodynamic force exerted by the fluid on the wall is integrated directly over the boundary adjacency elements by face Gaussian quadrature:
+\begin{equation}
+  \label{eq:wall-force}
+  \mathbf{F}_{\mathrm{wall}}=\int_{\Gamma_{\mathrm{wall}}}\left(p\mathbf{n}-\bm{\tau}\mathbf{n}\right)\mathrm{d}\sigma\approx\sum_{e\subset\Gamma_{\mathrm{wall}}}\sum_{q=1}^{N_{q,e}}\left(p_{q}\mathbf{n}_{q}-\bm{\tau}_{q}\mathbf{n}_{q}\right)|\mathbf{J}_{\mathrm{s},q}|\,w_{q},
+\end{equation}
+where $\mathbf{n}$ is the outward unit normal from the fluid domain into the wall (so $p\mathbf{n}$ is the pressure load on the wall and $-\bm{\tau}\mathbf{n}$ is the viscous shear drag; for inviscid Euler models the $\bm{\tau}\mathbf{n}$ term vanishes). Alongside \texttt{TMSTEP} and \texttt{TimeValue}, the integrated 3-component force vector is stored in the VTU \texttt{FieldData} array named \texttt{Force} for each wall boundary file.
+
+\subsection*{High-Order VTU Output and Binary Checkpointing}
+
+\begin{itemize}
+  \item \textbf{Asynchronous Zstandard checkpoints}: During time integration, each checkpoint serializes $(t,\Delta t)$ followed by every element's raw coefficient matrix $\mathbf{U}_{E}$ into a contiguous byte stream, compresses it with Zstandard (\texttt{zstd}, level~1), and writes \texttt{.zst} files asynchronously on a background thread.
+  \item \textbf{Native arbitrary-order VTU visualization}: Volume fields and wall-surface fields are exported directly as native XML UnstructuredGrid (\texttt{.vtu}) files\cite{schroederVisualizationToolkitObjectOriented2006} using arbitrary-order VTK Lagrange cell types: \texttt{VTK\_\codebreak LAGRANGE\_\codebreak CURVE} (68), \texttt{VTK\_\codebreak LAGRANGE\_\codebreak TRIANGLE} (69), \texttt{VTK\_\codebreak LAGRANGE\_\codebreak QUADRILATERAL} (70), \texttt{VTK\_\codebreak LAGRANGE\_\codebreak TETRAHEDRON} (71), and \texttt{VTK\_\codebreak LAGRANGE\_\codebreak HEXAHEDRON} (72). Nodes are duplicated per element without inter-element averaging so genuine DG discontinuities are preserved verbatim.
+  \item \textbf{Pyramid subdivision and node reordering}: Because VTK does not provide an arbitrary-order Bergot pyramid cell, each order-$p$ pyramid element is split into two conforming order-$p$ \texttt{VTK\_\codebreak LAGRANGE\_\codebreak TETRAHEDRON} cells using compile-time Gmsh-to-VTK connectivity permutation tables. All binary \texttt{AppendedData} arrays are compressed in parallel 32\,KiB blocks via \texttt{vtkLZ4DataCompressor}.
+\end{itemize}

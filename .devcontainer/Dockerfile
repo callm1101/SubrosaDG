@@ -18,29 +18,18 @@ dnf clean all
 RUN dnf install -y intel-compute-runtime oneapi-level-zero && \
 dnf clean all
 
-RUN dnf config-manager addrepo --from-repofile https://developer.download.nvidia.com/compute/cuda/repos/fedora41/x86_64/cuda-fedora41.repo && \
+RUN dnf config-manager addrepo --from-repofile https://developer.download.nvidia.com/compute/cuda/repos/fedora44/x86_64/cuda-fedora44.repo && \
 dnf install -y cuda-toolkit && \
 dnf clean all
 
 RUN dnf install -y rocm && \
 dnf clean all
 
-ENV http_proxy="http://172.17.0.1:7890" \
-https_proxy="http://172.17.0.1:7890" \
-all_proxy="socks5://172.17.0.1:7890" \
-VCPKG_FORCE_SYSTEM_BINARIES=1 \
-VCPKG_ROOT="/home/user/vcpkg"
+ENV VCPKG_FORCE_SYSTEM_BINARIES=1 \
+    VCPKG_ROOT="/home/user/vcpkg" \
+    VCPKG_DEFAULT_BINARY_CACHE="/home/user/.cache/vcpkg/archives"
 
-# Deprecated: oneAPI DPC++ for NVIDIA and AMD GPUs installation via Codeplay
-# RUN curl -L "https://developer.codeplay.com/api/v1/products/download?product=oneapi&variant=nvidia&filters[]=linux" -o "oneapi-nvidia.sh" && \
-# chmod +x ./oneapi-nvidia.sh && \
-# ./oneapi-nvidia.sh -y && \
-# curl -L "https://developer.codeplay.com/api/v1/products/download?product=oneapi&variant=amd&filters[]=linux" -o "oneapi-amd.sh" && \
-# chmod +x ./oneapi-amd.sh && \
-# ./oneapi-amd.sh -y && \
-# rm ./oneapi-nvidia.sh ./oneapi-amd.sh && \
-
-RUN git clone https://github.com/intel/llvm.git /tmp/llvm -b v7.2.0 --depth=1 && \
+RUN git clone https://github.com/intel/llvm.git /tmp/llvm -b v7.2.1 --depth=1 && \
 cd /tmp/llvm && \
 cmake -S unified-runtime -B build_ur \
     -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
@@ -60,5 +49,17 @@ rm -rf /tmp/llvm
 USER user
 
 RUN git clone --depth 1 https://github.com/microsoft/vcpkg /home/user/vcpkg && \
-/home/user/vcpkg/bootstrap-vcpkg.sh && \
-/home/user/vcpkg/vcpkg install fmt lz4 magic-enum nlohmann-json zstd
+    /home/user/vcpkg/bootstrap-vcpkg.sh
+
+COPY --chown=user:user vcpkg.json vcpkg-configuration.json /tmp/vcpkg-manifest/
+COPY --chown=user:user cmake/vcpkg-ports /tmp/vcpkg-manifest/cmake/vcpkg-ports
+COPY --chown=user:user cmake/vcpkg-triplets /tmp/vcpkg-manifest/cmake/vcpkg-triplets
+
+RUN mkdir -p "${VCPKG_DEFAULT_BINARY_CACHE}" && \
+    bash -c 'source /opt/intel/oneapi/setvars.sh --force && \
+    /home/user/vcpkg/vcpkg install \
+        --x-manifest-root=/tmp/vcpkg-manifest \
+        --x-install-root=/tmp/vcpkg-manifest/installed \
+        --triplet=x64-linux-static \
+        --host-triplet=x64-linux-static' && \
+    rm -rf /tmp/vcpkg-manifest /home/user/vcpkg/buildtrees /home/user/vcpkg/packages /home/user/vcpkg/downloads

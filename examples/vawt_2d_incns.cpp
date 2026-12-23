@@ -2,11 +2,11 @@
  * @file vawt_2d_incns.cpp
  * @brief The 2D three-bladed NACA 0018 vertical-axis wind turbine example.
  *
- * @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
+ * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2026-10-22
  *
  * @version 0.1.0
- * @copyright Copyright (c) 2022 - 2026 by SubrosaDG developers. All rights reserved.
+ * @copyright Copyright (c) 2022 - 2027 by SubrosaDG developers. All rights reserved.
  * SubrosaDG is free software and is distributed under the MIT license.
  */
 
@@ -47,7 +47,7 @@ inline constexpr SubrosaDG::Real kZeroPressureDensity =
     static_cast<SubrosaDG::Real>(0.99 * SubrosaDG::PhysicalModelData::kReferenceDensity);
 
 using SimulationControl = SubrosaDG::SimulationControl<
-    SubrosaDG::SolveControl<SubrosaDG::DimensionEnum::D2, SubrosaDG::PolynomialOrderEnum::P4,
+    SubrosaDG::SolveControl<SubrosaDG::DimensionEnum::D2, SubrosaDG::PolynomialOrderEnum::P5,
                             SubrosaDG::BoundaryTimeEnum::Steady, SubrosaDG::SourceTermEnum::None>,
     SubrosaDG::NumericalControl<SubrosaDG::MeshModelEnum::TriangleQuadrangle, SubrosaDG::InitialConditionEnum::Function,
                                 SubrosaDG::TimeIntegrationEnum::SSPRK3>,
@@ -76,8 +76,7 @@ inline void SubrosaDG::BoundaryCondition<SimulationControl>::computePrimitiveFro
 }
 
 int main(int argc, char* argv[]) {
-  const bool mesh_only = argc > 1 && std::string_view{argv[1]} == "--mesh-only";
-  SubrosaDG::System<SimulationControl> system{SubrosaDG::CommandLineEnum::Agent};
+  SubrosaDG::System<SimulationControl> system;
   system.setMesh(kExampleDirectory / std::format("{}.msh", kExampleName), generateMesh);
   system.setRotation(Eigen::Vector<SubrosaDG::Real, SimulationControl::kDimension>{0.0_r, 0.0_r},
                      Eigen::Vector<SubrosaDG::Real, 3>{0.0_r, 0.0_r, kAngularVelocity});
@@ -87,12 +86,9 @@ int main(int argc, char* argv[]) {
   system.template addBoundaryCondition<SubrosaDG::BoundaryConditionEnum::AdiabaticNonSlipWall>(4);
   system.template addVolumeCondition<SubrosaDG::InteriorConditionEnum::Static>(5);
   system.template addVolumeCondition<SubrosaDG::InteriorConditionEnum::Rotate>(6);
-  system.setTimeIntegration(0.8_r, {0, 100});
-  system.setViewConfig(kExampleDirectory, kExampleName, -1);
+  system.setTimeIntegration(0.8_r);
+  system.setViewConfig(kExampleDirectory, kExampleName);
   system.synchronize();
-  if (mesh_only) {
-    return EXIT_SUCCESS;
-  }
   system.addViewVariable({SubrosaDG::ViewVariableEnum::Density, SubrosaDG::ViewVariableEnum::Velocity,
                           SubrosaDG::ViewVariableEnum::Pressure, SubrosaDG::ViewVariableEnum::Vorticity});
   system.solve();
@@ -101,14 +97,14 @@ int main(int argc, char* argv[]) {
 }
 
 void generateMesh(const std::filesystem::path& mesh_file_path) {
-  // Geometry from Onel et al. (2025), doi:10.1002/cpe.8353, Table 2 and Figure 2. Mesh adapted for high-order DG.
+  // Rotor dimensions from Onel et al. (2025), doi:10.1002/cpe.8353, Table 2 and Figure 2. Use a sharp trailing edge.
   // All lengths are in metres. The shaft and struts are absent from the paper's 2D geometry.
   constexpr double kRotorDiameter = 2.0 * kRotorRadius;
   constexpr double kInterfaceRadius = 1.5 * kRotorRadius;
-  constexpr double kInletDistance = 40.0 * kRotorDiameter;
-  constexpr double kOutletDistance = 100.0 * kRotorDiameter;
-  constexpr double kLateralDistance = 30.0 * kRotorDiameter;
-  constexpr int kInterfaceCells = 160;
+  constexpr double kInletDistance = 5.0 * kRotorDiameter;
+  constexpr double kOutletDistance = 10.0 * kRotorDiameter;
+  constexpr double kLateralDistance = 5.0 * kRotorDiameter;
+  constexpr int kInterfaceCells = 320;
   constexpr int kAirfoilCellsPerSide = 60;
   constexpr int kProfileSamples = 100;
   constexpr double kFirstLayerHeight = 8.0e-4;
@@ -118,10 +114,19 @@ void generateMesh(const std::filesystem::path& mesh_file_path) {
   // At zero azimuth blade 1 is above the centre, with its leading edge pointing to the left.
   constexpr double kMountingChordFraction = 0.25;
   constexpr double kInitialAzimuth = 0.0;
+  // Resolve the shed vortices separately from the wall spacing and the sliding interface.
+  constexpr double kBladeHalfThickness = 0.09 * kBladeChord;
+  constexpr double kBladeSize = 0.0055;
+  constexpr double kNearWakeSize = 0.008;
+  constexpr double kRotorSizeGrowth = 0.15;
+  constexpr double kSweptInnerRadius = 0.65;
+  constexpr double kSweptOuterRadius = 1.10;
+  constexpr double kSweptSize = 0.012;
+  constexpr double kCoreSize = 0.033;
   // Retain the near wake and coarsen the far field outside the showcase viewport.
-  constexpr double kWakeLength = 10.0 * kRotorDiameter;
+  constexpr double kWakeLength = 5.0 * kRotorDiameter;
   constexpr double kWakeEndHalfWidth = 1.5 * kRotorDiameter;
-  constexpr double kWakeEndSize = 0.25;
+  constexpr double kWakeEndSize = 0.2;
   constexpr double kFarfieldSize = 4.0 * kRotorDiameter;
   constexpr double kSizeGrowth = 0.20;
   const double interface_size = 2.0 * std::numbers::pi_v<double> * kInterfaceRadius / kInterfaceCells;
@@ -139,9 +144,10 @@ void generateMesh(const std::filesystem::path& mesh_file_path) {
   Eigen::Array<int, 4, 1> interface_point_tag;
   Eigen::Array<int, 4, 1> interface_curve_tag;
   std::array<std::vector<int>, 6> physical_group_tag;
+  std::array<Eigen::Vector2d, 3> blade_direction;
   std::vector<int> blade_loop_tag;
   std::vector<double> blade_curve_tag;
-  std::vector<double> trailing_edge_point_tag;
+  std::vector<double> trailing_edge_point_tags;
   gmsh::model::add("vawt_2d");
   const int center_point_tag = gmsh::model::geo::addPoint(0.0, 0.0, 0.0);
   for (int i = 0; i < 4; i++) {
@@ -161,38 +167,39 @@ void generateMesh(const std::filesystem::path& mesh_file_path) {
     const double angle = kInitialAzimuth + static_cast<double>(i) * 2.0 * std::numbers::pi_v<double> / 3.0;
     const double cosine = std::cos(angle);
     const double sine = std::sin(angle);
+    blade_direction[i] = {cosine, sine};
     const int leading_edge_point_tag =
         gmsh::model::geo::addPoint(-kMountingChordFraction * kBladeChord * cosine - kRotorRadius * sine,
                                    -kMountingChordFraction * kBladeChord * sine + kRotorRadius * cosine, 0.0);
+    const double trailing_edge_x = (1.0 - kMountingChordFraction) * kBladeChord;
+    const int trailing_edge_point_tag = gmsh::model::geo::addPoint(trailing_edge_x * cosine - kRotorRadius * sine,
+                                                                   trailing_edge_x * sine + kRotorRadius * cosine, 0.0);
+    trailing_edge_point_tags.emplace_back(trailing_edge_point_tag);
     std::array<std::vector<int>, 2> airfoil_point_tag;
     for (int j = 0; j < 2; j++) {
       airfoil_point_tag[j].emplace_back(leading_edge_point_tag);
-      for (int k = 1; k <= kProfileSamples; k++) {
+      for (int k = 1; k < kProfileSamples; k++) {
         const double x = 0.5 * (1.0 - std::cos(static_cast<double>(k) * std::numbers::pi_v<double> / kProfileSamples));
-        // Standard NACA 0018 thickness with a finite trailing edge, as illustrated in Figure 1.
+        // The modified NACA 0018 coefficient gives zero thickness at x = 1.
         const double thickness =
             5.0 * 0.18 *
-            (0.2969 * std::sqrt(x) - 0.1260 * x - 0.3516 * x * x + 0.2843 * x * x * x - 0.1015 * x * x * x * x);
+            (0.2969 * std::sqrt(x) - 0.1260 * x - 0.3516 * x * x + 0.2843 * x * x * x - 0.1036 * x * x * x * x);
         const double local_x = kBladeChord * (x - kMountingChordFraction);
         const double local_y = kRotorRadius + (j == 0 ? 1.0 : -1.0) * kBladeChord * thickness;
         airfoil_point_tag[j].emplace_back(
             gmsh::model::geo::addPoint(local_x * cosine - local_y * sine, local_x * sine + local_y * cosine, 0.0));
       }
-      trailing_edge_point_tag.emplace_back(airfoil_point_tag[j].back());
+      airfoil_point_tag[j].emplace_back(trailing_edge_point_tag);
     }
     const int upper_curve_tag = gmsh::model::geo::addSpline(airfoil_point_tag[0]);
     const int lower_curve_tag = gmsh::model::geo::addSpline(airfoil_point_tag[1]);
-    const int trailing_curve_tag = gmsh::model::geo::addLine(airfoil_point_tag[0].back(), airfoil_point_tag[1].back());
-    blade_loop_tag.emplace_back(
-        gmsh::model::geo::addCurveLoop({upper_curve_tag, trailing_curve_tag, -lower_curve_tag}));
-    for (const int curve_tag : {upper_curve_tag, lower_curve_tag, trailing_curve_tag}) {
+    blade_loop_tag.emplace_back(gmsh::model::geo::addCurveLoop({upper_curve_tag, -lower_curve_tag}));
+    for (const int curve_tag : {upper_curve_tag, lower_curve_tag}) {
       physical_group_tag[3].emplace_back(curve_tag);
       blade_curve_tag.emplace_back(curve_tag);
     }
     gmsh::model::geo::mesh::setTransfiniteCurve(upper_curve_tag, kAirfoilCellsPerSide + 1, "Bump", 0.2);
     gmsh::model::geo::mesh::setTransfiniteCurve(lower_curve_tag, kAirfoilCellsPerSide + 1, "Bump", 0.2);
-    // A single 0.93 mm trailing-edge segment matches the first layer height.
-    gmsh::model::geo::mesh::setTransfiniteCurve(trailing_curve_tag, 2);
   }
   const int farfield_loop_tag = gmsh::model::geo::addCurveLoop(
       {farfield_curve_tag(0), farfield_curve_tag(1), farfield_curve_tag(2), farfield_curve_tag(3)});
@@ -216,11 +223,29 @@ void generateMesh(const std::filesystem::path& mesh_file_path) {
   gmsh::model::mesh::setSizeCallback([=]([[maybe_unused]] const int dimension, [[maybe_unused]] const int tag,
                                          const double x, const double y, [[maybe_unused]] const double z,
                                          [[maybe_unused]] const double size) {
-    const double rotor_size = interface_size + kSizeGrowth * std::max(std::hypot(x, y) - kInterfaceRadius, 0.0);
-    const double wake_coordinate = std::clamp(x, 0.0, kWakeLength);
-    const double wake_half_width =
-        kInterfaceRadius + (kWakeEndHalfWidth - kInterfaceRadius) * wake_coordinate / kWakeLength;
-    const double wake_size = interface_size + (kWakeEndSize - interface_size) * wake_coordinate / kWakeLength +
+    const double radius = std::hypot(x, y);
+    if (radius < kInterfaceRadius) {
+      const double swept_distance = std::abs(radius - std::clamp(radius, kSweptInnerRadius, kSweptOuterRadius));
+      const double size_limit = radius < kSweptInnerRadius ? kCoreSize : interface_size;
+      double rotor_size = std::min(size_limit, kSweptSize + kRotorSizeGrowth * swept_distance);
+      for (const Eigen::Vector2d& direction : blade_direction) {
+        // Measure distance to the chord and its one-chord extension in the rotating mesh.
+        const double along = x * direction.x() + y * direction.y() + kMountingChordFraction * kBladeChord;
+        const double normal = y * direction.x() - x * direction.y() - kRotorRadius;
+        const double blade_distance = std::hypot(along - std::clamp(along, 0.0, kBladeChord), normal);
+        const double wake_distance = std::hypot(along - std::clamp(along, kBladeChord, 2.0 * kBladeChord), normal);
+        const double blade_size =
+            kBladeSize + kRotorSizeGrowth * std::max(blade_distance - kBladeHalfThickness - layer_thickness, 0.0);
+        const double near_wake_size =
+            kNearWakeSize + kRotorSizeGrowth * std::max(wake_distance - kBladeHalfThickness, 0.0);
+        rotor_size = std::min({rotor_size, blade_size, near_wake_size});
+      }
+      return rotor_size;
+    }
+    const double rotor_size = interface_size + kSizeGrowth * (radius - kInterfaceRadius);
+    const double wake_coordinate = std::clamp((x - kInterfaceRadius) / (kWakeLength - kInterfaceRadius), 0.0, 1.0);
+    const double wake_half_width = kInterfaceRadius + (kWakeEndHalfWidth - kInterfaceRadius) * wake_coordinate;
+    const double wake_size = interface_size + (kWakeEndSize - interface_size) * wake_coordinate +
                              kSizeGrowth * (std::max(std::abs(y) - wake_half_width, 0.0) + std::max(-x, 0.0) +
                                             std::max(x - kWakeLength, 0.0));
     return std::min({rotor_size, wake_size, kFarfieldSize});
@@ -232,9 +257,9 @@ void generateMesh(const std::filesystem::path& mesh_file_path) {
   // Include the last layer despite roundoff in Gmsh's strict thickness cutoff.
   gmsh::model::mesh::field::setNumber(boundary_layer_field_tag, "Thickness", layer_thickness * (1.0 + 1.0e-8));
   gmsh::model::mesh::field::setNumber(boundary_layer_field_tag, "Quads", 1);
-  gmsh::model::mesh::field::setNumbers(boundary_layer_field_tag, "FanPointsList", trailing_edge_point_tag);
+  gmsh::model::mesh::field::setNumbers(boundary_layer_field_tag, "FanPointsList", trailing_edge_point_tags);
   // Keep the corner fans coarse to avoid tiny triangles limiting the explicit time step.
-  gmsh::model::mesh::field::setNumbers(boundary_layer_field_tag, "FanPointsSizesList", {1, 1, 1, 1, 1, 1});
+  gmsh::model::mesh::field::setNumbers(boundary_layer_field_tag, "FanPointsSizesList", {1, 1, 1});
   gmsh::model::mesh::field::setAsBoundaryLayer(boundary_layer_field_tag);
   gmsh::option::setNumber("Mesh.MeshSizeExtendFromBoundary", 0);
   gmsh::option::setNumber("Mesh.MeshSizeFromPoints", 0);

@@ -2,11 +2,11 @@
  * @file RotatingInterface.cpp
  * @brief The header file of rotating interface.
  *
- * @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
+ * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2026-05-29
  *
  * @version 0.1.0
- * @copyright Copyright (c) 2022 - 2026 by SubrosaDG developers. All rights reserved.
+ * @copyright Copyright (c) 2022 - 2027 by SubrosaDG developers. All rights reserved.
  * SubrosaDG is free software and is distributed under the MIT license.
  */
 
@@ -37,27 +37,26 @@ inline void VolumeElementSolver<VolumeElementTrait, SimulationControl>::rotateVo
   if (this->rotate_number_ == 0) {
     return;
   }
-  tbb::parallel_for(tbb::blocked_range<Isize>(0, this->rotate_number_),
-                    [&](const tbb::blocked_range<Isize>& range) -> void {
-                      for (Isize i = range.begin(); i != range.end(); i++) {
-                        const Isize element_index = i + this->static_number_;
-                        for (Isize j = 0; j < VolumeElementTrait::kAllNodeNumber; j++) {
-                          const Eigen::Vector<Real, SimulationControl::kDimension> rotated_offset =
-                              rotation_matrix *
-                              (volume_element_mesh.node_coordinate_initial_(element_index).col(j) - rotation_center);
-                          volume_element_mesh.node_coordinate_(element_index).col(j) = rotation_center + rotated_offset;
-                          if constexpr (SimulationControl::kDimension == 2) {
-                            this->variable_rotation_velocity_coefficient_(element_index)(0, j) =
-                                -rotation_angular_velocity * rotated_offset(1);
-                            this->variable_rotation_velocity_coefficient_(element_index)(1, j) =
-                                rotation_angular_velocity * rotated_offset(0);
-                          } else if constexpr (SimulationControl::kDimension == 3) {
-                            this->variable_rotation_velocity_coefficient_(element_index).col(j) =
-                                rotation_angular_velocity * rotation_axis.cross(rotated_offset);
-                          }
-                        }
-                      }
-                    });
+  tbb::parallel_for(
+      tbb::blocked_range<Isize>(0, this->rotate_number_), [&](const tbb::blocked_range<Isize>& range) -> void {
+        for (Isize i = range.begin(); i != range.end(); i++) {
+          const Isize element_index = i + this->static_number_;
+          for (Isize j = 0; j < VolumeElementTrait::kAllNodeNumber; j++) {
+            const Eigen::Vector<Real, SimulationControl::kDimension> rotated_offset =
+                rotation_matrix * (volume_element_mesh.node_coordinate_initial_(i).col(j) - rotation_center);
+            volume_element_mesh.node_coordinate_(element_index).col(j) = rotation_center + rotated_offset;
+            if constexpr (SimulationControl::kDimension == 2) {
+              this->variable_rotation_velocity_coefficient_(element_index)(0, j) =
+                  -rotation_angular_velocity * rotated_offset(1);
+              this->variable_rotation_velocity_coefficient_(element_index)(1, j) =
+                  rotation_angular_velocity * rotated_offset(0);
+            } else if constexpr (SimulationControl::kDimension == 3) {
+              this->variable_rotation_velocity_coefficient_(element_index).col(j) =
+                  rotation_angular_velocity * rotation_axis.cross(rotated_offset);
+            }
+          }
+        }
+      });
 }
 
 template <typename VolumeElementTrait, typename SimulationControl>
@@ -72,7 +71,6 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::ro
   using WorkGroup = Device::VolumeWorkGroup<VolumeElementTrait::kAllNodeNumber>;
   const Isize rotate_number = this->rotate_number_;
   const Isize static_number = this->static_number_;
-  const Isize element_number = this->number_;
   const Device::DenseVectorView<const Real, SimulationControl::kDimension> rotation_center_view =
       rotation_center.view();
   [[maybe_unused]] const Device::DenseVectorView<const Real, 3> rotation_axis_view = rotation_axis.view();
@@ -88,12 +86,12 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::ro
       if (!work_item.isValid()) {
         return;
       }
-      const Isize element_index = work_item.element_index_ + static_number;
+      const Isize rotate_index = work_item.element_index_;
+      const Isize element_index = rotate_index + static_number;
       const Device::MatrixView<const Real, VolumeElementTrait::kDimension, VolumeElementTrait::kAllNodeNumber>
-          node_coordinate_initial = node_coordinate_initial_array.view(element_index, element_number);
+          node_coordinate_initial = node_coordinate_initial_array.view(rotate_index);
       const Device::MatrixView<Real, SimulationControl::kDimension, VolumeElementTrait::kAllNodeNumber>
-          variable_rotation_velocity_coefficient =
-              variable_rotation_velocity_coefficient_array.view(element_index, element_number);
+          variable_rotation_velocity_coefficient = variable_rotation_velocity_coefficient_array.view(element_index);
       for (Isize j = work_item.local_thread_; j < VolumeElementTrait::kAllNodeNumber;
            j += WorkGroup::kThreadPerElement) {
         Device::StaticVector<Real, SimulationControl::kDimension> initial_offset;
@@ -159,7 +157,6 @@ inline void AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationContro
   }
   using WorkGroup = Device::AdjacencyWorkGroup<AdjacencyElementTrait::kAllNodeNumber>;
   const Isize rotate_number = this->rotate_number_;
-  const Isize element_number = this->number_;
   const AdjacencyRotateIndexViewDevice rotate_index_view = adjacency_element_mesh.rotateIndexView();
   const Device::DenseVectorView<const Real, SimulationControl::kDimension> rotation_center_view =
       rotation_center.view();
@@ -178,9 +175,9 @@ inline void AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationContro
       }
       const Isize element_index = rotate_index_view.getRotateElementIndex(work_item.element_index_);
       const Device::MatrixView<const Real, AdjacencyElementTrait::kDimension + 1, AdjacencyElementTrait::kAllNodeNumber>
-          node_coordinate_initial = node_coordinate_initial_array.view(element_index, element_number);
+          node_coordinate_initial = node_coordinate_initial_array.view(element_index);
       const Device::MatrixView<Real, AdjacencyElementTrait::kDimension + 1, AdjacencyElementTrait::kAllNodeNumber>
-          node_coordinate = node_coordinate_array.view(element_index, element_number);
+          node_coordinate = node_coordinate_array.view(element_index);
       Device::StaticVector<Real, SimulationControl::kDimension> initial_offset;
       for (Isize n = 0; n < SimulationControl::kDimension; n++) {
         initial_offset(n) = node_coordinate_initial(n, j) - rotation_center_view(n);
@@ -199,22 +196,7 @@ inline void AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationContro
 template <typename SimulationControl>
 inline void Solver<SimulationControl>::rotateMesh(Mesh<SimulationControl>& mesh, const Real time) {
   if constexpr (SimulationControl::kDimension >= 2) {
-    bool has_rotate = false;
-    forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
-      const VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver =
-          this->*getVolumeElement<VolumeElementTrait>();
-      if (volume_element_solver.rotate_number_ > 0) {
-        has_rotate = true;
-      }
-    });
-    forEachAdjacencyElementType<SimulationControl>([&]<typename AdjacencyElementTrait>() -> void {
-      const AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl>& adjacency_element_solver =
-          this->*getAdjacencyElement<AdjacencyElementTrait>();
-      if (adjacency_element_solver.rotate_number_ > 0) {
-        has_rotate = true;
-      }
-    });
-    if (!has_rotate) {
+    if (!this->has_rotate_) {
       return;
     }
     const Real angle = time * this->rotation_angular_velocity_;
@@ -230,7 +212,8 @@ inline void Solver<SimulationControl>::rotateMesh(Mesh<SimulationControl>& mesh,
           mesh.*Mesh<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
       volume_element_solver.rotateVolumeElementMesh(volume_element_mesh, this->rotation_center_, this->rotation_axis_,
                                                     this->rotation_angular_velocity_, this->rotation_matrix_);
-      volume_element_mesh.rotateVolumeElementJacobian(this->rotation_matrix_);
+      volume_element_mesh.template rotateVolumeElementGeometry<IsNS<SimulationControl::kEquationModel>>(
+          this->rotation_matrix_);
     });
     forEachAdjacencyElementType<SimulationControl>([&]<typename AdjacencyElementTrait>() -> void {
       AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl>& adjacency_element_solver =
@@ -247,22 +230,7 @@ inline void Solver<SimulationControl>::rotateMesh(Mesh<SimulationControl>& mesh,
 template <typename SimulationControl>
 inline void SolverDevice<SimulationControl>::rotateMesh(MeshDevice<SimulationControl>& mesh, const Real time) {
   if constexpr (SimulationControl::kDimension >= 2) {
-    bool has_rotate = false;
-    forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
-      const VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>& volume_element_solver =
-          this->*getVolumeElement<VolumeElementTrait>();
-      if (volume_element_solver.rotate_number_ > 0) {
-        has_rotate = true;
-      }
-    });
-    forEachAdjacencyElementType<SimulationControl>([&]<typename AdjacencyElementTrait>() -> void {
-      const AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>& adjacency_element_solver =
-          this->*getAdjacencyElement<AdjacencyElementTrait>();
-      if (adjacency_element_solver.rotate_number_ > 0) {
-        has_rotate = true;
-      }
-    });
-    if (!has_rotate) {
+    if (!this->has_rotate_) {
       return;
     }
     const Real rotation_angular_velocity = this->rotation_angular_velocity_;
@@ -286,7 +254,8 @@ inline void SolverDevice<SimulationControl>::rotateMesh(MeshDevice<SimulationCon
           mesh.*MeshDevice<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
       volume_element_solver.rotateVolumeElementMesh(volume_element_mesh, this->rotation_center_, this->rotation_axis_,
                                                     this->rotation_angular_velocity_, this->rotation_matrix_);
-      volume_element_mesh.rotateVolumeElementJacobian(this->rotation_matrix_);
+      volume_element_mesh.template rotateVolumeElementGeometry<IsNS<SimulationControl::kEquationModel>>(
+          this->rotation_matrix_);
     });
     forEachAdjacencyElementType<SimulationControl>([&]<typename AdjacencyElementTrait>() -> void {
       AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>& adjacency_element_solver =
@@ -369,23 +338,19 @@ AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl>::updateAdjacenc
                       solver.*Solver<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
                   const Isize node_offset = VolumeElementTrait::kAdjacencyNodeSequence[static_cast<Usize>(
                       interface_parent.adjacency_sequence_)];
-                  const Eigen::Map<const Eigen::Vector<Isize, AdjacencyElementTrait::kBasisFunctionNumber>> node_index(
-                      VolumeElementTrait::kPerAdjacencyNodeIndex.data() + node_offset);
                   if constexpr (SimulationControl::kViscousFlux == ViscousFluxEnum::BR1) {
+                    const Eigen::Map<const Eigen::Vector<Isize, AdjacencyElementTrait::kBasisFunctionNumber>>
+                        node_index(VolumeElementTrait::kPerAdjacencyNodeIndex.data() + node_offset);
                     this->interface_right_conserved_variable_gradient_(i).col(j) =
                         volume_element_solver.variable_gradient_basis_function_coefficient_(interface_parent.index_)(
                             Eigen::placeholders::all, node_index) *
                         adjacency_element_mesh.interface_basis_function_(i).col(j);
                   } else if constexpr (SimulationControl::kViscousFlux == ViscousFluxEnum::BR2) {
-                    constexpr Real kStabilizationFactor = getInterfaceBR2StabilizationFactor<SimulationControl>();
                     this->interface_right_conserved_variable_gradient_(i).col(j) =
-                        (volume_element_solver.variable_volume_gradient_basis_function_coefficient_(
-                             interface_parent.index_)(Eigen::placeholders::all, node_index) +
-                         kStabilizationFactor *
-                             volume_element_solver.variable_interface_gradient_basis_function_coefficient_(
-                                 interface_parent.index_)(
-                                 Eigen::placeholders::all,
-                                 Eigen::seqN(node_offset, Eigen::fix<AdjacencyElementTrait::kBasisFunctionNumber>))) *
+                        volume_element_solver.variable_interface_gradient_basis_function_coefficient_(
+                            interface_parent.index_)(
+                            Eigen::placeholders::all,
+                            Eigen::seqN(node_offset, Eigen::fix<AdjacencyElementTrait::kBasisFunctionNumber>)) *
                         adjacency_element_mesh.interface_basis_function_(i).col(j);
                   }
                 });
@@ -414,7 +379,6 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::updateAd
   AdjacencyElementMeshDevice<AdjacencyElementTrait>& adjacency_element_mesh =
       mesh.*MeshDevice<SimulationControl>::template getAdjacencyElement<AdjacencyElementTrait>();
   const Isize total_interface_number = 2 * this->interface_number_;
-  const Isize element_number = this->number_;
   const Isize interface_element_offset = this->interior_number_ + this->boundary_number_;
   const Device::DenseVectorView<const Real, SimulationControl::kDimension> rotation_center_view =
       solver.rotation_center_.view();
@@ -444,7 +408,7 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::updateAd
       const Isize element_index = i + interface_element_offset;
       const Device::MatrixView<const Real, AdjacencyElementTrait::kDimension + 1,
                                AdjacencyElementTrait::kQuadratureNumber>
-          quadrature_node_coordinate = quadrature_node_coordinate_array.view(element_index, element_number);
+          quadrature_node_coordinate = quadrature_node_coordinate_array.view(element_index);
       Device::StaticVector<Real, AdjacencyElementTrait::kDimension + 1> adjacency_quadrature_node_coordinate;
       for (Isize m = 0; m < AdjacencyElementTrait::kDimension + 1; m++) {
         adjacency_quadrature_node_coordinate(m) = quadrature_node_coordinate(m, j);
@@ -455,7 +419,7 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::updateAd
                                                   adjacency_quadrature_node_coordinate, i, interface_element_index,
                                                   local_coordinate);
       const Device::VectorView<Isize, AdjacencyElementTrait::kQuadratureNumber> interface_opposite_element_index =
-          interface_opposite_element_index_array.view(i, total_interface_number);
+          interface_opposite_element_index_array.view(i);
       interface_opposite_element_index(j) = interface_element_index;
       std::array<Real, Lagrange<AdjacencyElementTrait::kPolynomialOrder>::kNodeNumber> basis_xi;
       Lagrange<AdjacencyElementTrait::kPolynomialOrder>::value(local_coordinate(0), basis_xi);
@@ -466,7 +430,7 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::updateAd
       {
         const Device::MatrixView<Real, AdjacencyElementTrait::kBasisFunctionNumber,
                                  AdjacencyElementTrait::kQuadratureNumber>
-            cached_interface_basis_function = interface_basis_function_array.view(i, total_interface_number);
+            cached_interface_basis_function = interface_basis_function_array.view(i);
 #pragma clang loop unroll(disable)
         for (Isize a = 0; a < AdjacencyElementTrait::kBasisFunctionNumber; a++) {
           cached_interface_basis_function(a, j) = lookup_view.evaluateTensorBasisValue(basis_xi, basis_eta, a);
@@ -482,11 +446,10 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::updateAd
             const Device::MatrixView<const Real, SimulationControl::kConservedVariableNumber,
                                      VolumeElementTrait::kBasisFunctionNumber>
                 variable_basis_function_coefficient =
-                    parent_view.variable_basis_function_coefficient_.view(interface_parent.index_, parent_view.number_);
+                    parent_view.variable_basis_function_coefficient_.view(interface_parent.index_);
             const Device::VectorView<Real, SimulationControl::kConservedVariableNumber> interface_conserved_variable =
                 interface_right_conserved_variable_array.slice(
-                    i, total_interface_number, Device::Slice<SimulationControl::kConservedVariableNumber>::all(),
-                    Device::Slice<1>::seqN(j));
+                    i, Device::Slice<SimulationControl::kConservedVariableNumber>::all(), Device::Slice<1>::seqN(j));
             Device::StaticVector<Real, SimulationControl::kConservedVariableNumber> conserved_sum;
             conserved_sum.setZero();
 #pragma clang loop unroll(disable)
@@ -547,16 +510,15 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::updateAd
       }
       const Isize i = work_item.element_index_;
       const Device::VectorView<const Isize, AdjacencyElementTrait::kQuadratureNumber> interface_opposite_element_index =
-          interface_opposite_element_index_array.view(i, total_interface_number);
+          interface_opposite_element_index_array.view(i);
       const Device::MatrixView<const Real, AdjacencyElementTrait::kBasisFunctionNumber,
                                AdjacencyElementTrait::kQuadratureNumber>
-          interface_basis_function = interface_basis_function_array.view(i, total_interface_number);
+          interface_basis_function = interface_basis_function_array.view(i);
       const Isize interface_element_index = interface_opposite_element_index(j);
       const AdjacencyParent& interface_parent = left_parent_array(interface_element_index);
       const Device::VectorView<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>
           interface_conserved_variable_gradient = interface_right_conserved_variable_gradient_array.slice(
-              i, total_interface_number,
-              Device::Slice<SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>::all(),
+              i, Device::Slice<SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>::all(),
               Device::Slice<1>::seqN(j));
       parent_pack.dispatch(
           interface_parent.gmsh_type_,
@@ -571,8 +533,7 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::updateAd
             if constexpr (SimulationControl::kViscousFlux == ViscousFluxEnum::BR1) {
               const Device::MatrixView<const Real, kGradientComponentNumber, VolumeElementTrait::kBasisFunctionNumber>
                   variable_gradient_basis_function_coefficient =
-                      parent_view.variable_gradient_basis_function_coefficient_.view(interface_parent.index_,
-                                                                                     parent_view.number_);
+                      parent_view.variable_gradient_basis_function_coefficient_.view(interface_parent.index_);
               for (Isize a = 0; a < AdjacencyElementTrait::kBasisFunctionNumber; a++) {
                 const Real basis_value = interface_basis_function(a, j);
                 const Isize n = VolumeElementTrait::kPerAdjacencyNodeIndex[static_cast<Usize>(node_offset + a)];
@@ -582,25 +543,16 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::updateAd
                 }
               }
             } else if constexpr (SimulationControl::kViscousFlux == ViscousFluxEnum::BR2) {
-              constexpr Real kStabilizationFactor = getInterfaceBR2StabilizationFactor<SimulationControl>();
-              const Device::MatrixView<const Real, kGradientComponentNumber, VolumeElementTrait::kBasisFunctionNumber>
-                  variable_volume_gradient_basis_function_coefficient =
-                      parent_view.variable_volume_gradient_basis_function_coefficient_.view(interface_parent.index_,
-                                                                                            parent_view.number_);
               const Device::MatrixView<const Real, kGradientComponentNumber,
                                        VolumeElementTrait::kAllAdjacencyNodeNumber>
                   variable_interface_gradient_basis_function_coefficient =
-                      parent_view.variable_interface_gradient_basis_function_coefficient_.view(interface_parent.index_,
-                                                                                               parent_view.number_);
+                      parent_view.variable_interface_gradient_basis_function_coefficient_.view(interface_parent.index_);
               for (Isize a = 0; a < AdjacencyElementTrait::kBasisFunctionNumber; a++) {
                 const Real basis_value = interface_basis_function(a, j);
-                const Isize n = VolumeElementTrait::kPerAdjacencyNodeIndex[static_cast<Usize>(node_offset + a)];
 #pragma unroll
                 for (Isize m = 0; m < kGradientComponentNumber; m++) {
-                  gradient_sum(m) += (variable_volume_gradient_basis_function_coefficient(m, n) +
-                                      kStabilizationFactor *
-                                          variable_interface_gradient_basis_function_coefficient(m, node_offset + a)) *
-                                     basis_value;
+                  gradient_sum(m) +=
+                      variable_interface_gradient_basis_function_coefficient(m, node_offset + a) * basis_value;
                 }
               }
             }

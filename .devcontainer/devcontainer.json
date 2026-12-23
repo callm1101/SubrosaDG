@@ -4,6 +4,7 @@
     "image": "subrosadg:0.1.0",
     "build": {
         "dockerfile": "Dockerfile",
+        "context": "..",
         "options": [
             "--tag=subrosadg:0.1.0"
         ]

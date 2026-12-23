@@ -2,7 +2,7 @@
  * @file square_3d_incns.cpp
  * @brief The 3D square flow example with incompressible Navier-Stokes equations.
  *
- * @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
+ * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2024-11-29
  *
  * @version 0.1.0

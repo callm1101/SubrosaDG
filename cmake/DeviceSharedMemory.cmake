@@ -2,11 +2,11 @@
 # @file DeviceSharedMemory.cmake
 # @brief The cmake file to resolve the per-work-group device shared memory limit.
 #
-# @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
+# @author Yufei.Liu, Calm.Liu@outlook.com
 # @date 2026-12-13
 #
 # @version 0.1.0
-# @copyright Copyright (c) 2022 - 2026 by SubrosaDG developers. All rights reserved.
+# @copyright Copyright (c) 2022 - 2027 by SubrosaDG developers. All rights reserved.
 # SubrosaDG is free software and is distributed under the MIT license.
 #]]
 
@@ -23,8 +23,8 @@ function(resolve_device_max_shared_memory out_var)
     endif()
 
     set(_resolved_bytes 65536)
-    if(SUBROSA_DG_GPU AND NOT SUBROSA_DG_DEVELOP)
-        if(SUBROSA_DG_CUDA)
+    if(NOT SUBROSA_DG_BACKEND STREQUAL "CPU" AND NOT SUBROSA_DG_DEVELOP)
+        if(SUBROSA_DG_BACKEND STREQUAL "CUDA")
             if(SUBROSA_DG_CUDA_ARCH MATCHES "^sm_0*([0-9]+)[a-z]?$")
                 set(_sm_version "${CMAKE_MATCH_1}")
                 set(_sm_227k 90 100 103)
@@ -46,7 +46,7 @@ function(resolve_device_max_shared_memory out_var)
             else()
                 set(_resolved_bytes 49152)
             endif()
-        elseif(SUBROSA_DG_SYCL)
+        elseif(SUBROSA_DG_BACKEND STREQUAL "SYCL")
             if(SUBROSA_DG_SYCL_ARCH MATCHES "^pvc")
                 set(_resolved_bytes 131072)
             endif()

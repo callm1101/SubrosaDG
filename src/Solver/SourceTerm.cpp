@@ -2,11 +2,11 @@
  * @file SourceTerm.cpp
  * @brief This file contains the implementation of the source term for the governing equations.
  *
- * @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
+ * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2024-05-13
  *
  * @version 0.1.0
- * @copyright Copyright (c) 2022 - 2026 by SubrosaDG developers. All rights reserved.
+ * @copyright Copyright (c) 2022 - 2027 by SubrosaDG developers. All rights reserved.
  * SubrosaDG is free software and is distributed under the MIT license.
  */
 
@@ -27,7 +27,7 @@ struct SourceTerm<SimulationControl, SourceTermEnum::None> {};
 
 template <typename SimulationControl>
 struct SourceTerm<SimulationControl, SourceTermEnum::Boussinesq> {
-  static constexpr Real kGravity = static_cast<Real>(1.0);
+  static constexpr Real kGravity = 1.0_r;
   Real thermal_expansion_coefficient_;
   Real reference_temperature_;
 
@@ -65,7 +65,7 @@ struct SourceTermDevice<SimulationControl, SourceTermEnum::None> {
 
 template <typename SimulationControl>
 struct SourceTermDevice<SimulationControl, SourceTermEnum::Boussinesq> {
-  static constexpr Real kGravity = static_cast<Real>(1.0);
+  static constexpr Real kGravity = 1.0_r;
   Real thermal_expansion_coefficient_;
   Real reference_temperature_;
 

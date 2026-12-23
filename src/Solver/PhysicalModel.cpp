@@ -2,11 +2,11 @@
  * @file PhysicalModel.cpp
  * @brief The header file of PhysicalModel.
  *
- * @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
+ * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2023-11-07
  *
  * @version 0.1.0
- * @copyright Copyright (c) 2022 - 2026 by SubrosaDG developers. All rights reserved.
+ * @copyright Copyright (c) 2022 - 2027 by SubrosaDG developers. All rights reserved.
  * SubrosaDG is free software and is distributed under the MIT license.
  */
 
@@ -132,6 +132,8 @@ struct PhysicalModel {
     } else if constexpr (SimulationControl::kEquationOfState == EquationOfStateEnum::WeakCompressibleFluid) {
       return EquationOfState<PhysicalModelData, SimulationControl::kEquationOfState>::computePressureFromDensity(
           density);
+    } else {
+      static_assert(false, "Unsupported EquationOfStateEnum.");
     }
   }
 
@@ -143,6 +145,8 @@ struct PhysicalModel {
                                                                                                         pressure);
     } else if constexpr (SimulationControl::kEquationOfState == EquationOfStateEnum::WeakCompressibleFluid) {
       return EquationOfState<PhysicalModelData, SimulationControl::kEquationOfState>::getSoundSpeed();
+    } else {
+      static_assert(false, "Unsupported EquationOfStateEnum.");
     }
   }
 
@@ -176,6 +180,8 @@ struct PhysicalModel {
     } else if constexpr (SimulationControl::kTransportModel == TransportModelEnum::Sutherland) {
       return TransportModel<PhysicalModelData, SimulationControl::kTransportModel>::computeDynamicViscosity(
           temperature);
+    } else {
+      static_assert(false, "Unsupported TransportModelEnum.");
     }
   }
 
@@ -187,6 +193,8 @@ struct PhysicalModel {
     } else if constexpr (SimulationControl::kTransportModel == TransportModelEnum::Sutherland) {
       return TransportModel<PhysicalModelData, SimulationControl::kTransportModel>::computeThermalConductivity(
           temperature);
+    } else {
+      static_assert(false, "Unsupported TransportModelEnum.");
     }
   }
 };

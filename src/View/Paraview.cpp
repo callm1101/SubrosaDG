@@ -2,11 +2,11 @@
  * @file Paraview.cpp
  * @brief The header file of SubrosaDG paraview output.
  *
- * @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
+ * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2023-12-10
  *
  * @version 0.1.0
- * @copyright Copyright (c) 2022 - 2026 by SubrosaDG developers. All rights reserved.
+ * @copyright Copyright (c) 2022 - 2027 by SubrosaDG developers. All rights reserved.
  * SubrosaDG is free software and is distributed under the MIT license.
  */
 
@@ -27,10 +27,10 @@
 #include <fstream>
 #include <iterator>
 #include <magic_enum/magic_enum.hpp>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -121,14 +121,13 @@ struct VtuLz4Writer {
     return array_offset;
   }
 
-  template <typename Scalar>
-    requires std::is_arithmetic_v<Scalar>
+  template <ArithmeticScalar Scalar>
   [[nodiscard]] std::uint64_t appendArray(const Scalar& value) {
     return this->appendCompressedBytes(std::as_bytes(std::span<const Scalar, 1>{&value, 1}));
   }
 
   template <typename Derived>
-    requires std::is_arithmetic_v<typename Derived::Scalar>
+    requires ArithmeticScalar<typename Derived::Scalar>
   [[nodiscard]] std::uint64_t appendArray(const Eigen::PlainObjectBase<Derived>& array) {
     return this->appendCompressedBytes(
         std::as_bytes(std::span<const typename Derived::Scalar>{array.data(), static_cast<Usize>(array.size())}));
@@ -152,15 +151,14 @@ struct VtuLz4Writer {
 
   template <typename SimulationControl>
   void writePiece(const std::int64_t point_number, const std::int64_t cell_number,
-                  const std::vector<ViewVariableEnum>& variable_type,
+                  const std::span<const ViewVariableEnum> variable_type,
                   const ViewPieceBuffer<SimulationControl>& piece_buffer) {
     constexpr std::string_view kRealTypeName = getVtkTypeName<Real>();
     std::format_to(std::back_inserter(this->xml_body_),
                    "    <Piece NumberOfPoints=\"{}\" NumberOfCells=\"{}\">\n"
                    "      <PointData>\n",
                    point_number, cell_number);
-    for (Isize i = 0; std::cmp_less(i, variable_type.size()); i++) {
-      const ViewVariableEnum variable = variable_type[static_cast<Usize>(i)];
+    for (const auto [i, variable] : std::views::enumerate(variable_type)) {
       const std::uint64_t variable_offset = this->appendArray(piece_buffer.node_variable_(i));
       if (isVectorViewVariable<SimulationControl>(variable)) {
         std::format_to(
@@ -208,7 +206,10 @@ struct VtuLz4Writer {
 
 template <typename SimulationControl>
 inline std::string View<SimulationControl>::getBaseName(const std::string_view physical_name, const int step) const {
-  return std::format("{}_{}_{:0{}d}.vtu", this->output_file_name_prefix_, physical_name, step, this->iteration_order_);
+  // Use std::vformat to avoid a Clang + libstdc++ 15/early-16 C++26 consteval
+  // __check_dynamic_spec error on dynamic width specifiers ({:0{}d}).
+  return std::vformat("{}_{}_{:0{}d}.vtu", std::make_format_args(this->output_file_name_prefix_, physical_name, step,
+                                                                 this->iteration_order_));
 }
 
 template <typename SimulationControl>
@@ -217,7 +218,7 @@ inline void View<SimulationControl>::accumulateNodeVariable(
     const ViewVariable<ElementTrait, SimulationControl>& view_variable,
     Eigen::Array<Eigen::Vector<Real, Eigen::Dynamic>, Eigen::Dynamic, 1>& node_variable, const Isize node_index,
     const Isize column) const {
-  auto handle_variable = [&](const Isize i, const ViewVariableEnum variable_x, const ViewVariableEnum variable_y,
+  auto handle_variable = [&](const Eigen::Index i, const ViewVariableEnum variable_x, const ViewVariableEnum variable_y,
                              const ViewVariableEnum variable_z) -> void {
     if constexpr (SimulationControl::kDimension == 1) {
       node_variable(i)(node_index) = view_variable.get(variable_x, column);
@@ -231,16 +232,16 @@ inline void View<SimulationControl>::accumulateNodeVariable(
       node_variable(i)(node_index * 3 + 2) = view_variable.get(variable_z, column);
     }
   };
-  for (Isize i = 0; std::cmp_less(i, this->variable_type_.size()); i++) {
-    const ViewVariableEnum variable = this->variable_type_[static_cast<Usize>(i)];
-    if (variable == ViewVariableEnum::Velocity) {
-      handle_variable(i, ViewVariableEnum::VelocityX, ViewVariableEnum::VelocityY, ViewVariableEnum::VelocityZ);
-    } else if (variable == ViewVariableEnum::MachNumber) {
-      handle_variable(i, ViewVariableEnum::MachNumberX, ViewVariableEnum::MachNumberY, ViewVariableEnum::MachNumberZ);
-    } else if (variable == ViewVariableEnum::Vorticity && SimulationControl::kDimension == 3) {
-      handle_variable(i, ViewVariableEnum::VorticityX, ViewVariableEnum::VorticityY, ViewVariableEnum::VorticityZ);
-    } else if (variable == ViewVariableEnum::HeatFlux) {
-      handle_variable(i, ViewVariableEnum::HeatFluxX, ViewVariableEnum::HeatFluxY, ViewVariableEnum::HeatFluxZ);
+  using enum ViewVariableEnum;
+  for (const auto [i, variable] : std::views::enumerate(this->variable_type_)) {
+    if (variable == Velocity) {
+      handle_variable(i, VelocityX, VelocityY, VelocityZ);
+    } else if (variable == MachNumber) {
+      handle_variable(i, MachNumberX, MachNumberY, MachNumberZ);
+    } else if (variable == Vorticity && SimulationControl::kDimension == 3) {
+      handle_variable(i, VorticityX, VorticityY, VorticityZ);
+    } else if (variable == HeatFlux) {
+      handle_variable(i, HeatFluxX, HeatFluxY, HeatFluxZ);
     } else {
       node_variable(i)(node_index) = view_variable.get(variable, column);
     }
@@ -297,7 +298,7 @@ template <typename AdjacencyElementTrait>
 inline void View<SimulationControl>::writeAdjacencyPiece(
     const AdjacencyElementMesh<AdjacencyElementTrait>& adjacency_element_mesh,
     const AdjacencyElementViewSolver<AdjacencyElementTrait, SimulationControl>& adjacency_element_view_solver,
-    const std::vector<Isize>& boundary_indices, VtuLz4Writer& writer) const {
+    const std::span<const Isize> boundary_indices, VtuLz4Writer& writer) const {
   const Isize element_number = static_cast<Isize>(boundary_indices.size());
   constexpr std::array<int, AdjacencyElementTrait::kVtkElementNumber> kVtkTypeNumber{
       getElementVtkTypeNumber<AdjacencyElementTrait::kElementType>()};
@@ -343,7 +344,7 @@ template <typename SimulationControl>
 template <typename AdjacencyElementTrait>
 inline Eigen::Vector<Real, SimulationControl::kDimension> View<SimulationControl>::computeBoundaryForce(
     const AdjacencyElementViewSolver<AdjacencyElementTrait, SimulationControl>& adjacency_element_view_solver,
-    const std::vector<Isize>& boundary_indices) const {
+    const std::span<const Isize> boundary_indices) const {
   const Eigen::Vector<Real, SimulationControl::kDimension> zero_force =
       Eigen::Vector<Real, SimulationControl::kDimension>::Zero();
   if (boundary_indices.empty()) {
@@ -369,31 +370,13 @@ inline void View<SimulationControl>::writeVolumeView(const Mesh<SimulationContro
                                                      const std::string& base_name, const int step) const {
   VtuLz4Writer writer;
   writer.writeFieldData(static_cast<std::int32_t>(step), view_solver.time_, Eigen::Vector<Real, 3>::Zero());
-  if constexpr (SimulationControl::kDimension == 1) {
-    this->writeVolumePiece<VolumeLineTrait<SimulationControl::kPolynomialOrder>>(mesh.line_, view_solver.line_, writer);
-  } else if constexpr (SimulationControl::kDimension == 2) {
-    if constexpr (HasTriangle<SimulationControl::kMeshModel>) {
-      this->writeVolumePiece<VolumeTriangleTrait<SimulationControl::kPolynomialOrder>>(mesh.triangle_,
-                                                                                       view_solver.triangle_, writer);
-    }
-    if constexpr (HasQuadrangle<SimulationControl::kMeshModel>) {
-      this->writeVolumePiece<VolumeQuadrangleTrait<SimulationControl::kPolynomialOrder>>(
-          mesh.quadrangle_, view_solver.quadrangle_, writer);
-    }
-  } else if constexpr (SimulationControl::kDimension == 3) {
-    if constexpr (HasTetrahedron<SimulationControl::kMeshModel>) {
-      this->writeVolumePiece<VolumeTetrahedronTrait<SimulationControl::kPolynomialOrder>>(
-          mesh.tetrahedron_, view_solver.tetrahedron_, writer);
-    }
-    if constexpr (HasPyramid<SimulationControl::kMeshModel>) {
-      this->writeVolumePiece<VolumePyramidTrait<SimulationControl::kPolynomialOrder>>(mesh.pyramid_,
-                                                                                      view_solver.pyramid_, writer);
-    }
-    if constexpr (HasHexahedron<SimulationControl::kMeshModel>) {
-      this->writeVolumePiece<VolumeHexahedronTrait<SimulationControl::kPolynomialOrder>>(
-          mesh.hexahedron_, view_solver.hexahedron_, writer);
-    }
-  }
+  forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
+    const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh =
+        mesh.*Mesh<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
+    const VolumeElementViewSolver<VolumeElementTrait, SimulationControl>& volume_element_view_solver =
+        view_solver.*ViewSolver<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
+    this->template writeVolumePiece<VolumeElementTrait>(volume_element_mesh, volume_element_view_solver, writer);
+  });
   writer.save(this->output_directory_ / "vtu" / base_name);
 }
 
@@ -404,37 +387,29 @@ inline void View<SimulationControl>::writeAdjacencyView(const Mesh<SimulationCon
                                                         const std::string& base_name, const int step) const {
   Eigen::Vector<Real, SimulationControl::kDimension> local_force{
       Eigen::Vector<Real, SimulationControl::kDimension>::Zero()};
-  if constexpr (SimulationControl::kDimension == 2) {
-    local_force += this->computeBoundaryForce<AdjacencyLineTrait<SimulationControl::kPolynomialOrder>>(
-        view_solver.line_, physical_information.template getBoundaryIndex<ElementEnum::Line>());
-  } else if constexpr (SimulationControl::kDimension == 3) {
-    if constexpr (HasAdjacencyTriangle<SimulationControl::kMeshModel>) {
-      local_force += this->computeBoundaryForce<AdjacencyTriangleTrait<SimulationControl::kPolynomialOrder>>(
-          view_solver.triangle_, physical_information.template getBoundaryIndex<ElementEnum::Triangle>());
-    }
-    if constexpr (HasAdjacencyQuadrangle<SimulationControl::kMeshModel>) {
-      local_force += this->computeBoundaryForce<AdjacencyQuadrangleTrait<SimulationControl::kPolynomialOrder>>(
-          view_solver.quadrangle_, physical_information.template getBoundaryIndex<ElementEnum::Quadrangle>());
-    }
+  if constexpr (SimulationControl::kDimension >= 2) {
+    forEachAdjacencyElementType<SimulationControl>([&]<typename AdjacencyElementTrait>() -> void {
+      const AdjacencyElementViewSolver<AdjacencyElementTrait, SimulationControl>& adjacency_element_view_solver =
+          view_solver.*ViewSolver<SimulationControl>::template getAdjacencyElement<AdjacencyElementTrait>();
+      local_force += this->template computeBoundaryForce<AdjacencyElementTrait>(
+          adjacency_element_view_solver,
+          physical_information.template getBoundaryIndex<AdjacencyElementTrait::kElementType>());
+    });
   }
   Eigen::Vector<Real, 3> force{Eigen::Vector<Real, 3>::Zero()};
   force(Eigen::seqN(Eigen::fix<0>, Eigen::fix<SimulationControl::kDimension>)) = local_force;
   VtuLz4Writer writer;
   writer.writeFieldData(static_cast<std::int32_t>(step), view_solver.time_, force);
-  if constexpr (SimulationControl::kDimension == 2) {
-    this->writeAdjacencyPiece<AdjacencyLineTrait<SimulationControl::kPolynomialOrder>>(
-        mesh.line_, view_solver.line_, physical_information.template getBoundaryIndex<ElementEnum::Line>(), writer);
-  } else if constexpr (SimulationControl::kDimension == 3) {
-    if constexpr (HasAdjacencyTriangle<SimulationControl::kMeshModel>) {
-      this->writeAdjacencyPiece<AdjacencyTriangleTrait<SimulationControl::kPolynomialOrder>>(
-          mesh.triangle_, view_solver.triangle_,
-          physical_information.template getBoundaryIndex<ElementEnum::Triangle>(), writer);
-    }
-    if constexpr (HasAdjacencyQuadrangle<SimulationControl::kMeshModel>) {
-      this->writeAdjacencyPiece<AdjacencyQuadrangleTrait<SimulationControl::kPolynomialOrder>>(
-          mesh.quadrangle_, view_solver.quadrangle_,
-          physical_information.template getBoundaryIndex<ElementEnum::Quadrangle>(), writer);
-    }
+  if constexpr (SimulationControl::kDimension >= 2) {
+    forEachAdjacencyElementType<SimulationControl>([&]<typename AdjacencyElementTrait>() -> void {
+      const AdjacencyElementMesh<AdjacencyElementTrait>& adjacency_element_mesh =
+          mesh.*Mesh<SimulationControl>::template getAdjacencyElement<AdjacencyElementTrait>();
+      const AdjacencyElementViewSolver<AdjacencyElementTrait, SimulationControl>& adjacency_element_view_solver =
+          view_solver.*ViewSolver<SimulationControl>::template getAdjacencyElement<AdjacencyElementTrait>();
+      this->template writeAdjacencyPiece<AdjacencyElementTrait>(
+          adjacency_element_mesh, adjacency_element_view_solver,
+          physical_information.template getBoundaryIndex<AdjacencyElementTrait::kElementType>(), writer);
+    });
   }
   writer.save(this->output_directory_ / "vtu" / base_name);
 }
