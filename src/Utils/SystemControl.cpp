@@ -194,14 +194,8 @@ struct System {
     } else if constexpr (SimulationControl::kInitialCondition == InitialConditionEnum::LowOrder) {
       RawBinaryCompress::read(this->solver_.raw_binary_path_, this->solver_.raw_binary_ss_);
     }
-    Isize dof_number = 0;
-    template for ([[maybe_unused]] const auto element_tag : ActiveVolumeElementTuple<SimulationControl>{}) {
-      using VolumeElementTrait = decltype(element_tag)::type;
-      const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh =
-          this->mesh_.*Mesh<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
-      dof_number += volume_element_mesh.number_ * VolumeElementTrait::kBasisFunctionNumber;
-    }
-    this->command_line_.finalizeMesh(this->mesh_.node_number_, this->mesh_.volume_element_number_, dof_number);
+    this->command_line_.finalizeMesh(this->mesh_.node_number_, this->mesh_.volume_element_number_,
+                                     this->mesh_.dof_number_);
   }
 
   void solve(const bool delete_dir = true) {

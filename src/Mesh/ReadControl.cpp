@@ -708,6 +708,7 @@ template <typename SimulationControl>
 struct MeshDataBase {
   Isize node_number_{0};
   Isize volume_element_number_{0};
+  Isize dof_number_{0};
 
   Eigen::Matrix<Real, SimulationControl::kDimension, Eigen::Dynamic> node_coordinate_;
 
@@ -835,10 +836,13 @@ struct Mesh : MeshData<SimulationControl> {
 
   void readMeshElement([[maybe_unused]] const Eigen::Vector<Real, SimulationControl::kDimension>& rotation_center,
                        [[maybe_unused]] const Eigen::Vector<Real, 3>& rotation_axis) {
+    this->volume_element_number_ = 0;
+    this->dof_number_ = 0;
     forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
       VolumeElementMesh<VolumeElementTrait>& volume_element_mesh = this->*getVolumeElement<VolumeElementTrait>();
       volume_element_mesh.getVolumeElementMesh(this->node_coordinate_, this->physical_);
       this->volume_element_number_ += volume_element_mesh.number_;
+      this->dof_number_ += volume_element_mesh.number_ * VolumeElementTrait::kBasisFunctionNumber;
     });
     if constexpr (SimulationControl::kDimension == 2) {
       gmsh::model::mesh::createEdges();
