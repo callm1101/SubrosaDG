@@ -13,6 +13,7 @@
 #ifndef SUBROSA_DG_WORK_GROUP_CPP_
 #define SUBROSA_DG_WORK_GROUP_CPP_
 
+#include <bit>
 #include <cstddef>
 #include <sycl/sycl.hpp>
 
@@ -86,7 +87,9 @@ consteval Usize getGradientBatchSharedMemoryBudget() {
 inline constexpr Usize kGradientBatchSharedMemoryBudget{getGradientBatchSharedMemoryBudget()};
 inline constexpr Usize kSharedMemoryAlignmentHeadroomBytes{1024};
 
-static_assert(kDeviceMaxSharedMemoryBytes >= 32 * KiB, "kDeviceMaxSharedMemoryBytes must be at least 32 KiB.");
+static_assert(kDeviceMaxSharedMemoryBytes >= 32 * KiB,
+              makeStaticAssertMessage("kDeviceMaxSharedMemoryBytes (", kDeviceMaxSharedMemoryBytes,
+                                      " bytes) must be at least 32 KiB (", 32 * KiB, " bytes)."));
 
 // Align all volume work-groups to AoSoA kAoSoABlockSize = 4 so no warp splits across two AoSoA blocks; scale
 // threads/element to 64 for N_p > 32 shared-memory volume kernels to keep 256 threads/block at half the shared memory.
@@ -143,7 +146,8 @@ template <Usize BaseBytes, Usize StagingBytes, int MaxFaceQuadrature>
 
 template <typename ScalarType, int ElementBlock, int MaxScalarsPerElement>
 struct SharedFaceStaging {
-  static_assert(MaxScalarsPerElement > 0, "SharedFaceStaging MaxScalarsPerElement must be positive.");
+  static_assert(MaxScalarsPerElement > 0, makeStaticAssertMessage("SharedFaceStaging MaxScalarsPerElement (",
+                                                                  MaxScalarsPerElement, ") must be positive."));
   // Odd element stride keeps both warp-contiguous stores along q_local and multi-element broadcasts bank-conflict-free.
   static constexpr int kElementStride{(MaxScalarsPerElement % 2 == 0) ? (MaxScalarsPerElement + 1)
                                                                       : MaxScalarsPerElement};
@@ -161,8 +165,10 @@ struct SharedFaceStaging {
             const FaceContiguousArrayView<const ScalarType, VolumeElementTrait, ComponentCount> face_array,
             const Isize face_index, const Isize quadrature_number, const Isize destination_offset) const {
     // Coalesced-memory performance contract: warp-aligned ThreadPerElement keeps face_array loads coalesced.
-    static_assert(ThreadPerElement >= 32 && (ThreadPerElement % 32) == 0,
-                  "SharedFaceStaging::load assumes warp-aligned ThreadPerElement.");
+    static_assert(ThreadPerElement >= 32 && std::has_single_bit(static_cast<Usize>(ThreadPerElement)),
+                  makeStaticAssertMessage(
+                      "SharedFaceStaging::load requires power-of-two warp-aligned ThreadPerElement (>= 32, got ",
+                      ThreadPerElement, ")."));
     const Isize local_id = static_cast<Isize>(work_item.item_.get_local_id(0));
     const Isize load_local_element = local_id / ThreadPerElement;
     const Isize load_lane = local_id % ThreadPerElement;

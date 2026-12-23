@@ -1955,11 +1955,13 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::up
       Device::SharedFaceStaging<Real, WorkGroup::kElementBlock,
                                 (SimulationControl::kConservedVariableNumber + VolumeElementTrait::kDimension) *
                                     VolumeElementTrait::kMaxAdjacencyQuadratureNumber>;
-  constexpr bool kStageFace =
-      Device::canStageFaceInShared<2 * SharedVolume::kBufferBytes + SharedFaceProjection::kBufferBytes,
-                                   SharedFace::kBufferBytes, VolumeElementTrait::kMaxAdjacencyQuadratureNumber>();
-  static_assert(2 * SharedVolume::kBufferBytes + SharedFaceProjection::kBufferBytes <= kDeviceMaxSharedMemoryBytes,
-                "Fused BR2 gradient shared memory exceeds kDeviceMaxSharedMemoryBytes.");
+  constexpr Usize kRequiredSharedBytes = 2 * SharedVolume::kBufferBytes + SharedFaceProjection::kBufferBytes;
+  constexpr bool kStageFace = Device::canStageFaceInShared<kRequiredSharedBytes, SharedFace::kBufferBytes,
+                                                           VolumeElementTrait::kMaxAdjacencyQuadratureNumber>();
+  static_assert(kRequiredSharedBytes <= kDeviceMaxSharedMemoryBytes,
+                makeStaticAssertMessage("Fused BR2 gradient shared memory (", kRequiredSharedBytes,
+                                        " bytes) exceeds kDeviceMaxSharedMemoryBytes (", kDeviceMaxSharedMemoryBytes,
+                                        " bytes)."));
   constexpr bool kUsePerElementBR2FaceMultiplier =
       VolumeElementTrait::kAdjacencyNumber < getMaxVolumeElementAdjacencyNumber<SimulationControl>();
   const Isize element_number = this->number_;

@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <numeric>
 #include <span>
 #include <string>
 #include <string_view>
@@ -139,12 +140,12 @@ struct TerminalPalette {
     const RgbColor& a = (t <= 0.5) ? start : mid;
     const RgbColor& b = (t <= 0.5) ? mid : end;
     const double local = (t <= 0.5) ? (t * 2.0) : ((t - 0.5) * 2.0);
-    const std::uint8_t r = static_cast<std::uint8_t>(
-        std::clamp(std::lround(static_cast<double>(a.r_) + local * static_cast<double>(b.r_ - a.r_)), 0L, 255L));
-    const std::uint8_t g = static_cast<std::uint8_t>(
-        std::clamp(std::lround(static_cast<double>(a.g_) + local * static_cast<double>(b.g_ - a.g_)), 0L, 255L));
-    const std::uint8_t bl = static_cast<std::uint8_t>(
-        std::clamp(std::lround(static_cast<double>(a.b_) + local * static_cast<double>(b.b_ - a.b_)), 0L, 255L));
+    const std::uint8_t r = std::saturating_cast<std::uint8_t>(
+        std::lround(std::lerp(static_cast<double>(a.r_), static_cast<double>(b.r_), local)));
+    const std::uint8_t g = std::saturating_cast<std::uint8_t>(
+        std::lround(std::lerp(static_cast<double>(a.g_), static_cast<double>(b.g_), local)));
+    const std::uint8_t bl = std::saturating_cast<std::uint8_t>(
+        std::lround(std::lerp(static_cast<double>(a.b_), static_cast<double>(b.b_), local)));
     std::uint8_t ansi16 = end.ansi16_;
     if (t < 0.34) {
       ansi16 = start.ansi16_;
@@ -231,16 +232,20 @@ struct TerminalScreen {
   static constexpr std::string_view kSyncOutputEnd{"\033[?2026l"};
 
   static_assert(std::atomic<bool>::is_always_lock_free, "TerminalScreen signal flag must be lock-free");
-  static inline std::atomic<bool> alternate_screen_active{false};
-  static inline std::atomic<bool> handlers_installed{false};
+  static inline constinit std::atomic<bool> alternate_screen_active{false};
+  static inline constinit std::atomic<bool> handlers_installed{false};
 
   bool active_{false};
 
   TerminalScreen() = default;
-  TerminalScreen(const TerminalScreen&) = delete;
-  TerminalScreen& operator=(const TerminalScreen&) = delete;
-  TerminalScreen(TerminalScreen&&) = delete;
-  TerminalScreen& operator=(TerminalScreen&&) = delete;
+  TerminalScreen(const TerminalScreen&) =
+      delete ("TerminalScreen is a scoped RAII guard for the terminal screen and cannot be copied.");
+  TerminalScreen& operator=(const TerminalScreen&) =
+      delete ("TerminalScreen is a scoped RAII guard for the terminal screen and cannot be copied.");
+  TerminalScreen(TerminalScreen&&) =
+      delete ("TerminalScreen is a scoped RAII guard for the terminal screen and cannot be moved.");
+  TerminalScreen& operator=(TerminalScreen&&) =
+      delete ("TerminalScreen is a scoped RAII guard for the terminal screen and cannot be moved.");
 
   ~TerminalScreen() { this->leave(); }
 
@@ -391,8 +396,8 @@ struct BrailleCanvas {
         static_cast<std::size_t>(y / 4) * static_cast<std::size_t>(this->width_) + static_cast<std::size_t>(x / 2);
     this->cells_[index] = static_cast<std::uint8_t>(
         this->cells_[index] | kDotBits[static_cast<std::size_t>(x % 2)][static_cast<std::size_t>(y % 4)]);
-    this->color_masks_[index] =
-        static_cast<std::uint8_t>(this->color_masks_[index] | static_cast<std::uint8_t>(1U << color_index));
+    this->color_masks_[index] = static_cast<std::uint8_t>(
+        this->color_masks_[index] | static_cast<std::uint8_t>(1U << static_cast<unsigned int>(color_index)));
   }
 
   void drawVerticalSegment(const int x, const int y0, const int y1, const std::int8_t color_index) {
@@ -474,7 +479,8 @@ struct TerminalLine {
 
   [[nodiscard]] static int utf8DisplayWidth(const std::string_view text) {
     int cols = 0;
-    for (const unsigned char ch : text) {
+    for (const char raw_ch : text) {
+      const unsigned char ch = static_cast<unsigned char>(raw_ch);
       if ((ch & 0xC0U) != 0x80U) {
         cols++;
       }
@@ -507,7 +513,7 @@ struct TerminalLine {
     }
     int cols = 0;
     std::size_t idx = text.size();
-    while (idx > 0U) {
+    while (idx > 0UZ) {
       idx--;
       const unsigned char ch = static_cast<unsigned char>(text[idx]);
       if ((ch & 0xC0U) != 0x80U) {
@@ -730,10 +736,13 @@ struct TerminalBox {
       TerminalBox::appendSideEdge(this->buffer_, this->border_color_, this->color_mode_);
     }
 
-    Row(const Row&) = delete;
-    Row& operator=(const Row&) = delete;
-    Row(Row&&) = delete;
-    Row& operator=(Row&&) = delete;
+    Row(const Row&) =
+        delete ("TerminalBox::Row is a scoped RAII row guard referencing a frame buffer and cannot be copied.");
+    Row& operator=(const Row&) =
+        delete ("TerminalBox::Row is a scoped RAII row guard referencing a frame buffer and cannot be copied.");
+    Row(Row&&) = delete ("TerminalBox::Row is a scoped RAII row guard referencing a frame buffer and cannot be moved.");
+    Row& operator=(Row&&) =
+        delete ("TerminalBox::Row is a scoped RAII row guard referencing a frame buffer and cannot be moved.");
 
     ~Row() {
       this->padToEnd();

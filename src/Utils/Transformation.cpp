@@ -171,7 +171,8 @@ inline void transferToDevice(
     return;
   }
   const std::size_t size = static_cast<std::size_t>(array_host.size());
-  Scalar* array_span_host = sycl::malloc_host<Scalar>(size * static_cast<std::size_t>(Layout::kElementStride), queue);
+  Scalar* array_span_host = sycl::aligned_alloc_host<Scalar>(
+      Device::kFaceSectorAlignment<Scalar>, size * static_cast<std::size_t>(Layout::kElementStride), queue);
   const Device::FaceContiguousArrayView<Scalar, VolumeElementTrait, ComponentCount> array_view{array_span_host};
   tbb::parallel_for(
       tbb::blocked_range<Isize>(0, static_cast<Isize>(size)), [&](const tbb::blocked_range<Isize>& range) -> void {

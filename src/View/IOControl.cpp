@@ -17,9 +17,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 #include "Mesh/ReadControl.cpp"
@@ -89,39 +90,37 @@ struct ViewSolver : ViewSolverData<SimulationControl, SimulationControl::kDimens
 
   template <typename VolumeElementTrait>
   static VolumeElementViewSolver<VolumeElementTrait, SimulationControl> ViewSolver::* getVolumeElement() {
-    if constexpr (SimulationControl::kDimension == 1 && VolumeElementTrait::kElementType == ElementEnum::Line) {
+    using enum ElementEnum;
+    if constexpr (SimulationControl::kDimension == 1 && VolumeElementTrait::kElementType == Line) {
       return &ViewSolver::line_;
-    } else if constexpr (SimulationControl::kDimension == 2 &&
-                         VolumeElementTrait::kElementType == ElementEnum::Triangle) {
+    } else if constexpr (SimulationControl::kDimension == 2 && VolumeElementTrait::kElementType == Triangle) {
       return &ViewSolver::triangle_;
-    } else if constexpr (SimulationControl::kDimension == 2 &&
-                         VolumeElementTrait::kElementType == ElementEnum::Quadrangle) {
+    } else if constexpr (SimulationControl::kDimension == 2 && VolumeElementTrait::kElementType == Quadrangle) {
       return &ViewSolver::quadrangle_;
-    } else if constexpr (SimulationControl::kDimension == 3 &&
-                         VolumeElementTrait::kElementType == ElementEnum::Tetrahedron) {
+    } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Tetrahedron) {
       return &ViewSolver::tetrahedron_;
-    } else if constexpr (SimulationControl::kDimension == 3 &&
-                         VolumeElementTrait::kElementType == ElementEnum::Pyramid) {
+    } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Pyramid) {
       return &ViewSolver::pyramid_;
-    } else if constexpr (SimulationControl::kDimension == 3 &&
-                         VolumeElementTrait::kElementType == ElementEnum::Hexahedron) {
+    } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Hexahedron) {
       return &ViewSolver::hexahedron_;
+    } else {
+      static_assert(false, "Unsupported VolumeElementTrait.");
     }
   }
 
   template <typename AdjacencyElementTrait>
   static AdjacencyElementViewSolver<AdjacencyElementTrait, SimulationControl> ViewSolver::* getAdjacencyElement() {
-    if constexpr (SimulationControl::kDimension == 1 && AdjacencyElementTrait::kElementType == ElementEnum::Point) {
+    using enum ElementEnum;
+    if constexpr (SimulationControl::kDimension == 1 && AdjacencyElementTrait::kElementType == Point) {
       return &ViewSolver::point_;
-    } else if constexpr (SimulationControl::kDimension == 2 &&
-                         AdjacencyElementTrait::kElementType == ElementEnum::Line) {
+    } else if constexpr (SimulationControl::kDimension == 2 && AdjacencyElementTrait::kElementType == Line) {
       return &ViewSolver::line_;
-    } else if constexpr (SimulationControl::kDimension == 3 &&
-                         AdjacencyElementTrait::kElementType == ElementEnum::Triangle) {
+    } else if constexpr (SimulationControl::kDimension == 3 && AdjacencyElementTrait::kElementType == Triangle) {
       return &ViewSolver::triangle_;
-    } else if constexpr (SimulationControl::kDimension == 3 &&
-                         AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
+    } else if constexpr (SimulationControl::kDimension == 3 && AdjacencyElementTrait::kElementType == Quadrangle) {
       return &ViewSolver::quadrangle_;
+    } else {
+      static_assert(false, "Unsupported AdjacencyElementTrait.");
     }
   }
 
@@ -151,10 +150,10 @@ struct ViewSolver : ViewSolverData<SimulationControl, SimulationControl::kDimens
 
 template <typename SimulationControl>
 [[nodiscard]] constexpr bool isVectorViewVariable(const ViewVariableEnum variable) {
+  using enum ViewVariableEnum;
   return (SimulationControl::kDimension >= 2) &&
-         (variable == ViewVariableEnum::Velocity || variable == ViewVariableEnum::MachNumber ||
-          variable == ViewVariableEnum::HeatFlux ||
-          (variable == ViewVariableEnum::Vorticity && SimulationControl::kDimension == 3));
+         (variable == Velocity || variable == MachNumber || variable == HeatFlux ||
+          (variable == Vorticity && SimulationControl::kDimension == 3));
 }
 
 template <typename SimulationControl>
@@ -166,7 +165,7 @@ struct ViewPieceBuffer {
   Eigen::Vector<std::uint8_t, Eigen::Dynamic> element_type_;
 
   template <typename ElementTrait>
-  void resize(const Isize element_number, const std::vector<ViewVariableEnum>& variable_type) {
+  void resize(const Isize element_number, const std::span<const ViewVariableEnum> variable_type) {
     const Isize node_number = element_number * ElementTrait::kAllNodeNumber;
     const Isize vtk_node_number = element_number * ElementTrait::kVtkAllNodeNumber;
     const Isize vtk_element_number = element_number * ElementTrait::kVtkElementNumber;
@@ -175,8 +174,7 @@ struct ViewPieceBuffer {
       this->node_coordinate_.setZero();
     }
     this->node_variable_.resize(static_cast<Isize>(variable_type.size()));
-    for (Isize i = 0; std::cmp_less(i, variable_type.size()); i++) {
-      const ViewVariableEnum variable = variable_type[static_cast<Usize>(i)];
+    for (const auto [i, variable] : std::views::enumerate(variable_type)) {
       this->node_variable_(i).resize(isVectorViewVariable<SimulationControl>(variable) ? 3 * node_number : node_number);
     }
     this->element_connectivity_.resize(vtk_node_number);
@@ -211,12 +209,12 @@ struct View {
   inline void writeAdjacencyPiece(
       const AdjacencyElementMesh<AdjacencyElementTrait>& adjacency_element_mesh,
       const AdjacencyElementViewSolver<AdjacencyElementTrait, SimulationControl>& adjacency_element_view_solver,
-      const std::vector<Isize>& boundary_indices, VtuLz4Writer& writer) const;
+      std::span<const Isize> boundary_indices, VtuLz4Writer& writer) const;
 
   template <typename AdjacencyElementTrait>
   [[nodiscard]] inline Eigen::Vector<Real, SimulationControl::kDimension> computeBoundaryForce(
       const AdjacencyElementViewSolver<AdjacencyElementTrait, SimulationControl>& adjacency_element_view_solver,
-      const std::vector<Isize>& boundary_indices) const;
+      std::span<const Isize> boundary_indices) const;
 
   inline void writeVolumeView(const Mesh<SimulationControl>& mesh, const ViewSolver<SimulationControl>& view_solver,
                               const std::string& base_name, /*const*/ int step) const;
@@ -245,7 +243,7 @@ struct View {
       open_mode |= std::ios::app;
     }
     error_finout.exceptions(std::ios::failbit | std::ios::badbit);
-    error_finout.open((this->output_directory_ / "error.txt").string(), open_mode);
+    error_finout.open(this->output_directory_ / "error.txt", open_mode);
     error_finout.setf(std::ios::left, std::ios::adjustfield);
     error_finout.setf(std::ios::scientific, std::ios::floatfield);
   }

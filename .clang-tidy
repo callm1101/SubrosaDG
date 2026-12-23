@@ -22,6 +22,7 @@ Checks: >-
   -readability-function-cognitive-complexity,
   -readability-static-accessed-through-instance,
   -readability-math-missing-parentheses,
+  -readability-redundant-lambda-parameter-list,
   -readability-trailing-comma
 
 WarningsAsErrors: ''
@@ -32,6 +33,9 @@ HeaderFilterRegex: '(^|/)src/.*\.cpp$'
 FormatStyle: file
 
 CheckOptions:
+  bugprone-exception-escape.CheckMain: false
+  bugprone-reserved-identifier.AllowedIdentifiers: '^__SYCLKernel$;^_ZTS.*;^__u[0-9]+$'
+
   readability-identifier-naming.MacroDefinitionCase: UPPER_CASE
   readability-identifier-naming.MacroDefinitionIgnoredRegexp: '^SUBROSA_DG_([A-Z0-9]+_)*CPP_$'
 
@@ -50,6 +54,7 @@ CheckOptions:
   readability-identifier-naming.TypedefCase: CamelCase
 
   readability-identifier-naming.FunctionCase: camelBack
+  readability-identifier-naming.FunctionIgnoredRegexp: '^_ZTS.*$'
 
   readability-identifier-naming.GlobalConstantCase: CamelCase
   readability-identifier-naming.GlobalConstantPrefix: k
@@ -62,3 +67,4 @@ CheckOptions:
 
   readability-identifier-naming.ParameterCase: lower_case
   readability-identifier-naming.VariableCase: lower_case
+  readability-identifier-naming.VariableIgnoredRegexp: '^(__SYCLKernel|__u[0-9]+)$'

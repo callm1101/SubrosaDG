@@ -89,7 +89,7 @@ struct VolumeElementBasisFunction : ElementBasisFunction<VolumeElementTrait> {
   std::vector<double> getVolumeElementPerAdjacencyBasisFunction(
       const Eigen::Matrix<Real, VolumeElementTrait::kDimension, AdjacencyElementTrait::kBasicNodeNumber>&
           adjacency_basic_node_coordinate) {
-    const auto& [local_coordinate, weights] =
+    const auto& [local_coordinate, _] =
         getGaussQuadrature<AdjacencyElementTrait::kElementType, AdjacencyElementTrait::kQuadratureOrder>();
     std::vector<double> basis_functions{
         getLagrangeBasisFunction<AdjacencyElementTrait::kElementType, 1>(local_coordinate, false)};
@@ -117,7 +117,7 @@ struct VolumeElementBasisFunction : ElementBasisFunction<VolumeElementTrait> {
   }
 
   VolumeElementBasisFunction() {
-    const auto& [local_coordinate, weights] =
+    const auto& [local_coordinate, _] =
         getGaussQuadrature<VolumeElementTrait::kElementType, VolumeElementTrait::kQuadratureOrder>();
     std::vector<double> nodal_basis_functions{
         getLagrangeBasisFunction<VolumeElementTrait::kElementType, VolumeElementTrait::kPolynomialOrder>(
@@ -216,7 +216,7 @@ struct AdjacencyElementBasisFunction : ElementBasisFunction<AdjacencyElementTrai
         }
       }
     }
-    const auto& [local_coordinate, weights] =
+    const auto& [local_coordinate, _] =
         getGaussQuadrature<AdjacencyElementTrait::kElementType, AdjacencyElementTrait::kQuadratureOrder>();
     std::vector<double> nodal_basis_functions{
         getLagrangeBasisFunction<AdjacencyElementTrait::kElementType, AdjacencyElementTrait::kPolynomialOrder>(

@@ -20,11 +20,13 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <flat_map>
 #include <format>
 #include <iterator>
 #include <magic_enum/magic_enum.hpp>
+#include <ranges>
+#include <span>
 #include <stdexcept>
-#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -37,18 +39,6 @@
 #include "Utils/Enum.cpp"
 
 namespace SubrosaDG {
-
-template <typename Container>
-inline std::string joinTags(const Container& tags) {
-  std::string result;
-  for (Usize i = 0; i < tags.size(); i++) {
-    if (i > 0) {
-      result += ' ';
-    }
-    result += std::to_string(tags[i]);
-  }
-  return result;
-}
 
 template <typename AdjacencyElementTrait, typename VolumeElementTrait>
 inline std::pair<Isize, Isize> getAdjacencyElementParentAndSelfSequence(const Isize adjacency_number) {
@@ -63,6 +53,8 @@ inline std::pair<Isize, Isize> getAdjacencyElementParentAndSelfSequence(const Is
     } else if constexpr (VolumeElementTrait::kElementType == ElementEnum::Pyramid) {
       return std::make_pair(adjacency_number / (VolumeElementTrait::kAdjacencyNumber - 1),
                             adjacency_number % (VolumeElementTrait::kAdjacencyNumber - 1));
+    } else {
+      static_assert(false, "Unsupported VolumeElementTrait for triangle adjacency.");
     }
   } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
     if constexpr (VolumeElementTrait::kElementType == ElementEnum::Pyramid) {
@@ -70,14 +62,18 @@ inline std::pair<Isize, Isize> getAdjacencyElementParentAndSelfSequence(const Is
     } else if constexpr (VolumeElementTrait::kElementType == ElementEnum::Hexahedron) {
       return std::make_pair(adjacency_number / VolumeElementTrait::kAdjacencyNumber,
                             adjacency_number % VolumeElementTrait::kAdjacencyNumber);
+    } else {
+      static_assert(false, "Unsupported VolumeElementTrait for quadrangle adjacency.");
     }
+  } else {
+    static_assert(false, "Unsupported AdjacencyElementTrait.");
   }
 }
 
 template <int Dimension>
 struct HilbertCurve {
   static constexpr Usize kDimension{static_cast<Usize>(Dimension)};
-  static constexpr int kBits{(Dimension == 3) ? 21 : 31};
+  static constexpr std::uint32_t kBits{(Dimension == 3) ? 21U : 31U};
   static constexpr std::uint32_t kMaxQuantizedInteger{(std::uint32_t{1} << kBits) - 1U};
   static constexpr double kMaxQuantizedCoordinate{static_cast<double>(kMaxQuantizedInteger)};
 
@@ -85,7 +81,7 @@ struct HilbertCurve {
     if constexpr (Dimension == 1) {
       return static_cast<std::uint64_t>(coordinates[0]);
     } else {
-      constexpr std::uint32_t kMaxBit{std::uint32_t{1} << (kBits - 1)};
+      constexpr std::uint32_t kMaxBit{std::uint32_t{1} << (kBits - 1U)};
       // Skilling's AxestoTranspose transforms integer grid coordinates into transposed Hilbert bits.
       for (std::uint32_t bit = kMaxBit; bit > 1U; bit >>= 1U) {
         const std::uint32_t mask = bit - 1U;
@@ -112,8 +108,8 @@ struct HilbertCurve {
         coordinates[axis] ^= gray_shift;
       }
       std::uint64_t key{0};
-      for (int bit_index = kBits - 1; bit_index >= 0; bit_index--) {
-        const std::uint32_t shift = static_cast<std::uint32_t>(bit_index);
+      for (std::uint32_t bit_index = kBits; bit_index > 0U; bit_index--) {
+        const std::uint32_t shift = bit_index - 1U;
         for (Usize axis = 0; axis < kDimension; axis++) {
           key = (key << 1U) | static_cast<std::uint64_t>((coordinates[axis] >> shift) & 1U);
         }
@@ -141,25 +137,28 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::getAdjacenc
   }
   for (Usize i = 0; i < all_adjacency_number; i++) {
     const Isize point_tag = static_cast<Isize>(adjacency_node_tags[i]);
-    if (!this->information_map_.contains(point_tag)) {
-      this->information_map_[point_tag].node_tag_[0] = point_tag;
+    const auto [entry, is_inserted] = this->information_map_.try_emplace(point_tag);
+    PerAdjacencyElementInformation<AdjacencyElementTrait>& adjacency_information = entry->second;
+    if (is_inserted) {
+      adjacency_information.node_tag_[0] = point_tag;
     } else {
-      this->information_map_[point_tag].is_recorded_ = true;
+      adjacency_information.is_recorded_ = true;
     }
     const std::pair<Isize, Isize> parent_and_self_sequence =
         getAdjacencyElementParentAndSelfSequence<AdjacencyElementTrait, VolumeElementTrait>(static_cast<Isize>(i));
     const Isize parent_gmsh_tag = static_cast<Isize>(element_tags[static_cast<Usize>(parent_and_self_sequence.first)]);
     const Usize parent_gmsh_physical_index =
         static_cast<Usize>(physical.gmsh_tag_to_element_physical_information_.at(parent_gmsh_tag).gmsh_physical_index_);
-    this->information_map_[point_tag].parent_gmsh_tag_.emplace_back(parent_gmsh_tag);
-    this->information_map_[point_tag].adjacency_sequence_.emplace_back(parent_and_self_sequence.second);
-    this->information_map_[point_tag].parent_gmsh_type_.emplace_back(VolumeElementTrait::kGmshTypeNumber);
-    if (physical.information_[parent_gmsh_physical_index - 1].interior_condition_type_ ==
-        InteriorConditionEnum::Rotate) {
-      this->information_map_[point_tag].parent_interior_condition_type_.emplace_back(InteriorConditionEnum::Rotate);
-    } else {
-      this->information_map_[point_tag].parent_interior_condition_type_.emplace_back(InteriorConditionEnum::Static);
-    }
+    const InteriorConditionEnum parent_interior_condition_type =
+        physical.information_[parent_gmsh_physical_index - 1].interior_condition_type_ == InteriorConditionEnum::Rotate
+            ? InteriorConditionEnum::Rotate
+            : InteriorConditionEnum::Static;
+    adjacency_information.parents_.push_back(AdjacencyParentRecord{
+        .gmsh_tag_ = parent_gmsh_tag,
+        .adjacency_sequence_ = parent_and_self_sequence.second,
+        .gmsh_type_ = VolumeElementTrait::kGmshTypeNumber,
+        .interior_condition_type_ = parent_interior_condition_type,
+    });
   }
 }
 
@@ -183,32 +182,35 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::getAdjacenc
   gmsh::model::mesh::getElementsByType(VolumeElementTrait::kGmshTypeNumber, element_tags, element_node_tags);
   for (Usize i = 0; i < all_adjacency_number; i++) {
     const Isize edge_tag = static_cast<Isize>(edge_tags[i]);
-    if (!this->information_map_.contains(edge_tag)) {
+    const auto [entry, is_inserted] = this->information_map_.try_emplace(edge_tag);
+    PerAdjacencyElementInformation<AdjacencyElementTrait>& adjacency_information = entry->second;
+    if (is_inserted) {
       for (Usize j = 0; j < AdjacencyElementTrait::kAllNodeNumber; j++) {
-        this->information_map_[edge_tag].node_tag_[j] =
+        adjacency_information.node_tag_[j] =
             static_cast<Isize>(adjacency_node_tags[i * AdjacencyElementTrait::kAllNodeNumber + j]);
       }
     } else {
       for (Usize j = 0; j < AdjacencyElementTrait::kAllNodeNumber; j++) {
-        this->information_map_[edge_tag].right_node_tag_[j] =
+        adjacency_information.right_node_tag_[j] =
             static_cast<Isize>(adjacency_node_tags[i * AdjacencyElementTrait::kAllNodeNumber + j]);
       }
-      this->information_map_[edge_tag].is_recorded_ = true;
+      adjacency_information.is_recorded_ = true;
     }
     const std::pair<Isize, Isize> parent_and_self_sequence =
         getAdjacencyElementParentAndSelfSequence<AdjacencyElementTrait, VolumeElementTrait>(static_cast<Isize>(i));
     const Isize parent_gmsh_tag = static_cast<Isize>(element_tags[static_cast<Usize>(parent_and_self_sequence.first)]);
     const Usize parent_gmsh_physical_index =
         static_cast<Usize>(physical.gmsh_tag_to_element_physical_information_.at(parent_gmsh_tag).gmsh_physical_index_);
-    this->information_map_[edge_tag].parent_gmsh_tag_.emplace_back(parent_gmsh_tag);
-    this->information_map_[edge_tag].adjacency_sequence_.emplace_back(parent_and_self_sequence.second);
-    this->information_map_[edge_tag].parent_gmsh_type_.emplace_back(VolumeElementTrait::kGmshTypeNumber);
-    if (physical.information_[parent_gmsh_physical_index - 1].interior_condition_type_ ==
-        InteriorConditionEnum::Rotate) {
-      this->information_map_[edge_tag].parent_interior_condition_type_.emplace_back(InteriorConditionEnum::Rotate);
-    } else {
-      this->information_map_[edge_tag].parent_interior_condition_type_.emplace_back(InteriorConditionEnum::Static);
-    }
+    const InteriorConditionEnum parent_interior_condition_type =
+        physical.information_[parent_gmsh_physical_index - 1].interior_condition_type_ == InteriorConditionEnum::Rotate
+            ? InteriorConditionEnum::Rotate
+            : InteriorConditionEnum::Static;
+    adjacency_information.parents_.push_back(AdjacencyParentRecord{
+        .gmsh_tag_ = parent_gmsh_tag,
+        .adjacency_sequence_ = parent_and_self_sequence.second,
+        .gmsh_type_ = VolumeElementTrait::kGmshTypeNumber,
+        .interior_condition_type_ = parent_interior_condition_type,
+    });
   }
 }
 
@@ -236,42 +238,45 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::getAdjacenc
   std::array<std::size_t, AdjacencyElementTrait::kBasicNodeNumber> right_basic_node_tag;
   for (Usize i = 0; i < all_adjacency_number; i++) {
     const Isize face_tag = static_cast<Isize>(face_tags[i]);
-    if (!this->information_map_.contains(face_tag)) {
+    const auto [entry, is_inserted] = this->information_map_.try_emplace(face_tag);
+    PerAdjacencyElementInformation<AdjacencyElementTrait>& adjacency_information = entry->second;
+    if (is_inserted) {
       for (Usize j = 0; j < AdjacencyElementTrait::kAllNodeNumber; j++) {
-        this->information_map_[face_tag].node_tag_[j] =
+        adjacency_information.node_tag_[j] =
             static_cast<Isize>(adjacency_node_tags[i * AdjacencyElementTrait::kAllNodeNumber + j]);
       }
     } else {
-      if (this->information_map_[face_tag].is_recorded_) [[unlikely]] {
-        throw std::runtime_error(std::format("The adjacency element with node tag {} is recorded more than twice.",
-                                             joinTags(this->information_map_[face_tag].node_tag_)));
+      if (adjacency_information.is_recorded_) [[unlikely]] {
+        throw std::runtime_error(std::format("The adjacency element with node tag {:n} is recorded more than twice.",
+                                             adjacency_information.node_tag_));
       }
       for (Usize j = 0; j < AdjacencyElementTrait::kAllNodeNumber; j++) {
-        this->information_map_[face_tag].right_node_tag_[j] =
+        adjacency_information.right_node_tag_[j] =
             static_cast<Isize>(adjacency_node_tags[i * AdjacencyElementTrait::kAllNodeNumber + j]);
       }
       for (Usize j = 0; j < AdjacencyElementTrait::kBasicNodeNumber; j++) {
         right_basic_node_tag[j] = adjacency_node_tags[i * AdjacencyElementTrait::kAllNodeNumber + j];
       }
-      this->information_map_[face_tag].right_rotation_ = static_cast<Isize>(std::distance(
-          right_basic_node_tag.begin(), std::find(right_basic_node_tag.begin(), right_basic_node_tag.end(),
-                                                  this->information_map_[face_tag].node_tag_[0])));
-      this->information_map_[face_tag].is_recorded_ = true;
+      adjacency_information.right_rotation_ = static_cast<Isize>(std::distance(
+          right_basic_node_tag.begin(),
+          std::ranges::find(right_basic_node_tag, static_cast<std::size_t>(adjacency_information.node_tag_[0]))));
+      adjacency_information.is_recorded_ = true;
     }
     const std::pair<Isize, Isize> parent_and_self_sequence =
         getAdjacencyElementParentAndSelfSequence<AdjacencyElementTrait, VolumeElementTrait>(static_cast<Isize>(i));
     const Isize parent_gmsh_tag = static_cast<Isize>(element_tags[static_cast<Usize>(parent_and_self_sequence.first)]);
     const Usize parent_gmsh_physical_index =
         static_cast<Usize>(physical.gmsh_tag_to_element_physical_information_.at(parent_gmsh_tag).gmsh_physical_index_);
-    this->information_map_[face_tag].parent_gmsh_tag_.emplace_back(parent_gmsh_tag);
-    this->information_map_[face_tag].adjacency_sequence_.emplace_back(parent_and_self_sequence.second);
-    this->information_map_[face_tag].parent_gmsh_type_.emplace_back(VolumeElementTrait::kGmshTypeNumber);
-    if (physical.information_[parent_gmsh_physical_index - 1].interior_condition_type_ ==
-        InteriorConditionEnum::Rotate) {
-      this->information_map_[face_tag].parent_interior_condition_type_.emplace_back(InteriorConditionEnum::Rotate);
-    } else {
-      this->information_map_[face_tag].parent_interior_condition_type_.emplace_back(InteriorConditionEnum::Static);
-    }
+    const InteriorConditionEnum parent_interior_condition_type =
+        physical.information_[parent_gmsh_physical_index - 1].interior_condition_type_ == InteriorConditionEnum::Rotate
+            ? InteriorConditionEnum::Rotate
+            : InteriorConditionEnum::Static;
+    adjacency_information.parents_.push_back(AdjacencyParentRecord{
+        .gmsh_tag_ = parent_gmsh_tag,
+        .adjacency_sequence_ = parent_and_self_sequence.second,
+        .gmsh_type_ = VolumeElementTrait::kGmshTypeNumber,
+        .interior_condition_type_ = parent_interior_condition_type,
+    });
   }
 }
 
@@ -296,11 +301,7 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::fixAdjacenc
         this->information_map_[node_tag.second];
     master_information.is_recorded_ = true;
     master_information.right_node_tag_ = slave_information.node_tag_;
-    master_information.parent_gmsh_tag_.emplace_back(slave_information.parent_gmsh_tag_[0]);
-    master_information.adjacency_sequence_.emplace_back(slave_information.adjacency_sequence_[0]);
-    master_information.parent_gmsh_type_.emplace_back(slave_information.parent_gmsh_type_[0]);
-    master_information.parent_interior_condition_type_.emplace_back(
-        slave_information.parent_interior_condition_type_[0]);
+    master_information.parents_.push_back(slave_information.parents_[0]);
     this->information_map_.erase(node_tag.second);
   }
 }
@@ -318,10 +319,10 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::fixAdjacenc
     gmsh::model::getEntitiesForPhysicalGroup(AdjacencyElementTrait::kDimension, i + 1, entity_tags);
     std::vector<int> entity_tags_master;
     gmsh::model::mesh::getPeriodic(AdjacencyElementTrait::kDimension, entity_tags, entity_tags_master);
-    std::unordered_map<int, int> periodic_entity_tag_map;
-    for (Usize j = 0; j < entity_tags.size(); j++) {
-      if (entity_tags[j] != entity_tags_master[j]) {
-        periodic_entity_tag_map[entity_tags[j]] = entity_tags_master[j];
+    std::flat_map<int, int> periodic_entity_tag_map;
+    for (const auto [entity_tag, entity_tag_master] : std::views::zip(entity_tags, entity_tags_master)) {
+      if (entity_tag != entity_tag_master) {
+        periodic_entity_tag_map.emplace(entity_tag, entity_tag_master);
       }
     }
     for (const auto [entity_tag, entity_tag_master] : periodic_entity_tag_map) {
@@ -338,10 +339,7 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::fixAdjacenc
       std::vector<double> affine_transform;
       gmsh::model::mesh::getPeriodicNodes(AdjacencyElementTrait::kDimension, entity_tag, tag_master, node_tags,
                                           node_tags_master, affine_transform);
-      std::unordered_map<std::size_t, std::size_t> node_tags_map;
-      for (Usize j = 0; j < node_tags.size(); j++) {
-        node_tags_map[node_tags_master[j]] = node_tags[j];
-      }
+      const std::flat_map<std::size_t, std::size_t> node_tags_map{std::move(node_tags_master), std::move(node_tags)};
       const Usize element_number = static_cast<Usize>(element_tags_master.size());
       std::vector<std::size_t> basic_node_tags_master(element_number * AdjacencyElementTrait::kBasicNodeNumber);
       std::vector<std::size_t> basic_node_tags(element_number * AdjacencyElementTrait::kBasicNodeNumber);
@@ -358,20 +356,16 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::fixAdjacenc
       std::vector<std::size_t> edge_tags;
       std::vector<int> edge_orientations;
       gmsh::model::mesh::getEdges(basic_node_tags, edge_tags, edge_orientations);
-      for (Usize j = 0; j < element_number; j++) {
-        const Isize edge_tag_master = static_cast<Isize>(edge_tags_master[j]);
-        const Isize edge_tag = static_cast<Isize>(edge_tags[j]);
+      for (const auto [raw_edge_tag_master, raw_edge_tag] : std::views::zip(edge_tags_master, edge_tags)) {
+        const Isize edge_tag_master = static_cast<Isize>(raw_edge_tag_master);
+        const Isize edge_tag = static_cast<Isize>(raw_edge_tag);
         PerAdjacencyElementInformation<AdjacencyElementTrait>& master_information =
             this->information_map_.at(edge_tag_master);
         const PerAdjacencyElementInformation<AdjacencyElementTrait>& slave_information =
             this->information_map_.at(edge_tag);
         master_information.is_recorded_ = true;
         master_information.right_node_tag_ = slave_information.node_tag_;
-        master_information.parent_gmsh_tag_.emplace_back(slave_information.parent_gmsh_tag_[0]);
-        master_information.adjacency_sequence_.emplace_back(slave_information.adjacency_sequence_[0]);
-        master_information.parent_gmsh_type_.emplace_back(slave_information.parent_gmsh_type_[0]);
-        master_information.parent_interior_condition_type_.emplace_back(
-            slave_information.parent_interior_condition_type_[0]);
+        master_information.parents_.push_back(slave_information.parents_[0]);
         this->information_map_.erase(edge_tag);
       }
     }
@@ -393,10 +387,10 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::fixAdjacenc
     gmsh::model::mesh::getPeriodic(AdjacencyElementTrait::kDimension, entity_tags, entity_tags_master);
     // NOTE: Here the entity_tags contains both master and slave entity tags, and the order is not guaranteed.
     // So we have to find the master entity (entity_tags_master) which contains only master entity tags.
-    std::unordered_map<int, int> periodic_entity_tag_map;
-    for (Usize j = 0; j < entity_tags.size(); j++) {
-      if (entity_tags[j] != entity_tags_master[j]) {
-        periodic_entity_tag_map[entity_tags[j]] = entity_tags_master[j];
+    std::flat_map<int, int> periodic_entity_tag_map;
+    for (const auto [entity_tag, entity_tag_master] : std::views::zip(entity_tags, entity_tags_master)) {
+      if (entity_tag != entity_tag_master) {
+        periodic_entity_tag_map.emplace(entity_tag, entity_tag_master);
       }
     }
     for (const auto [entity_tag, entity_tag_master] : periodic_entity_tag_map) {
@@ -413,10 +407,7 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::fixAdjacenc
       std::vector<double> affine_transform;
       gmsh::model::mesh::getPeriodicNodes(AdjacencyElementTrait::kDimension, entity_tag, tag_master, node_tags,
                                           node_tags_master, affine_transform);
-      std::unordered_map<std::size_t, std::size_t> node_tags_map;
-      for (Usize j = 0; j < node_tags.size(); j++) {
-        node_tags_map[node_tags_master[j]] = node_tags[j];
-      }
+      const std::flat_map<std::size_t, std::size_t> node_tags_map{std::move(node_tags_master), std::move(node_tags)};
       const Usize element_number = static_cast<Usize>(element_tags_master.size());
       std::vector<std::size_t> basic_node_tags_master(element_number * AdjacencyElementTrait::kBasicNodeNumber);
       std::vector<std::size_t> basic_node_tags(element_number * AdjacencyElementTrait::kBasicNodeNumber);
@@ -435,9 +426,9 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::fixAdjacenc
       std::vector<int> face_orientations;
       gmsh::model::mesh::getFaces(AdjacencyElementTrait::kBasicNodeNumber, basic_node_tags, face_tags,
                                   face_orientations);
-      for (Usize j = 0; j < element_number; j++) {
-        const Isize face_tag_master = static_cast<Isize>(face_tags_master[j]);
-        const Isize face_tag = static_cast<Isize>(face_tags[j]);
+      for (const auto [raw_face_tag_master, raw_face_tag] : std::views::zip(face_tags_master, face_tags)) {
+        const Isize face_tag_master = static_cast<Isize>(raw_face_tag_master);
+        const Isize face_tag = static_cast<Isize>(raw_face_tag);
         PerAdjacencyElementInformation<AdjacencyElementTrait>& master_information =
             this->information_map_.at(face_tag_master);
         const PerAdjacencyElementInformation<AdjacencyElementTrait>& slave_information =
@@ -446,16 +437,11 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::fixAdjacenc
         master_information.right_node_tag_ = slave_information.node_tag_;
         const Isize mapped_first_node_tag =
             static_cast<Isize>(node_tags_map.at(static_cast<std::size_t>(master_information.node_tag_[0])));
-        master_information.right_rotation_ = static_cast<Isize>(
-            std::distance(slave_information.node_tag_.begin(),
-                          std::find(slave_information.node_tag_.begin(),
-                                    slave_information.node_tag_.begin() + AdjacencyElementTrait::kBasicNodeNumber,
-                                    mapped_first_node_tag)));
-        master_information.parent_gmsh_tag_.emplace_back(slave_information.parent_gmsh_tag_[0]);
-        master_information.adjacency_sequence_.emplace_back(slave_information.adjacency_sequence_[0]);
-        master_information.parent_gmsh_type_.emplace_back(slave_information.parent_gmsh_type_[0]);
-        master_information.parent_interior_condition_type_.emplace_back(
-            slave_information.parent_interior_condition_type_[0]);
+        const std::span<const Isize, AdjacencyElementTrait::kBasicNodeNumber> slave_basic_node_tag{
+            slave_information.node_tag_.data(), AdjacencyElementTrait::kBasicNodeNumber};
+        master_information.right_rotation_ = static_cast<Isize>(std::distance(
+            slave_basic_node_tag.begin(), std::ranges::find(slave_basic_node_tag, mapped_first_node_tag)));
+        master_information.parents_.push_back(slave_information.parents_[0]);
         this->information_map_.erase(face_tag);
       }
     }
@@ -500,19 +486,19 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::getAdjacenc
   this->fixAdjacencyElementInformationMap(physical);
   for (const auto& [adjacency_tag, per_adjacency_element_information] : this->information_map_) {
     if (per_adjacency_element_information.is_recorded_) {
-      if (per_adjacency_element_information.parent_interior_condition_type_[0] == InteriorConditionEnum::Static &&
-          per_adjacency_element_information.parent_interior_condition_type_[1] == InteriorConditionEnum::Static) {
+      if (per_adjacency_element_information.parents_[0].interior_condition_type_ == InteriorConditionEnum::Static &&
+          per_adjacency_element_information.parents_[1].interior_condition_type_ == InteriorConditionEnum::Static) {
         this->interior_static_tag_.emplace_back(adjacency_tag);
-      } else if (per_adjacency_element_information.parent_interior_condition_type_[0] ==
+      } else if (per_adjacency_element_information.parents_[0].interior_condition_type_ ==
                      InteriorConditionEnum::Rotate &&
-                 per_adjacency_element_information.parent_interior_condition_type_[1] ==
+                 per_adjacency_element_information.parents_[1].interior_condition_type_ ==
                      InteriorConditionEnum::Rotate) {
         this->interior_rotate_tag_.emplace_back(adjacency_tag);
       } else {
         this->interface_tag_.emplace_back(adjacency_tag);
       }
     } else {
-      if (per_adjacency_element_information.parent_interior_condition_type_[0] == InteriorConditionEnum::Static) {
+      if (per_adjacency_element_information.parents_[0].interior_condition_type_ == InteriorConditionEnum::Static) {
         this->boundary_static_tag_.emplace_back(adjacency_tag);
       } else {
         this->boundary_rotate_tag_.emplace_back(adjacency_tag);
@@ -527,13 +513,13 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::sortAdjacen
   const auto get_interior_sort_key = [&](const Isize tag) -> std::array<Isize, 4> {
     const PerAdjacencyElementInformation<AdjacencyElementTrait>& adjacency_element_information =
         this->information_map_.at(tag);
+    const AdjacencyParentRecord& left_parent = adjacency_element_information.parents_[0];
+    const AdjacencyParentRecord& right_parent = adjacency_element_information.parents_[1];
     return {
-        adjacency_element_information.parent_gmsh_type_[0],
-        adjacency_element_information.adjacency_sequence_[0],
-        physical.gmsh_tag_to_element_physical_information_.at(adjacency_element_information.parent_gmsh_tag_[0])
-            .element_index_,
-        physical.gmsh_tag_to_element_physical_information_.at(adjacency_element_information.parent_gmsh_tag_[1])
-            .element_index_,
+        left_parent.gmsh_type_,
+        left_parent.adjacency_sequence_,
+        physical.gmsh_tag_to_element_physical_information_.at(left_parent.gmsh_tag_).element_index_,
+        physical.gmsh_tag_to_element_physical_information_.at(right_parent.gmsh_tag_).element_index_,
     };
   };
   std::ranges::sort(this->interior_static_tag_, {}, get_interior_sort_key);
@@ -552,38 +538,35 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::sortAdjacen
       }
       node_tag_element_map[node_tag] = static_cast<Isize>(element_tags[i]);
     }
-    const auto resolve_boundary_gmsh_tag = [&](const std::vector<Isize>& boundary_tags) -> void {
-      for (const Isize boundary_tag : boundary_tags) {
-        PerAdjacencyElementInformation<AdjacencyElementTrait>& adjacency_element_information =
-            this->information_map_.at(boundary_tag);
-        unordered_array<Isize, AdjacencyElementTrait::kBasicNodeNumber> node_tag;
-        for (Isize j = 0; j < AdjacencyElementTrait::kBasicNodeNumber; j++) {
-          node_tag[static_cast<Usize>(j)] = adjacency_element_information.node_tag_[static_cast<Usize>(j)];
-        }
-        try {
-          adjacency_element_information.gmsh_tag_ = node_tag_element_map.at(node_tag);
-        } catch (const std::out_of_range& error) {
-          throw std::runtime_error(
-              std::format("Cannot find adjacency element with node tag: {}. Check your physical group definition or "
-                          "computational mesh type.",
-                          joinTags(node_tag)));
-        }
+    for (const Isize boundary_tag : std::views::concat(this->boundary_static_tag_, this->boundary_rotate_tag_)) {
+      PerAdjacencyElementInformation<AdjacencyElementTrait>& adjacency_element_information =
+          this->information_map_.at(boundary_tag);
+      unordered_array<Isize, AdjacencyElementTrait::kBasicNodeNumber> node_tag;
+      for (Isize j = 0; j < AdjacencyElementTrait::kBasicNodeNumber; j++) {
+        node_tag[static_cast<Usize>(j)] = adjacency_element_information.node_tag_[static_cast<Usize>(j)];
       }
-    };
-    resolve_boundary_gmsh_tag(this->boundary_static_tag_);
-    resolve_boundary_gmsh_tag(this->boundary_rotate_tag_);
+      try {
+        adjacency_element_information.gmsh_tag_ = node_tag_element_map.at(node_tag);
+      } catch (const std::out_of_range& error) {
+        throw std::runtime_error(
+            std::format("Cannot find adjacency element with node tag: {:n}. Check your physical group definition or "
+                        "computational mesh type.",
+                        node_tag));
+      }
+    }
     const auto get_boundary_sort_key = [&](const Isize tag) -> std::array<Isize, 4> {
       const PerAdjacencyElementInformation<AdjacencyElementTrait>& adjacency_element_information =
           this->information_map_.at(tag);
       const Usize gmsh_physical_index = static_cast<Usize>(
           physical.gmsh_tag_to_element_physical_information_.at(adjacency_element_information.gmsh_tag_)
               .gmsh_physical_index_);
+      const AdjacencyParentRecord& left_parent = adjacency_element_information.parents_[0];
       return {
-          static_cast<Isize>(physical.information_[gmsh_physical_index - 1].boundary_condition_type_),
-          adjacency_element_information.parent_gmsh_type_[0],
-          adjacency_element_information.adjacency_sequence_[0],
-          physical.gmsh_tag_to_element_physical_information_.at(adjacency_element_information.parent_gmsh_tag_[0])
-              .element_index_,
+          static_cast<Isize>(
+              std::to_underlying(physical.information_[gmsh_physical_index - 1].boundary_condition_type_)),
+          left_parent.gmsh_type_,
+          left_parent.adjacency_sequence_,
+          physical.gmsh_tag_to_element_physical_information_.at(left_parent.gmsh_tag_).element_index_,
       };
     };
     std::ranges::sort(this->boundary_static_tag_, {}, get_boundary_sort_key);
@@ -593,18 +576,16 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::sortAdjacen
   const auto get_interface_sort_key = [&](const Isize tag) -> std::array<Isize, 4> {
     const PerAdjacencyElementInformation<AdjacencyElementTrait>& adjacency_element_information =
         this->information_map_.at(tag);
-    const Usize static_parent =
-        adjacency_element_information.parent_interior_condition_type_[0] == InteriorConditionEnum::Static ? 0 : 1;
-    const Usize rotate_parent = 1 - static_parent;
+    const Usize static_parent_index =
+        adjacency_element_information.parents_[0].interior_condition_type_ == InteriorConditionEnum::Static ? 0U : 1U;
+    const Usize rotate_parent_index = 1U - static_parent_index;
+    const AdjacencyParentRecord& static_parent = adjacency_element_information.parents_[static_parent_index];
+    const AdjacencyParentRecord& rotate_parent = adjacency_element_information.parents_[rotate_parent_index];
     return {
-        adjacency_element_information.parent_gmsh_type_[static_parent],
-        adjacency_element_information.adjacency_sequence_[static_parent],
-        physical.gmsh_tag_to_element_physical_information_
-            .at(adjacency_element_information.parent_gmsh_tag_[static_parent])
-            .element_index_,
-        physical.gmsh_tag_to_element_physical_information_
-            .at(adjacency_element_information.parent_gmsh_tag_[rotate_parent])
-            .element_index_,
+        static_parent.gmsh_type_,
+        static_parent.adjacency_sequence_,
+        physical.gmsh_tag_to_element_physical_information_.at(static_parent.gmsh_tag_).element_index_,
+        physical.gmsh_tag_to_element_physical_information_.at(rotate_parent.gmsh_tag_).element_index_,
     };
   };
   std::ranges::sort(this->interface_tag_, {}, get_interface_sort_key);
@@ -612,8 +593,8 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::sortAdjacen
 
 template <typename VolumeElementTrait>
 inline void VolumeElementMesh<VolumeElementTrait>::reorderVolumeElementIndicesByHilbert(
-    std::vector<std::size_t>& source_indices, const std::vector<std::size_t>& element_tags,
-    const std::vector<std::size_t>& node_tags,
+    std::vector<std::size_t>& source_indices, const std::span<const std::size_t> element_tags,
+    const std::span<const std::size_t> node_tags,
     const Eigen::Matrix<Real, VolumeElementTrait::kDimension, Eigen::Dynamic>& node_coordinate) {
   if (source_indices.size() <= 1) {
     return;
@@ -697,13 +678,9 @@ inline void VolumeElementMesh<VolumeElementTrait>::getVolumeElementMesh(
   this->rotate_number_ = static_cast<Isize>(rotate_element_index.size());
   this->node_coordinate_initial_.resize(this->rotate_number_);
   this->jacobian_transpose_inverse_multiply_determinant_and_weight_initial_.resize(this->rotate_number_);
-  std::size_t source_element_index;
-  for (Isize i = 0; i < this->number_; i++) {
-    if (i < this->static_number_) {
-      source_element_index = static_element_index[static_cast<Usize>(i)];
-    } else {
-      source_element_index = rotate_element_index[static_cast<Usize>(i - this->static_number_)];
-    }
+  for (const auto [index, source_element_index] :
+       std::views::enumerate(std::views::concat(static_element_index, rotate_element_index))) {
+    const Isize i = static_cast<Isize>(index);
     const Isize gmsh_tag = static_cast<Isize>(element_tags[source_element_index]);
     physical.gmsh_tag_to_element_physical_information_[gmsh_tag].element_index_ = i;
     for (Isize j = 0; j < VolumeElementTrait::kAllNodeNumber; j++) {
@@ -731,15 +708,11 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::getAdjacencyElementInte
   std::vector<std::size_t> interior_gmsh_tag(static_cast<Usize>(this->interior_number_));
   std::vector<std::size_t> interior_node_tag(
       static_cast<Usize>(this->interior_number_ * AdjacencyElementTrait::kAllNodeNumber));
-  Isize interior_tag;
-  for (Isize i = 0; i < this->interior_number_; i++) {
+  for (const auto [index, interior_tag] :
+       std::views::enumerate(std::views::concat(adjacency_element_mesh_supplemental.interior_static_tag_,
+                                                adjacency_element_mesh_supplemental.interior_rotate_tag_))) {
+    const Isize i = static_cast<Isize>(index);
     const Isize element_index = i;
-    if (i < this->interior_static_number_) {
-      interior_tag = adjacency_element_mesh_supplemental.interior_static_tag_[static_cast<Usize>(i)];
-    } else {
-      interior_tag = adjacency_element_mesh_supplemental
-                         .interior_rotate_tag_[static_cast<Usize>(i - this->interior_static_number_)];
-    }
     interior_gmsh_tag[static_cast<Usize>(i)] = max_tag + static_cast<std::size_t>(i) + 1;
     const PerAdjacencyElementInformation<AdjacencyElementTrait>& adjacency_element_information =
         adjacency_element_mesh_supplemental.information_map_.at(interior_tag);
@@ -751,16 +724,16 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::getAdjacencyElementInte
           static_cast<std::size_t>(adjacency_element_information.node_tag_[static_cast<Usize>(j)]);
     }
     this->adjacency_right_rotation_(element_index) = adjacency_element_information.right_rotation_;
-    this->left_parent_(element_index) = {.index_ = physical.gmsh_tag_to_element_physical_information_
-                                                       .at(adjacency_element_information.parent_gmsh_tag_[0])
-                                                       .element_index_,
-                                         .adjacency_sequence_ = adjacency_element_information.adjacency_sequence_[0],
-                                         .gmsh_type_ = adjacency_element_information.parent_gmsh_type_[0]};
-    this->right_parent_(element_index) = {.index_ = physical.gmsh_tag_to_element_physical_information_
-                                                        .at(adjacency_element_information.parent_gmsh_tag_[1])
-                                                        .element_index_,
-                                          .adjacency_sequence_ = adjacency_element_information.adjacency_sequence_[1],
-                                          .gmsh_type_ = adjacency_element_information.parent_gmsh_type_[1]};
+    const AdjacencyParentRecord& left_parent = adjacency_element_information.parents_[0];
+    const AdjacencyParentRecord& right_parent = adjacency_element_information.parents_[1];
+    this->left_parent_(element_index) = {
+        .index_ = physical.gmsh_tag_to_element_physical_information_.at(left_parent.gmsh_tag_).element_index_,
+        .adjacency_sequence_ = left_parent.adjacency_sequence_,
+        .gmsh_type_ = left_parent.gmsh_type_};
+    this->right_parent_(element_index) = {
+        .index_ = physical.gmsh_tag_to_element_physical_information_.at(right_parent.gmsh_tag_).element_index_,
+        .adjacency_sequence_ = right_parent.adjacency_sequence_,
+        .gmsh_type_ = right_parent.gmsh_type_};
     this->node_coordinate_initial_(element_index) = this->node_coordinate_(element_index);
   }
   gmsh::model::mesh::addElementsByType(entity_tag, AdjacencyElementTrait::kGmshTypeNumber, interior_gmsh_tag,
@@ -772,15 +745,11 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::getAdjacencyElementBoun
     const Eigen::Matrix<Real, AdjacencyElementTrait::kDimension + 1, Eigen::Dynamic>& node_coordinate,
     const AdjacencyElementMeshSupplemental<AdjacencyElementTrait>& adjacency_element_mesh_supplemental,
     MeshPhysical& physical) {
-  Isize boundary_tag;
-  for (Isize i = 0; i < this->boundary_number_; i++) {
+  for (const auto [index, boundary_tag] :
+       std::views::enumerate(std::views::concat(adjacency_element_mesh_supplemental.boundary_static_tag_,
+                                                adjacency_element_mesh_supplemental.boundary_rotate_tag_))) {
+    const Isize i = static_cast<Isize>(index);
     const Isize element_index = i + this->interior_number_;
-    if (i < this->boundary_static_number_) {
-      boundary_tag = adjacency_element_mesh_supplemental.boundary_static_tag_[static_cast<Usize>(i)];
-    } else {
-      boundary_tag = adjacency_element_mesh_supplemental
-                         .boundary_rotate_tag_[static_cast<Usize>(i - this->boundary_static_number_)];
-    }
     const PerAdjacencyElementInformation<AdjacencyElementTrait>& adjacency_element_information =
         adjacency_element_mesh_supplemental.information_map_.at(boundary_tag);
     for (Isize j = 0; j < AdjacencyElementTrait::kAllNodeNumber; j++) {
@@ -799,11 +768,11 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::getAdjacencyElementBoun
           .template getBoundaryIndex<AdjacencyElementTrait::kElementType>()
           .emplace_back(i);
     }
-    this->left_parent_(element_index) = {.index_ = physical.gmsh_tag_to_element_physical_information_
-                                                       .at(adjacency_element_information.parent_gmsh_tag_[0])
-                                                       .element_index_,
-                                         .adjacency_sequence_ = adjacency_element_information.adjacency_sequence_[0],
-                                         .gmsh_type_ = adjacency_element_information.parent_gmsh_type_[0]};
+    const AdjacencyParentRecord& left_parent = adjacency_element_information.parents_[0];
+    this->left_parent_(element_index) = {
+        .index_ = physical.gmsh_tag_to_element_physical_information_.at(left_parent.gmsh_tag_).element_index_,
+        .adjacency_sequence_ = left_parent.adjacency_sequence_,
+        .gmsh_type_ = left_parent.gmsh_type_};
     this->node_coordinate_initial_(element_index) = this->node_coordinate_(element_index);
   }
 }
@@ -823,13 +792,13 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::getAdjacencyElementInte
     const PerAdjacencyElementInformation<AdjacencyElementTrait>& adjacency_element_information =
         adjacency_element_mesh_supplemental.information_map_.at(
             adjacency_element_mesh_supplemental.interface_tag_[static_cast<Usize>(i)]);
-    for (Usize parent = 0; parent < 2; parent++) {
-      const bool is_static =
-          adjacency_element_information.parent_interior_condition_type_[parent] == InteriorConditionEnum::Static;
+    for (const auto [parent, parent_record] : std::views::enumerate(adjacency_element_information.parents_)) {
+      const bool is_static = parent_record.interior_condition_type_ == InteriorConditionEnum::Static;
       const Isize interface_local_index = i + (is_static ? 0 : this->interface_number_);
       const Isize element_index = this->interior_number_ + this->boundary_number_ + interface_local_index;
       interface_gmsh_tag[static_cast<Usize>(interface_local_index)] =
-          max_tag + static_cast<std::size_t>(i) + 1 + parent * static_cast<std::size_t>(this->interface_number_);
+          max_tag + static_cast<std::size_t>(i) + 1UZ +
+          static_cast<std::size_t>(parent) * static_cast<std::size_t>(this->interface_number_);
       this->boundary_condition_type_(element_index) =
           is_static ? BoundaryConditionEnum::InterfaceStatic : BoundaryConditionEnum::InterfaceRotate;
       const std::array<Isize, AdjacencyElementTrait::kAllNodeNumber>& parent_node_tag =
@@ -842,11 +811,9 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::getAdjacencyElementInte
             static_cast<std::size_t>(node_tag);
       }
       this->left_parent_(element_index) = {
-          .index_ = physical.gmsh_tag_to_element_physical_information_
-                        .at(adjacency_element_information.parent_gmsh_tag_[parent])
-                        .element_index_,
-          .adjacency_sequence_ = adjacency_element_information.adjacency_sequence_[parent],
-          .gmsh_type_ = adjacency_element_information.parent_gmsh_type_[parent]};
+          .index_ = physical.gmsh_tag_to_element_physical_information_.at(parent_record.gmsh_tag_).element_index_,
+          .adjacency_sequence_ = parent_record.adjacency_sequence_,
+          .gmsh_type_ = parent_record.gmsh_type_};
       this->node_coordinate_initial_(element_index) = this->node_coordinate_(element_index);
     }
   }

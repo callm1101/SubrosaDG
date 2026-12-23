@@ -19,9 +19,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <format>
+#include <inplace_vector>
 #include <iterator>
 #include <map>
+#include <ranges>
 #include <stdexcept>
 #include <sycl/sycl.hpp>
 #include <unordered_map>
@@ -60,35 +63,32 @@ template <int PointNumber>
   }
 
   // Build the lower and upper chains of the 2D convex hull in counter-clockwise order.
-  std::array<Eigen::Vector<Real, 2>, 2 * PointNumber> hull;
-  Isize hull_size = 0;
-  const auto append_hull_point = [&](const Eigen::Vector<Real, 2>& point, const Isize minimum_size) -> void {
-    while (hull_size > minimum_size) {
-      const Eigen::Vector<Real, 2> previous_edge =
-          hull[static_cast<Usize>(hull_size - 1)] - hull[static_cast<Usize>(hull_size - 2)];
-      const Eigen::Vector<Real, 2> current_edge = point - hull[static_cast<Usize>(hull_size - 1)];
+  std::inplace_vector<Eigen::Vector<Real, 2>, static_cast<std::size_t>(2 * PointNumber)> hull;
+  const auto append_hull_point = [&](const Eigen::Vector<Real, 2>& point, const std::size_t minimum_size) -> void {
+    while (hull.size() > minimum_size) {
+      const Eigen::Vector<Real, 2> previous_edge = hull[hull.size() - 1UZ] - hull[hull.size() - 2UZ];
+      const Eigen::Vector<Real, 2> current_edge = point - hull.back();
       if (cross_2d(previous_edge, current_edge) > 0.0_r) {
         break;
       }
-      hull_size--;
+      hull.pop_back();
     }
-    hull[static_cast<Usize>(hull_size)] = point;
-    hull_size++;
+    hull.push_back(point);
   };
   for (Isize i = 0; i < point_number; i++) {
-    append_hull_point(sorted_point[static_cast<Usize>(i)], 1);
+    append_hull_point(sorted_point[static_cast<Usize>(i)], 1UZ);
   }
-  const Isize lower_size = hull_size;
+  const std::size_t lower_size = hull.size();
   for (Isize i = point_number - 2; i >= 0; i--) {
     append_hull_point(sorted_point[static_cast<Usize>(i)], lower_size);
   }
-  hull_size--;
+  hull.pop_back();
 
-  bool contains_origin = hull_size >= 3;
+  bool contains_origin = hull.size() >= 3UZ;
   Real minimum_distance_squared = kRealMax;
-  for (Isize i = 0; i < hull_size; i++) {
-    const Eigen::Vector<Real, 2>& vertex = hull[static_cast<Usize>(i)];
-    const Eigen::Vector<Real, 2> edge = hull[static_cast<Usize>((i + 1) % hull_size)] - vertex;
+  for (std::size_t i = 0UZ; i < hull.size(); i++) {
+    const Eigen::Vector<Real, 2>& vertex = hull[i];
+    const Eigen::Vector<Real, 2> edge = hull[(i + 1UZ) % hull.size()] - vertex;
     contains_origin = contains_origin && cross_2d(edge, -vertex) >= 0.0_r;
     const Real projection_parameter = std::clamp(-vertex.dot(edge) / edge.squaredNorm(), 0.0_r, 1.0_r);
     minimum_distance_squared = std::min(minimum_distance_squared, (vertex + projection_parameter * edge).squaredNorm());
@@ -113,16 +113,16 @@ inline void AdjacencyElementInterfaceCandidateCache<AdjacencyElementTrait>::comp
   }
   std::ranges::sort(control_theta);
   Real max_gap = (control_theta[0] + 2.0_r * kPi) - control_theta[PointNumber - 1];
-  Usize max_gap_index = PointNumber - 1;
-  for (Usize k = 0; k + 1 < PointNumber; k++) {
-    const Real gap = control_theta[k + 1] - control_theta[k];
+  Real start_theta = control_theta[0];
+  for (const auto [current_theta, next_theta] : std::views::pairwise(control_theta)) {
+    const Real gap = next_theta - current_theta;
     if (gap > max_gap) {
       max_gap = gap;
-      max_gap_index = k;
+      start_theta = next_theta;
     }
   }
   const Real half_angle = kPi - 0.5_r * max_gap;
-  theta_center = control_theta[(max_gap_index + 1) % PointNumber] + half_angle;
+  theta_center = start_theta + half_angle;
   if (theta_center > kPi) {
     theta_center -= 2.0_r * kPi;
   }
@@ -353,8 +353,9 @@ template <typename AdjacencyElementTrait>
 inline void AdjacencyElementMesh<AdjacencyElementTrait>::computeAdjacencyElementInterfaceCandidateCache(
     [[maybe_unused]] const Eigen::Vector<Real, AdjacencyElementTrait::kDimension + 1>& rotation_center,
     [[maybe_unused]] const Eigen::Vector<Real, 3>& rotation_axis) {
+  using enum ElementEnum;
   this->interface_candidate_group_.resize(2 * this->interface_number_);
-  if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Line) {
+  if constexpr (AdjacencyElementTrait::kElementType == Line) {
     const Isize interface_begin_index = this->interior_number_ + this->boundary_number_;
     this->interface_candidate_offset_.resize(3);
     this->interface_candidate_offset_ << 0, this->interface_number_, 2 * this->interface_number_;
@@ -365,7 +366,7 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::computeAdjacencyElement
       this->interface_candidate_index_(i) = interface_begin_index + this->interface_number_ + i;
       this->interface_candidate_index_(i + this->interface_number_) = interface_begin_index + i;
     }
-  } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
+  } else if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
     this->interface_cos_theta_center_.resize(2 * this->interface_number_);
     this->interface_sin_theta_center_.resize(2 * this->interface_number_);
     this->interface_cos_half_angle_.resize(2 * this->interface_number_);
@@ -383,15 +384,16 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::computeAdjacencyElement
 
 template <typename AdjacencyElementTrait>
 inline void AdjacencyElementMesh<AdjacencyElementTrait>::computeAdjacencyElementInterfaceSelectionGeometry() {
+  using enum ElementEnum;
   tbb::parallel_for(
       tbb::blocked_range<Isize>(0, 2 * this->interface_number_), [&](const tbb::blocked_range<Isize>& range) -> void {
         for (Isize i = range.begin(); i != range.end(); i++) {
           const Eigen::Matrix<Real, AdjacencyElementTrait::kDimension + 1, AdjacencyElementTrait::kBasicNodeNumber>&
               basic_node_coordinate = this->node_coordinate_(this->interior_number_ + this->boundary_number_ + i)(
                   Eigen::placeholders::all, Eigen::seqN(0, AdjacencyElementTrait::kBasicNodeNumber));
-          if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Line) {
+          if constexpr (AdjacencyElementTrait::kElementType == Line) {
             this->center_node_coordinate_(i) = basic_node_coordinate.rowwise().mean();
-          } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
+          } else if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
             Eigen::Vector<Real, AdjacencyElementTrait::kDimension + 1> vertical_vector =
                 (basic_node_coordinate.col(1) - basic_node_coordinate.col(0))
                     .cross(basic_node_coordinate.col(3) - basic_node_coordinate.col(0));
@@ -961,12 +963,13 @@ template <typename AdjacencyElementTrait>
 inline bool AdjacencyElementMesh<AdjacencyElementTrait>::computeAdjacencyElementLocalCoordinateFromGlobalCoordinate(
     const Eigen::Vector<Real, AdjacencyElementTrait::kDimension + 1>& global_coordinate,
     Eigen::Vector<Real, AdjacencyElementTrait::kDimension>& local_coordinate, const Isize element_index) const {
+  using enum ElementEnum;
   const Eigen::Matrix<Real, AdjacencyElementTrait::kDimension + 1, AdjacencyElementTrait::kAllNodeNumber>&
       node_coordinate = this->node_coordinate_(element_index);
-  if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Line) {
+  if constexpr (AdjacencyElementTrait::kElementType == Line) {
     return InterfaceInverseMap<AdjacencyElementTrait>::computeLocalCoordinate(
         node_coordinate, global_coordinate, this->lagrange_tensor_index_, local_coordinate);
-  } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
+  } else if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
     const Isize interface_local_index = element_index - this->interior_number_ - this->boundary_number_;
     return InterfaceInverseMap<AdjacencyElementTrait>::computeLocalCoordinate(
         node_coordinate, global_coordinate, this->interface_rotation_frame_,
@@ -978,13 +981,14 @@ template <typename AdjacencyElementTrait>
 inline void AdjacencyElementMesh<AdjacencyElementTrait>::evaluateAdjacencyElementBasisFunctionFromLocalCoordinate(
     const Eigen::Vector<Real, AdjacencyElementTrait::kDimension>& local_coordinate,
     Eigen::Vector<Real, AdjacencyElementTrait::kBasisFunctionNumber>& basis_function_value) const {
-  if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Line) {
+  using enum ElementEnum;
+  if constexpr (AdjacencyElementTrait::kElementType == Line) {
     std::array<Real, Lagrange<AdjacencyElementTrait::kPolynomialOrder>::kNodeNumber> basis_xi;
     Lagrange<AdjacencyElementTrait::kPolynomialOrder>::value(local_coordinate(0), basis_xi);
     for (Isize a = 0; a < AdjacencyElementTrait::kBasisFunctionNumber; a++) {
       basis_function_value(a) = basis_xi[static_cast<Usize>(this->lagrange_tensor_index_(0, a))];
     }
-  } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
+  } else if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
     std::array<Real, Lagrange<AdjacencyElementTrait::kPolynomialOrder>::kNodeNumber> basis_xi;
     std::array<Real, Lagrange<AdjacencyElementTrait::kPolynomialOrder>::kNodeNumber> basis_eta;
     Lagrange<AdjacencyElementTrait::kPolynomialOrder>::value(local_coordinate(0), basis_xi);
@@ -1004,6 +1008,7 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::resolveAdjacencyOpposit
     const Eigen::Vector<Real, AdjacencyElementTrait::kDimension + 1>& global_coordinate,
     const Isize interface_local_index, Isize& opposite_element_index,
     Eigen::Vector<Real, AdjacencyElementTrait::kBasisFunctionNumber>& basis_function_value) const {
+  using enum ElementEnum;
   Isize result_element_index = -1;
   Real minimum_distance_squared = kRealMax;
   const Isize interface_begin_index = this->interior_number_ + this->boundary_number_;
@@ -1022,7 +1027,7 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::resolveAdjacencyOpposit
   Real selection_cos_theta = 0.0_r;
   Real selection_sin_theta = 0.0_r;
   bool has_selection_angle = false;
-  if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
+  if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
     const Eigen::Vector<Real, 3> selection_offset = selection_coordinate - this->interface_rotation_frame_.center_;
     const Real selection_x = this->interface_rotation_frame_.transverse_x_.dot(selection_offset);
     const Real selection_y = this->interface_rotation_frame_.transverse_y_.dot(selection_offset);
@@ -1038,9 +1043,9 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::resolveAdjacencyOpposit
     Real distance_squared = 0.0_r;
     const Isize interface_element_index = this->interface_candidate_index_(i);
     const Isize candidate_local_index = interface_element_index - interface_begin_index;
-    if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Line) {
+    if constexpr (AdjacencyElementTrait::kElementType == Line) {
       distance_squared = (this->center_node_coordinate_(candidate_local_index) - selection_coordinate).squaredNorm();
-    } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
+    } else if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
       if (has_selection_angle &&
           this->isOutsideAngularSpan(selection_cos_theta, selection_sin_theta, candidate_local_index)) {
         continue;
@@ -1079,7 +1084,7 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::resolveAdjacencyOpposit
   for (Isize k = solve_begin; k < solve_end; k++) {
     const Isize candidate = has_fast_candidate ? result_element_index : this->interface_candidate_index_(k);
     if (!has_fast_candidate) {
-      if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
+      if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
         const Isize candidate_local_index = candidate - interface_begin_index;
         if (has_selection_angle &&
             this->isOutsideAngularSpan(selection_cos_theta, selection_sin_theta, candidate_local_index)) {
@@ -1118,12 +1123,13 @@ inline bool
 AdjacencyInterfaceLookupViewDevice<AdjacencyElementTrait>::computeAdjacencyElementLocalCoordinateFromGlobalCoordinate(
     const Device::StaticVector<Real, AdjacencyElementTrait::kDimension + 1>& global_coordinate,
     Device::StaticVector<Real, AdjacencyElementTrait::kDimension>& local_coordinate, const Isize element_index) const {
+  using enum ElementEnum;
   const Device::MatrixView<const Real, AdjacencyElementTrait::kDimension + 1, AdjacencyElementTrait::kAllNodeNumber>
       node_coordinate = this->node_coordinate_.view(element_index);
-  if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Line) {
+  if constexpr (AdjacencyElementTrait::kElementType == Line) {
     return InterfaceInverseMapDevice<AdjacencyElementTrait>::computeLocalCoordinate(
         node_coordinate, global_coordinate, this->lagrange_tensor_index_, local_coordinate);
-  } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
+  } else if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
     const Isize interface_local_index = element_index - this->interior_number_ - this->boundary_number_;
     return InterfaceInverseMapDevice<AdjacencyElementTrait>::computeLocalCoordinate(
         node_coordinate, global_coordinate, this->interface_rotation_frame_,
@@ -1154,6 +1160,7 @@ inline void AdjacencyInterfaceLookupViewDevice<AdjacencyElementTrait>::resolveAd
     const Device::StaticVector<Real, AdjacencyElementTrait::kDimension + 1>& global_coordinate,
     const Isize interface_local_index, Isize& opposite_element_index,
     Device::StaticVector<Real, AdjacencyElementTrait::kDimension>& local_coordinate) const {
+  using enum ElementEnum;
   Isize result_element_index = -1;
   Real minimum_distance_squared = kRealMax;
   const Isize interface_begin_index = this->interior_number_ + this->boundary_number_;
@@ -1179,7 +1186,7 @@ inline void AdjacencyInterfaceLookupViewDevice<AdjacencyElementTrait>::resolveAd
   Real selection_cos_theta = 0.0_r;
   Real selection_sin_theta = 0.0_r;
   bool has_selection_angle = false;
-  if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
+  if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
     Real selection_x = 0.0_r;
     Real selection_y = 0.0_r;
     for (Isize m = 0; m < 3; m++) {
@@ -1199,14 +1206,14 @@ inline void AdjacencyInterfaceLookupViewDevice<AdjacencyElementTrait>::resolveAd
     Real distance_squared = 0.0_r;
     const Isize interface_element_index = this->interface_candidate_index_(i);
     const Isize candidate_local_index = interface_element_index - interface_begin_index;
-    if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Line) {
+    if constexpr (AdjacencyElementTrait::kElementType == Line) {
       const Device::VectorView<const Real, AdjacencyElementTrait::kDimension + 1> center_node_coordinate =
           this->center_node_coordinate_.view(candidate_local_index);
       for (Isize m = 0; m < AdjacencyElementTrait::kDimension + 1; m++) {
         distance_squared += (center_node_coordinate(m) - selection_coordinate(m)) *
                             (center_node_coordinate(m) - selection_coordinate(m));
       }
-    } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
+    } else if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
       if (has_selection_angle &&
           this->isOutsideAngularSpan(selection_cos_theta, selection_sin_theta, candidate_local_index)) {
         continue;
@@ -1256,7 +1263,7 @@ inline void AdjacencyInterfaceLookupViewDevice<AdjacencyElementTrait>::resolveAd
   for (Isize k = solve_begin; k < solve_end; k++) {
     const Isize candidate = has_fast_candidate ? result_element_index : this->interface_candidate_index_(k);
     if (!has_fast_candidate) {
-      if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
+      if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
         const Isize candidate_local_index = candidate - interface_begin_index;
         if (has_selection_angle &&
             this->isOutsideAngularSpan(selection_cos_theta, selection_sin_theta, candidate_local_index)) {
@@ -1278,7 +1285,7 @@ inline void AdjacencyInterfaceLookupViewDevice<AdjacencyElementTrait>::resolveAd
     std::array<Real, Lagrange<AdjacencyElementTrait::kPolynomialOrder>::kNodeNumber> basis_xi;
     Lagrange<AdjacencyElementTrait::kPolynomialOrder>::value(candidate_local_coordinate(0), basis_xi);
     [[maybe_unused]] std::array<Real, Lagrange<AdjacencyElementTrait::kPolynomialOrder>::kNodeNumber> basis_eta;
-    if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
+    if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
       Lagrange<AdjacencyElementTrait::kPolynomialOrder>::value(candidate_local_coordinate(1), basis_eta);
     }
     const Device::MatrixView<const Real, AdjacencyElementTrait::kDimension + 1, AdjacencyElementTrait::kAllNodeNumber>

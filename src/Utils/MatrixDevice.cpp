@@ -13,9 +13,13 @@
 #ifndef SUBROSA_DG_MATRIX_DEVICE_CPP_
 #define SUBROSA_DG_MATRIX_DEVICE_CPP_
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
+#include <concepts>
 #include <cstddef>
+#include <memory>
 #include <sycl/sycl.hpp>
 #include <type_traits>
 #include <utility>
@@ -27,6 +31,9 @@
 
 namespace SubrosaDG::Device {
 
+template <typename Self, typename ScalarType>
+using CopyConst = std::conditional_t<std::is_const_v<std::remove_reference_t<Self>>, const ScalarType, ScalarType>;
+
 template <int Extent>
 struct Slice {
   Isize start_{0};
@@ -37,6 +44,8 @@ struct Slice {
 };
 
 inline constexpr int kAoSoABlockSize{4};
+static_assert(kAoSoABlockSize > 0 && std::has_single_bit(static_cast<Usize>(kAoSoABlockSize)),
+              makeStaticAssertMessage("kAoSoABlockSize (", kAoSoABlockSize, ") must be a power of two."));
 
 template <typename ScalarType, int RowCount, int ColCount = 1, LayoutEnum Layout = LayoutEnum::BlockedSoA>
 struct MatrixView;
@@ -56,7 +65,7 @@ struct MatrixView<ScalarType, RowCount, ColCount, LayoutEnum::Dense> {
 
   // Allow mutable Dense -> const Dense implicit conversion.
   template <typename OtherScalar>
-    requires(kIsConst && std::is_same_v<OtherScalar, Scalar>)
+    requires(kIsConst && std::same_as<OtherScalar, Scalar>)
   constexpr MatrixView(const MatrixView<OtherScalar, RowCount, ColCount, LayoutEnum::Dense>& other) noexcept
       : data_(other.data_) {}
 
@@ -95,16 +104,22 @@ struct MatrixView<ScalarType, RowCount, ColCount, LayoutEnum::Dense> {
   [[nodiscard]] constexpr MatrixView<ScalarType, SliceRows, SliceCols, LayoutEnum::Dense> slice(
       const Slice<SliceRows> row_slice = Slice<SliceRows>::all(),
       const Slice<SliceCols> col_slice = Slice<SliceCols>::all()) const {
-    static_assert(SliceRows <= kRows && SliceCols <= kCols, "Slice exceeds MatrixView dimensions.");
+    static_assert(SliceRows <= kRows && SliceCols <= kCols,
+                  makeStaticAssertMessage("Slice (", SliceRows, "x", SliceCols,
+                                          ") exceeds Dense MatrixView dimensions (", kRows, "x", kCols, ")."));
     static_assert(SliceCols == 1 || SliceRows == kRows,
-                  "Dense MatrixView::slice requires a single column or full-height columns.");
+                  makeStaticAssertMessage("Dense MatrixView::slice (", SliceRows, "x", SliceCols,
+                                          ") requires SliceCols == 1 or SliceRows == ", kRows, "."));
     return MatrixView<ScalarType, SliceRows, SliceCols, LayoutEnum::Dense>{this->data_ + row_slice.start_ +
                                                                            col_slice.start_ * kRows};
   }
 
   template <int NewRows, int NewCols = 1>
   [[nodiscard]] constexpr MatrixView<ScalarType, NewRows, NewCols, LayoutEnum::Dense> reshaped() const {
-    static_assert(NewRows * NewCols == kRows * kCols, "Reshaped MatrixView must preserve element count.");
+    static_assert(
+        NewRows * NewCols == kRows * kCols,
+        makeStaticAssertMessage("Reshaped MatrixView (", NewRows, "x", NewCols, " = ", NewRows * NewCols,
+                                ") must preserve element count (", kRows, "x", kCols, " = ", kRows * kCols, ")."));
     return MatrixView<ScalarType, NewRows, NewCols, LayoutEnum::Dense>{this->data_};
   }
 };
@@ -124,7 +139,7 @@ struct MatrixView<ScalarType, RowCount, ColCount, LayoutEnum::BlockedSoA> {
 
   // Allow mutable BlockedSoA -> const BlockedSoA implicit conversion.
   template <typename OtherScalar>
-    requires(kIsConst && std::is_same_v<OtherScalar, Scalar>)
+    requires(kIsConst && std::same_as<OtherScalar, Scalar>)
   constexpr MatrixView(const MatrixView<OtherScalar, RowCount, ColCount, LayoutEnum::BlockedSoA>& other) noexcept
       : data_(other.data_) {}
 
@@ -163,9 +178,12 @@ struct MatrixView<ScalarType, RowCount, ColCount, LayoutEnum::BlockedSoA> {
   [[nodiscard]] constexpr MatrixView<ScalarType, SliceRows, SliceCols, LayoutEnum::BlockedSoA> slice(
       const Slice<SliceRows> row_slice = Slice<SliceRows>::all(),
       const Slice<SliceCols> col_slice = Slice<SliceCols>::all()) const {
-    static_assert(SliceRows <= kRows && SliceCols <= kCols, "Slice exceeds MatrixView dimensions.");
+    static_assert(SliceRows <= kRows && SliceCols <= kCols,
+                  makeStaticAssertMessage("Slice (", SliceRows, "x", SliceCols,
+                                          ") exceeds BlockedSoA MatrixView dimensions (", kRows, "x", kCols, ")."));
     static_assert(SliceCols == 1 || SliceRows == kRows,
-                  "BlockedSoA MatrixView::slice requires a single column or full-height columns.");
+                  makeStaticAssertMessage("BlockedSoA MatrixView::slice (", SliceRows, "x", SliceCols,
+                                          ") requires SliceCols == 1 or SliceRows == ", kRows, "."));
     ScalarType* sliced_data = this->data_ + (row_slice.start_ + col_slice.start_ * kRows) * kAoSoABlockSize;
     return MatrixView<ScalarType, SliceRows, SliceCols, LayoutEnum::BlockedSoA>{sliced_data};
   }
@@ -195,7 +213,7 @@ struct ArrayView {
   constexpr explicit ArrayView(ScalarType* data) noexcept : data_(data) {}
 
   template <typename OtherScalar>
-    requires(kIsConst && std::is_same_v<OtherScalar, Scalar>)
+    requires(kIsConst && std::same_as<OtherScalar, Scalar>)
   constexpr ArrayView(const ArrayView<OtherScalar, RowCount, ColCount>& other) noexcept : data_(other.data_) {}
 
   [[nodiscard]] constexpr ScalarType* data() const { return this->data_; }
@@ -245,20 +263,19 @@ struct StaticMatrix {
 
   ScalarType data_[RowCount * ColCount];
 
-  [[nodiscard]] constexpr ScalarType* data() { return this->data_; }
-
-  [[nodiscard]] constexpr const ScalarType* data() const { return this->data_; }
+  template <typename Self>
+  [[nodiscard]] constexpr CopyConst<Self, ScalarType>* data(this Self&& self) {
+    return self.data_;
+  }
 
   [[nodiscard]] constexpr Isize rows() const { return kRows; }
 
   [[nodiscard]] constexpr Isize cols() const { return kCols; }
 
-  [[nodiscard]] constexpr ScalarType& operator()(const Isize row, const Isize col = 0) {
-    return this->data_[row + col * kRows];
-  }
-
-  [[nodiscard]] constexpr const ScalarType& operator()(const Isize row, const Isize col = 0) const {
-    return this->data_[row + col * kRows];
+  template <typename Self>
+  [[nodiscard]] constexpr CopyConst<Self, ScalarType>& operator()(this Self&& self, const Isize row,
+                                                                  const Isize col = 0) {
+    return self.data_[row + col * kRows];
   }
 
   void setZero() {
@@ -280,26 +297,17 @@ struct StaticMatrix {
     return result;
   }
 
-  [[nodiscard]] constexpr MatrixView<ScalarType, RowCount, ColCount, LayoutEnum::Dense> view() {
-    return MatrixView<ScalarType, RowCount, ColCount, LayoutEnum::Dense>{this->data_};
+  template <typename Self>
+  [[nodiscard]] constexpr MatrixView<CopyConst<Self, ScalarType>, RowCount, ColCount, LayoutEnum::Dense> view(
+      this Self&& self) {
+    return MatrixView<CopyConst<Self, ScalarType>, RowCount, ColCount, LayoutEnum::Dense>{self.data_};
   }
 
-  [[nodiscard]] constexpr MatrixView<const ScalarType, RowCount, ColCount, LayoutEnum::Dense> view() const {
-    return MatrixView<const ScalarType, RowCount, ColCount, LayoutEnum::Dense>{this->data_};
-  }
-
-  template <int SliceRows, int SliceCols = 1>
-  [[nodiscard]] constexpr MatrixView<ScalarType, SliceRows, SliceCols, LayoutEnum::Dense> slice(
-      const Slice<SliceRows> row_slice = Slice<SliceRows>::all(),
+  template <int SliceRows, int SliceCols = 1, typename Self>
+  [[nodiscard]] constexpr MatrixView<CopyConst<Self, ScalarType>, SliceRows, SliceCols, LayoutEnum::Dense> slice(
+      this Self&& self, const Slice<SliceRows> row_slice = Slice<SliceRows>::all(),
       const Slice<SliceCols> col_slice = Slice<SliceCols>::all()) {
-    return this->view().template slice<SliceRows, SliceCols>(row_slice, col_slice);
-  }
-
-  template <int SliceRows, int SliceCols = 1>
-  [[nodiscard]] constexpr MatrixView<const ScalarType, SliceRows, SliceCols, LayoutEnum::Dense> slice(
-      const Slice<SliceRows> row_slice = Slice<SliceRows>::all(),
-      const Slice<SliceCols> col_slice = Slice<SliceCols>::all()) const {
-    return this->view().template slice<SliceRows, SliceCols>(row_slice, col_slice);
+    return self.view().template slice<SliceRows, SliceCols>(row_slice, col_slice);
   }
 };
 
@@ -321,19 +329,18 @@ struct SharedMatrix {
   SharedMatrix(const sycl::local_accessor<ScalarType, 1>& buffer, const Isize local_element)
       : buffer_(buffer), local_element_(local_element) {
     static_assert(kBufferBytes <= kDeviceMaxSharedMemoryBytes,
-                  "SharedMatrix buffer exceeds kDeviceMaxSharedMemoryBytes.");
+                  makeStaticAssertMessage("SharedMatrix buffer (", kBufferBytes, " bytes for ", kRows, "x", kCols, "x",
+                                          kElementBlock, ") exceeds kDeviceMaxSharedMemoryBytes (",
+                                          kDeviceMaxSharedMemoryBytes, " bytes)."));
   }
 
   [[nodiscard]] constexpr Isize rows() const { return kRows; }
 
   [[nodiscard]] constexpr Isize cols() const { return kCols; }
 
-  [[nodiscard]] ScalarType& operator()(const Isize row, const Isize col) {
-    return this->buffer_[static_cast<Usize>((row * kCols + col) * kElementBlock + this->local_element_)];
-  }
-
-  [[nodiscard]] const ScalarType& operator()(const Isize row, const Isize col) const {
-    return this->buffer_[static_cast<Usize>((row * kCols + col) * kElementBlock + this->local_element_)];
+  template <typename Self>
+  [[nodiscard]] CopyConst<Self, ScalarType>& operator()(this Self&& self, const Isize row, const Isize col) {
+    return self.buffer_[static_cast<Usize>((row * kCols + col) * kElementBlock + self.local_element_)];
   }
 };
 
@@ -362,9 +369,10 @@ struct UsmBuffer {
 
   UsmBuffer() = default;
 
-  UsmBuffer(const UsmBuffer&) = delete;
+  UsmBuffer(const UsmBuffer&) = delete ("Device USM buffers are move-only; pass lightweight views to SYCL kernels.");
 
-  UsmBuffer& operator=(const UsmBuffer&) = delete;
+  UsmBuffer& operator=(const UsmBuffer&) =
+      delete ("Device USM buffers are move-only; pass lightweight views to SYCL kernels.");
 
   UsmBuffer(UsmBuffer&& other) noexcept
       : data_(std::exchange(other.data_, nullptr)), count_(std::exchange(other.count_, 0)) {}
@@ -381,17 +389,21 @@ struct UsmBuffer {
   ~UsmBuffer() noexcept {
     try {
       this->reset();
-    } catch (...) {
+    } catch (...) {  // NOLINT(bugprone-empty-catch) -- Destructors must not throw when releasing device USM.
     }
   }
 
-  void allocate(const std::size_t count) {
+  void allocate(const std::size_t count, const std::size_t alignment = 0) {
     if (count == this->count_) {
       return;
     }
     this->reset();
     if (count > 0) {
-      this->data_ = sycl::malloc_device<ScalarType>(count, queue);
+      if (alignment > alignof(ScalarType)) {
+        this->data_ = sycl::aligned_alloc_device<ScalarType>(alignment, count, queue);
+      } else {
+        this->data_ = sycl::malloc_device<ScalarType>(count, queue);
+      }
       this->count_ = count;
     }
   }
@@ -405,9 +417,10 @@ struct UsmBuffer {
     }
   }
 
-  [[nodiscard]] ScalarType* data() { return this->data_; }
-
-  [[nodiscard]] const ScalarType* data() const { return this->data_; }
+  template <typename Self>
+  [[nodiscard]] CopyConst<Self, ScalarType>* data(this Self&& self) {
+    return self.data_;
+  }
 
   [[nodiscard]] std::size_t count() const { return this->count_; }
 
@@ -424,9 +437,10 @@ struct Matrix {
 
   Matrix() = default;
 
-  Matrix(const Matrix&) = delete;
+  Matrix(const Matrix&) = delete ("Device USM containers are move-only; pass lightweight views to SYCL kernels.");
 
-  Matrix& operator=(const Matrix&) = delete;
+  Matrix& operator=(const Matrix&) =
+      delete ("Device USM containers are move-only; pass lightweight views to SYCL kernels.");
 
   Matrix(Matrix&&) noexcept = default;
 
@@ -442,20 +456,18 @@ struct Matrix {
     return static_cast<std::size_t>(kRows) * static_cast<std::size_t>(kCols) * sizeof(ScalarType);
   }
 
-  [[nodiscard]] ScalarType* data() { return this->buffer_.data(); }
-
-  [[nodiscard]] const ScalarType* data() const { return this->buffer_.data(); }
+  template <typename Self>
+  [[nodiscard]] CopyConst<Self, ScalarType>* data(this Self&& self) {
+    return self.buffer_.data();
+  }
 
   [[nodiscard]] constexpr Isize rows() const { return kRows; }
 
   [[nodiscard]] constexpr Isize cols() const { return kCols; }
 
-  [[nodiscard]] MatrixView<ScalarType, RowCount, ColCount, LayoutEnum::Dense> view() {
-    return MatrixView<ScalarType, RowCount, ColCount, LayoutEnum::Dense>{this->buffer_.data()};
-  }
-
-  [[nodiscard]] MatrixView<const ScalarType, RowCount, ColCount, LayoutEnum::Dense> view() const {
-    return MatrixView<const ScalarType, RowCount, ColCount, LayoutEnum::Dense>{this->buffer_.data()};
+  template <typename Self>
+  [[nodiscard]] MatrixView<CopyConst<Self, ScalarType>, RowCount, ColCount, LayoutEnum::Dense> view(this Self&& self) {
+    return MatrixView<CopyConst<Self, ScalarType>, RowCount, ColCount, LayoutEnum::Dense>{self.buffer_.data()};
   }
 };
 
@@ -474,9 +486,10 @@ struct Array {
 
   Array() = default;
 
-  Array(const Array&) = delete;
+  Array(const Array&) = delete ("Device USM containers are move-only; pass lightweight views to SYCL kernels.");
 
-  Array& operator=(const Array&) = delete;
+  Array& operator=(const Array&) =
+      delete ("Device USM containers are move-only; pass lightweight views to SYCL kernels.");
 
   Array(Array&& other) noexcept : buffer_(std::move(other.buffer_)), size_(std::exchange(other.size_, 0)) {}
 
@@ -513,20 +526,24 @@ struct Array {
 
   [[nodiscard]] std::size_t byteSize() const { return this->buffer_.count() * sizeof(ScalarType); }
 
-  [[nodiscard]] ScalarType* data() { return this->buffer_.data(); }
-
-  [[nodiscard]] const ScalarType* data() const { return this->buffer_.data(); }
-
-  [[nodiscard]] ArrayView<ScalarType, RowCount, ColCount> view() {
-    return ArrayView<ScalarType, RowCount, ColCount>{this->buffer_.data()};
+  template <typename Self>
+  [[nodiscard]] CopyConst<Self, ScalarType>* data(this Self&& self) {
+    return self.buffer_.data();
   }
 
-  [[nodiscard]] ArrayView<const ScalarType, RowCount, ColCount> view() const {
-    return ArrayView<const ScalarType, RowCount, ColCount>{this->buffer_.data()};
+  template <typename Self>
+  [[nodiscard]] ArrayView<CopyConst<Self, ScalarType>, RowCount, ColCount> view(this Self&& self) {
+    return ArrayView<CopyConst<Self, ScalarType>, RowCount, ColCount>{self.buffer_.data()};
   }
 };
 
 inline constexpr int kFaceSectorBytes{32};
+static_assert(kFaceSectorBytes > 0 && std::has_single_bit(static_cast<Usize>(kFaceSectorBytes)),
+              makeStaticAssertMessage("kFaceSectorBytes (", kFaceSectorBytes, ") must be a power of two."));
+
+template <typename ScalarType>
+inline constexpr std::size_t kFaceSectorAlignment{
+    std::max<std::size_t>(static_cast<std::size_t>(kFaceSectorBytes), alignof(std::remove_const_t<ScalarType>))};
 
 template <typename ScalarType>
 [[nodiscard]] consteval int getFaceSectorScalars() {
@@ -582,6 +599,8 @@ struct FaceContiguousLayout {
   static constexpr std::array<int, kAdjacencyNumber> kPerFacePaddedScalarCount = computePerFacePaddedScalarCount();
   static constexpr std::array<int, kAdjacencyNumber + 1> kFaceOffset = computeFaceOffset();
   static constexpr int kElementStride = kFaceOffset[static_cast<Usize>(kAdjacencyNumber)];
+  static_assert((static_cast<std::size_t>(kElementStride) * sizeof(ScalarType)) % kFaceSectorAlignment<ScalarType> == 0,
+                "FaceContiguousLayout element stride must preserve kFaceSectorAlignment.");
 
   [[nodiscard]] static constexpr std::size_t getFaceOffset(const Isize face_index) {
     if constexpr (kHasUniformFaces) {
@@ -621,30 +640,33 @@ struct FaceMatrixView {
   constexpr explicit FaceMatrixView(ScalarType* data) noexcept : data_(data) {}
 
   template <typename OtherScalar>
-    requires(kIsConst && std::is_same_v<OtherScalar, Scalar>)
+    requires(kIsConst && std::same_as<OtherScalar, Scalar>)
   constexpr FaceMatrixView(const FaceMatrixView<OtherScalar, ComponentCount, QuadratureNumber>& other) noexcept
       : data_(other.data_) {}
 
-  [[nodiscard]] constexpr ScalarType* data() const { return this->data_; }
+  [[nodiscard]] constexpr ScalarType* data() const {
+    return std::assume_aligned<kFaceSectorAlignment<Scalar>>(this->data_);
+  }
 
   [[nodiscard]] constexpr Isize rows() const { return kRows; }
 
   [[nodiscard]] constexpr Isize cols() const { return kCols; }
 
   [[nodiscard]] constexpr ScalarType& operator()(const Isize row, const Isize col) const {
-    return this->data_[row * kCols + col];
+    return this->data()[row * kCols + col];
   }
 
   // Write one quadrature column and zero trailing sector-alignment scalars so every 32-byte sector is written in full.
   void storeQuadrature(const Isize col, const StaticVector<Scalar, ComponentCount>& values) const
     requires(!kIsConst)
   {
+    ScalarType* aligned_data = this->data();
     for (Isize row = 0; row < kRows; row++) {
-      (*this)(row, col) = values(row);
+      aligned_data[row * kCols + col] = values(row);
     }
     if constexpr (kPadScalarCount > 0) {
       for (Isize pad = col; pad < kPadScalarCount; pad += kCols) {
-        this->data_[kRawScalarCount + pad] = Scalar(0);
+        aligned_data[kRawScalarCount + pad] = Scalar(0);
       }
     }
   }
@@ -652,12 +674,13 @@ struct FaceMatrixView {
   void storeNegatedQuadrature(const Isize col, const StaticVector<Scalar, ComponentCount>& values) const
     requires(!kIsConst)
   {
+    ScalarType* aligned_data = this->data();
     for (Isize row = 0; row < kRows; row++) {
-      (*this)(row, col) = -values(row);
+      aligned_data[row * kCols + col] = -values(row);
     }
     if constexpr (kPadScalarCount > 0) {
       for (Isize pad = col; pad < kPadScalarCount; pad += kCols) {
-        this->data_[kRawScalarCount + pad] = Scalar(0);
+        aligned_data[kRawScalarCount + pad] = Scalar(0);
       }
     }
   }
@@ -666,8 +689,9 @@ struct FaceMatrixView {
     requires(!kIsConst)
   {
     if constexpr (kPadScalarCount > 0) {
+      ScalarType* aligned_data = this->data();
       for (Isize pad = 0; pad < kPadScalarCount; pad++) {
-        this->data_[kRawScalarCount + pad] = Scalar(0);
+        aligned_data[kRawScalarCount + pad] = Scalar(0);
       }
     }
   }
@@ -689,24 +713,26 @@ struct FaceMatrixView<ScalarType, ComponentCount, 0> {
   constexpr FaceMatrixView(ScalarType* data, const Isize cols) noexcept : data_(data), cols_(cols) {}
 
   template <typename OtherScalar>
-    requires(kIsConst && std::is_same_v<OtherScalar, Scalar>)
+    requires(kIsConst && std::same_as<OtherScalar, Scalar>)
   constexpr FaceMatrixView(const FaceMatrixView<OtherScalar, ComponentCount, 0>& other) noexcept
       : data_(other.data_), cols_(other.cols_) {}
 
   template <typename OtherScalar, int QuadratureNumber>
-    requires(QuadratureNumber > 0 && std::is_same_v<std::remove_const_t<OtherScalar>, Scalar> &&
+    requires(QuadratureNumber > 0 && std::same_as<std::remove_const_t<OtherScalar>, Scalar> &&
              (kIsConst || !std::is_const_v<OtherScalar>))
   constexpr FaceMatrixView(const FaceMatrixView<OtherScalar, ComponentCount, QuadratureNumber>& other) noexcept
       : data_(other.data_), cols_(QuadratureNumber) {}
 
-  [[nodiscard]] constexpr ScalarType* data() const { return this->data_; }
+  [[nodiscard]] constexpr ScalarType* data() const {
+    return std::assume_aligned<kFaceSectorAlignment<Scalar>>(this->data_);
+  }
 
   [[nodiscard]] constexpr Isize rows() const { return kRows; }
 
   [[nodiscard]] constexpr Isize cols() const { return this->cols_; }
 
   [[nodiscard]] constexpr ScalarType& operator()(const Isize row, const Isize col) const {
-    return this->data_[row * this->cols_ + col];
+    return this->data()[row * this->cols_ + col];
   }
 };
 
@@ -723,16 +749,19 @@ struct FaceContiguousArrayView {
   constexpr explicit FaceContiguousArrayView(ScalarType* data) noexcept : data_(data) {}
 
   template <typename OtherScalar>
-    requires(kIsConst && std::is_same_v<OtherScalar, Scalar>)
+    requires(kIsConst && std::same_as<OtherScalar, Scalar>)
   constexpr FaceContiguousArrayView(
       const FaceContiguousArrayView<OtherScalar, VolumeElementTrait, ComponentCount>& other) noexcept
       : data_(other.data_) {}
 
-  [[nodiscard]] constexpr ScalarType* data() const { return this->data_; }
+  [[nodiscard]] constexpr ScalarType* data() const {
+    return std::assume_aligned<kFaceSectorAlignment<Scalar>>(this->data_);
+  }
 
   [[nodiscard]] constexpr ScalarType* faceData(const Isize element_index, const Isize face_index) const {
-    return this->data_ + static_cast<std::size_t>(element_index) * static_cast<std::size_t>(Layout::kElementStride) +
-           Layout::getFaceOffset(face_index);
+    return std::assume_aligned<kFaceSectorAlignment<Scalar>>(
+        this->data_ + static_cast<std::size_t>(element_index) * static_cast<std::size_t>(Layout::kElementStride) +
+        Layout::getFaceOffset(face_index));
   }
 
   template <int QuadratureNumber>
@@ -758,9 +787,11 @@ struct FaceContiguousArray {
 
   FaceContiguousArray() = default;
 
-  FaceContiguousArray(const FaceContiguousArray&) = delete;
+  FaceContiguousArray(const FaceContiguousArray&) =
+      delete ("Device USM containers are move-only; pass lightweight views to SYCL kernels.");
 
-  FaceContiguousArray& operator=(const FaceContiguousArray&) = delete;
+  FaceContiguousArray& operator=(const FaceContiguousArray&) =
+      delete ("Device USM containers are move-only; pass lightweight views to SYCL kernels.");
 
   FaceContiguousArray(FaceContiguousArray&& other) noexcept
       : buffer_(std::move(other.buffer_)), size_(std::exchange(other.size_, 0)) {}
@@ -780,7 +811,7 @@ struct FaceContiguousArray {
     this->size_ = size;
     const std::size_t element_count =
         static_cast<std::size_t>(this->size_) * static_cast<std::size_t>(Layout::kElementStride);
-    this->buffer_.allocate(element_count);
+    this->buffer_.allocate(element_count, kFaceSectorAlignment<ScalarType>);
   }
 
   [[nodiscard]] Isize size() const { return this->size_; }
@@ -789,16 +820,16 @@ struct FaceContiguousArray {
 
   [[nodiscard]] std::size_t byteSize() const { return this->buffer_.count() * sizeof(ScalarType); }
 
-  [[nodiscard]] ScalarType* data() { return this->buffer_.data(); }
-
-  [[nodiscard]] const ScalarType* data() const { return this->buffer_.data(); }
-
-  [[nodiscard]] FaceContiguousArrayView<ScalarType, VolumeElementTrait, ComponentCount> view() {
-    return FaceContiguousArrayView<ScalarType, VolumeElementTrait, ComponentCount>{this->buffer_.data()};
+  template <typename Self>
+  [[nodiscard]] CopyConst<Self, ScalarType>* data(this Self&& self) {
+    return self.buffer_.data();
   }
 
-  [[nodiscard]] FaceContiguousArrayView<const ScalarType, VolumeElementTrait, ComponentCount> view() const {
-    return FaceContiguousArrayView<const ScalarType, VolumeElementTrait, ComponentCount>{this->buffer_.data()};
+  template <typename Self>
+  [[nodiscard]] FaceContiguousArrayView<CopyConst<Self, ScalarType>, VolumeElementTrait, ComponentCount> view(
+      this Self&& self) {
+    return FaceContiguousArrayView<CopyConst<Self, ScalarType>, VolumeElementTrait, ComponentCount>{
+        self.buffer_.data()};
   }
 };
 

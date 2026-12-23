@@ -16,10 +16,12 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <magic_enum/magic_enum.hpp>
+#include <functional>
 #include <numeric>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
+#include <utility>
 
 #include "Utils/BasicDataType.cpp"
 #include "Utils/Concept.cpp"
@@ -36,144 +38,149 @@ inline constexpr std::array<int, 5> kHexahedronGmshTypeNumber{5, 12, 92, 93, 94}
 
 template <ElementEnum ElementType>
 consteval int getElementDimension() {
-  if constexpr (ElementType == ElementEnum::Point) {
+  using enum ElementEnum;
+  if constexpr (ElementType == Point) {
     return 0;
-  } else if constexpr (ElementType == ElementEnum::Line) {
+  } else if constexpr (ElementType == Line) {
     return 1;
-  } else if constexpr (ElementType == ElementEnum::Triangle || ElementType == ElementEnum::Quadrangle) {
+  } else if constexpr (ElementType == Triangle || ElementType == Quadrangle) {
     return 2;
-  } else if constexpr (ElementType == ElementEnum::Tetrahedron || ElementType == ElementEnum::Pyramid ||
-                       ElementType == ElementEnum::Hexahedron) {
+  } else if constexpr (ElementType == Tetrahedron || ElementType == Pyramid || ElementType == Hexahedron) {
     return 3;
+  } else {
+    static_assert(false, "Unsupported ElementEnum.");
   }
 }
 
 template <ElementEnum ElementType, int PolynomialOrder>
 consteval int getElementGmshTypeNumber() {
-  if constexpr (ElementType == ElementEnum::Point) {
+  using enum ElementEnum;
+  if constexpr (ElementType == Point) {
     return 15;
-  } else if constexpr (ElementType == ElementEnum::Line) {
+  } else if constexpr (ElementType == Line) {
     return kLineGmshTypeNumber[PolynomialOrder - 1];
-  } else if constexpr (ElementType == ElementEnum::Triangle) {
+  } else if constexpr (ElementType == Triangle) {
     return kTriangleGmshTypeNumber[PolynomialOrder - 1];
-  } else if constexpr (ElementType == ElementEnum::Quadrangle) {
+  } else if constexpr (ElementType == Quadrangle) {
     return kQuadrangleGmshTypeNumber[PolynomialOrder - 1];
-  } else if constexpr (ElementType == ElementEnum::Tetrahedron) {
+  } else if constexpr (ElementType == Tetrahedron) {
     return kTetrahedronGmshTypeNumber[PolynomialOrder - 1];
-  } else if constexpr (ElementType == ElementEnum::Pyramid) {
+  } else if constexpr (ElementType == Pyramid) {
     return kPyramidGmshTypeNumber[PolynomialOrder - 1];
-  } else if constexpr (ElementType == ElementEnum::Hexahedron) {
+  } else if constexpr (ElementType == Hexahedron) {
     return kHexahedronGmshTypeNumber[PolynomialOrder - 1];
+  } else {
+    static_assert(false, "Unsupported ElementEnum.");
   }
 }
 
 template <ElementEnum ElementType, int PolynomialOrder>
 consteval int getElementNodeNumber() {
-  if constexpr (ElementType == ElementEnum::Point) {
+  using enum ElementEnum;
+  if constexpr (ElementType == Point) {
     return 1;
-  } else if constexpr (ElementType == ElementEnum::Line) {
+  } else if constexpr (ElementType == Line) {
     return PolynomialOrder + 1;
-  } else if constexpr (ElementType == ElementEnum::Triangle) {
+  } else if constexpr (ElementType == Triangle) {
     return (PolynomialOrder + 1) * (PolynomialOrder + 2) / 2;
-  } else if constexpr (ElementType == ElementEnum::Quadrangle) {
+  } else if constexpr (ElementType == Quadrangle) {
     return (PolynomialOrder + 1) * (PolynomialOrder + 1);
-  } else if constexpr (ElementType == ElementEnum::Tetrahedron) {
+  } else if constexpr (ElementType == Tetrahedron) {
     return (PolynomialOrder + 1) * (PolynomialOrder + 2) * (PolynomialOrder + 3) / 6;
-  } else if constexpr (ElementType == ElementEnum::Pyramid) {
+  } else if constexpr (ElementType == Pyramid) {
     return (PolynomialOrder + 1) * (PolynomialOrder + 2) * (2 * PolynomialOrder + 3) / 6;
-  } else if constexpr (ElementType == ElementEnum::Hexahedron) {
+  } else if constexpr (ElementType == Hexahedron) {
     return (PolynomialOrder + 1) * (PolynomialOrder + 1) * (PolynomialOrder + 1);
+  } else {
+    static_assert(false, "Unsupported ElementEnum.");
   }
 }
 
 template <ElementEnum ElementType>
 consteval int getVolumeElementAdjacencyNumber() {
-  if constexpr (ElementType == ElementEnum::Point) {
+  using enum ElementEnum;
+  if constexpr (ElementType == Point) {
     return 0;
-  } else if constexpr (ElementType == ElementEnum::Line) {
+  } else if constexpr (ElementType == Line) {
     return 2;
-  } else if constexpr (ElementType == ElementEnum::Triangle) {
+  } else if constexpr (ElementType == Triangle) {
     return 3;
-  } else if constexpr (ElementType == ElementEnum::Quadrangle) {
+  } else if constexpr (ElementType == Quadrangle || ElementType == Tetrahedron) {
     return 4;
-  } else if constexpr (ElementType == ElementEnum::Tetrahedron) {
-    return 4;
-  } else if constexpr (ElementType == ElementEnum::Pyramid) {
+  } else if constexpr (ElementType == Pyramid) {
     return 5;
-  } else if constexpr (ElementType == ElementEnum::Hexahedron) {
+  } else if constexpr (ElementType == Hexahedron) {
     return 6;
+  } else {
+    static_assert(false, "Unsupported ElementEnum.");
   }
 }
 
 template <ElementEnum ElementType>
 consteval std::array<Real, getElementDimension<ElementType>()> getVolumeElementReferenceAxisLength() {
+  using enum ElementEnum;
   // Gmsh reference intervals: [-1, 1] for line/quad/hex and pyramid base; [0, 1] for tri/tet and pyramid height.
-  if constexpr (ElementType == ElementEnum::Line) {
+  if constexpr (ElementType == Line) {
     return {2.0_r};
-  } else if constexpr (ElementType == ElementEnum::Triangle) {
+  } else if constexpr (ElementType == Triangle) {
     return {1.0_r, 1.0_r};
-  } else if constexpr (ElementType == ElementEnum::Quadrangle) {
+  } else if constexpr (ElementType == Quadrangle) {
     return {2.0_r, 2.0_r};
-  } else if constexpr (ElementType == ElementEnum::Tetrahedron) {
+  } else if constexpr (ElementType == Tetrahedron) {
     return {1.0_r, 1.0_r, 1.0_r};
-  } else if constexpr (ElementType == ElementEnum::Pyramid) {
+  } else if constexpr (ElementType == Pyramid) {
     return {2.0_r, 2.0_r, 1.0_r};
-  } else if constexpr (ElementType == ElementEnum::Hexahedron) {
+  } else if constexpr (ElementType == Hexahedron) {
     return {2.0_r, 2.0_r, 2.0_r};
+  } else {
+    static_assert(false, "Unsupported volume ElementEnum.");
   }
 }
 
 template <ElementEnum ElementType>
 consteval std::array<ElementEnum, getVolumeElementAdjacencyNumber<ElementType>()> getVolumeElementPerAdjacencyType() {
-  if constexpr (ElementType == ElementEnum::Line) {
-    return {ElementEnum::Point, ElementEnum::Point};
-  } else if constexpr (ElementType == ElementEnum::Triangle) {
-    return {ElementEnum::Line, ElementEnum::Line, ElementEnum::Line};
-  } else if constexpr (ElementType == ElementEnum::Quadrangle) {
-    return {ElementEnum::Line, ElementEnum::Line, ElementEnum::Line, ElementEnum::Line};
-  } else if constexpr (ElementType == ElementEnum::Tetrahedron) {
-    return {ElementEnum::Triangle, ElementEnum::Triangle, ElementEnum::Triangle, ElementEnum::Triangle};
-  } else if constexpr (ElementType == ElementEnum::Pyramid) {
-    return {ElementEnum::Triangle, ElementEnum::Triangle, ElementEnum::Triangle, ElementEnum::Triangle,
-            ElementEnum::Quadrangle};
-  } else if constexpr (ElementType == ElementEnum::Hexahedron) {
-    return {ElementEnum::Quadrangle, ElementEnum::Quadrangle, ElementEnum::Quadrangle,
-            ElementEnum::Quadrangle, ElementEnum::Quadrangle, ElementEnum::Quadrangle};
+  using enum ElementEnum;
+  if constexpr (ElementType == Line) {
+    return {Point, Point};
+  } else if constexpr (ElementType == Triangle) {
+    return {Line, Line, Line};
+  } else if constexpr (ElementType == Quadrangle) {
+    return {Line, Line, Line, Line};
+  } else if constexpr (ElementType == Tetrahedron) {
+    return {Triangle, Triangle, Triangle, Triangle};
+  } else if constexpr (ElementType == Pyramid) {
+    return {Triangle, Triangle, Triangle, Triangle, Quadrangle};
+  } else if constexpr (ElementType == Hexahedron) {
+    return {Quadrangle, Quadrangle, Quadrangle, Quadrangle, Quadrangle, Quadrangle};
+  } else {
+    static_assert(false, "Unsupported volume ElementEnum.");
   }
 }
 
 template <ElementEnum ElementType, int PolynomialOrder>
 consteval std::array<int, getVolumeElementAdjacencyNumber<ElementType>()> getVolumeElementPerAdjacencyNodeNumber() {
-  if constexpr (ElementType == ElementEnum::Line) {
-    return {getElementNodeNumber<ElementEnum::Point, PolynomialOrder>(),
-            getElementNodeNumber<ElementEnum::Point, PolynomialOrder>()};
-  } else if constexpr (ElementType == ElementEnum::Triangle) {
-    return {getElementNodeNumber<ElementEnum::Line, PolynomialOrder>(),
-            getElementNodeNumber<ElementEnum::Line, PolynomialOrder>(),
-            getElementNodeNumber<ElementEnum::Line, PolynomialOrder>()};
-  } else if constexpr (ElementType == ElementEnum::Quadrangle) {
-    return {getElementNodeNumber<ElementEnum::Line, PolynomialOrder>(),
-            getElementNodeNumber<ElementEnum::Line, PolynomialOrder>(),
-            getElementNodeNumber<ElementEnum::Line, PolynomialOrder>(),
-            getElementNodeNumber<ElementEnum::Line, PolynomialOrder>()};
-  } else if constexpr (ElementType == ElementEnum::Tetrahedron) {
-    return {getElementNodeNumber<ElementEnum::Triangle, PolynomialOrder>(),
-            getElementNodeNumber<ElementEnum::Triangle, PolynomialOrder>(),
-            getElementNodeNumber<ElementEnum::Triangle, PolynomialOrder>(),
-            getElementNodeNumber<ElementEnum::Triangle, PolynomialOrder>()};
-  } else if constexpr (ElementType == ElementEnum::Pyramid) {
-    return {getElementNodeNumber<ElementEnum::Triangle, PolynomialOrder>(),
-            getElementNodeNumber<ElementEnum::Triangle, PolynomialOrder>(),
-            getElementNodeNumber<ElementEnum::Triangle, PolynomialOrder>(),
-            getElementNodeNumber<ElementEnum::Triangle, PolynomialOrder>(),
-            getElementNodeNumber<ElementEnum::Quadrangle, PolynomialOrder>()};
-  } else if constexpr (ElementType == ElementEnum::Hexahedron) {
-    return {getElementNodeNumber<ElementEnum::Quadrangle, PolynomialOrder>(),
-            getElementNodeNumber<ElementEnum::Quadrangle, PolynomialOrder>(),
-            getElementNodeNumber<ElementEnum::Quadrangle, PolynomialOrder>(),
-            getElementNodeNumber<ElementEnum::Quadrangle, PolynomialOrder>(),
-            getElementNodeNumber<ElementEnum::Quadrangle, PolynomialOrder>(),
-            getElementNodeNumber<ElementEnum::Quadrangle, PolynomialOrder>()};
+  using enum ElementEnum;
+  if constexpr (ElementType == Line) {
+    return {getElementNodeNumber<Point, PolynomialOrder>(), getElementNodeNumber<Point, PolynomialOrder>()};
+  } else if constexpr (ElementType == Triangle) {
+    return {getElementNodeNumber<Line, PolynomialOrder>(), getElementNodeNumber<Line, PolynomialOrder>(),
+            getElementNodeNumber<Line, PolynomialOrder>()};
+  } else if constexpr (ElementType == Quadrangle) {
+    return {getElementNodeNumber<Line, PolynomialOrder>(), getElementNodeNumber<Line, PolynomialOrder>(),
+            getElementNodeNumber<Line, PolynomialOrder>(), getElementNodeNumber<Line, PolynomialOrder>()};
+  } else if constexpr (ElementType == Tetrahedron) {
+    return {getElementNodeNumber<Triangle, PolynomialOrder>(), getElementNodeNumber<Triangle, PolynomialOrder>(),
+            getElementNodeNumber<Triangle, PolynomialOrder>(), getElementNodeNumber<Triangle, PolynomialOrder>()};
+  } else if constexpr (ElementType == Pyramid) {
+    return {getElementNodeNumber<Triangle, PolynomialOrder>(), getElementNodeNumber<Triangle, PolynomialOrder>(),
+            getElementNodeNumber<Triangle, PolynomialOrder>(), getElementNodeNumber<Triangle, PolynomialOrder>(),
+            getElementNodeNumber<Quadrangle, PolynomialOrder>()};
+  } else if constexpr (ElementType == Hexahedron) {
+    return {getElementNodeNumber<Quadrangle, PolynomialOrder>(), getElementNodeNumber<Quadrangle, PolynomialOrder>(),
+            getElementNodeNumber<Quadrangle, PolynomialOrder>(), getElementNodeNumber<Quadrangle, PolynomialOrder>(),
+            getElementNodeNumber<Quadrangle, PolynomialOrder>(), getElementNodeNumber<Quadrangle, PolynomialOrder>()};
+  } else {
+    static_assert(false, "Unsupported volume ElementEnum.");
   }
 }
 
@@ -181,14 +188,14 @@ template <ElementEnum ElementType, int PolynomialOrder>
 consteval int getVolumeElementAllAdjacencyNodeNumber() {
   constexpr std::array<int, getVolumeElementAdjacencyNumber<ElementType>()> kElementPerAdjacencyNodeNumber{
       getVolumeElementPerAdjacencyNodeNumber<ElementType, PolynomialOrder>()};
-  return std::accumulate(kElementPerAdjacencyNodeNumber.begin(), kElementPerAdjacencyNodeNumber.end(), 0);
+  return std::ranges::fold_left(kElementPerAdjacencyNodeNumber, 0, std::plus{});
 }
 
 template <ElementEnum ElementType, int PolynomialOrder>
 consteval int getVolumeElementMaxAdjacencyNodeNumber() {
   constexpr std::array<int, getVolumeElementAdjacencyNumber<ElementType>()> kElementPerAdjacencyNodeNumber{
       getVolumeElementPerAdjacencyNodeNumber<ElementType, PolynomialOrder>()};
-  return *std::max_element(kElementPerAdjacencyNodeNumber.begin(), kElementPerAdjacencyNodeNumber.end());
+  return std::ranges::max(kElementPerAdjacencyNodeNumber);
 }
 
 template <ElementEnum ElementType, int PolynomialOrder>
@@ -203,11 +210,12 @@ consteval std::array<int, getVolumeElementAdjacencyNumber<ElementType>() + 1> ge
 template <ElementEnum ElementType, int PolynomialOrder>
 consteval std::array<int, getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()>
 getVolumeElementPerAdjacencyNodeIndex() {
+  using enum ElementEnum;
   // clang-format off
-  if constexpr (ElementType == ElementEnum::Line) {
+  if constexpr (ElementType == Line) {
     return {0,
             1};
-  } else if constexpr (ElementType == ElementEnum::Triangle) {
+  } else if constexpr (ElementType == Triangle) {
     if constexpr (PolynomialOrder == 1) {
       return {0, 1,
               1, 2,
@@ -229,7 +237,7 @@ getVolumeElementPerAdjacencyNodeIndex() {
               1, 2, 7,  8,  9,  10,
               2, 0, 11, 12, 13, 14};
     }
-  } else if constexpr (ElementType == ElementEnum::Quadrangle) {
+  } else if constexpr (ElementType == Quadrangle) {
     if constexpr (PolynomialOrder == 1) {
       return {0, 1,
               1, 2,
@@ -256,7 +264,7 @@ getVolumeElementPerAdjacencyNodeIndex() {
               2, 3, 12, 13, 14, 15,
               3, 0, 16, 17, 18, 19};
     }
-  } else if constexpr (ElementType == ElementEnum::Tetrahedron) {
+  } else if constexpr (ElementType == Tetrahedron) {
     if constexpr (PolynomialOrder == 1) {
       return {0, 2, 1,
               0, 1, 3,
@@ -283,7 +291,7 @@ getVolumeElementPerAdjacencyNodeIndex() {
               0, 3, 2, 19, 18, 17, 16, 20, 21, 22, 23, 12, 13, 14, 15, 40, 41, 42, 43, 44, 45,
               3, 1, 2, 24, 25, 26, 27, 8,  9,  10, 11, 23, 22, 21, 20, 46, 47, 48, 49, 50, 51};
     }
-  } else if constexpr (ElementType == ElementEnum::Pyramid) {
+  } else if constexpr (ElementType == Pyramid) {
     if constexpr (PolynomialOrder == 1) {
       return {0, 1, 4,
               3, 0, 4,
@@ -316,7 +324,7 @@ getVolumeElementPerAdjacencyNodeIndex() {
               0,  3,  2,  1,  9,  10, 11, 12, 28, 27, 26, 25, 20, 19, 18, 17, 8,  7,  6,  5,  61, 62, 63, 64, 65, 66,
                   67, 68, 69, 70, 71, 72, 73, 74, 75, 76};
     }
-  } else if constexpr (ElementType == ElementEnum::Hexahedron) {
+  } else if constexpr (ElementType == Hexahedron) {
     if constexpr (PolynomialOrder == 1) {
       return {0, 3, 2, 1,
               0, 1, 5, 4,
@@ -359,26 +367,31 @@ getVolumeElementPerAdjacencyNodeIndex() {
               4,  5,   6,   7,   40,  41,  42,  43,  48,  49,  50,  51,  52,  53,  54,  55,  47,  46, 45, 44, 136, 137,
                   138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151};
     }
+  } else {
+    static_assert(false, "Unsupported volume ElementEnum.");
   }
   // clang-format on
 }
 
 template <ElementEnum ElementType, int PolynomialOrder>
 consteval int getElementBasisFunctionNumber() {
-  if constexpr (ElementType == ElementEnum::Point) {
+  using enum ElementEnum;
+  if constexpr (ElementType == Point) {
     return 1;
-  } else if constexpr (ElementType == ElementEnum::Line) {
+  } else if constexpr (ElementType == Line) {
     return PolynomialOrder + 1;
-  } else if constexpr (ElementType == ElementEnum::Triangle) {
+  } else if constexpr (ElementType == Triangle) {
     return (PolynomialOrder + 1) * (PolynomialOrder + 2) / 2;
-  } else if constexpr (ElementType == ElementEnum::Quadrangle) {
+  } else if constexpr (ElementType == Quadrangle) {
     return (PolynomialOrder + 1) * (PolynomialOrder + 1);
-  } else if constexpr (ElementType == ElementEnum::Tetrahedron) {
+  } else if constexpr (ElementType == Tetrahedron) {
     return (PolynomialOrder + 1) * (PolynomialOrder + 2) * (PolynomialOrder + 3) / 6;
-  } else if constexpr (ElementType == ElementEnum::Pyramid) {
+  } else if constexpr (ElementType == Pyramid) {
     return (PolynomialOrder + 1) * (PolynomialOrder + 2) * (2 * PolynomialOrder + 3) / 6;
-  } else if constexpr (ElementType == ElementEnum::Hexahedron) {
+  } else if constexpr (ElementType == Hexahedron) {
     return (PolynomialOrder + 1) * (PolynomialOrder + 1) * (PolynomialOrder + 1);
+  } else {
+    static_assert(false, "Unsupported ElementEnum.");
   }
 }
 
@@ -434,64 +447,73 @@ consteval int getAdjacencyElementQuadratureOrder() {
 
 template <ElementEnum ElementType, int PolynomialOrder>
 consteval int getVolumeElementQuadratureNumber() {
-  if constexpr (ElementType == ElementEnum::Point) {
+  using enum ElementEnum;
+  if constexpr (ElementType == Point) {
     return 1;
-  } else if constexpr (ElementType == ElementEnum::Line) {
+  } else if constexpr (ElementType == Line) {
     return kLineQuadratureNumber[static_cast<Usize>(getVolumeElementQuadratureOrder<PolynomialOrder>())];
-  } else if constexpr (ElementType == ElementEnum::Triangle) {
+  } else if constexpr (ElementType == Triangle) {
     return kTriangleQuadratureNumber[static_cast<Usize>(getVolumeElementQuadratureOrder<PolynomialOrder>())];
-  } else if constexpr (ElementType == ElementEnum::Quadrangle) {
+  } else if constexpr (ElementType == Quadrangle) {
     return kQuadrangleQuadratureNumber[static_cast<Usize>(getVolumeElementQuadratureOrder<PolynomialOrder>())];
-  } else if constexpr (ElementType == ElementEnum::Tetrahedron) {
+  } else if constexpr (ElementType == Tetrahedron) {
     return kTetrahedronQuadratureNumber[static_cast<Usize>(getVolumeElementQuadratureOrder<PolynomialOrder>())];
-  } else if constexpr (ElementType == ElementEnum::Pyramid) {
+  } else if constexpr (ElementType == Pyramid) {
     return kPyramidQuadratureNumber[static_cast<Usize>(getVolumeElementQuadratureOrder<PolynomialOrder>())];
-  } else if constexpr (ElementType == ElementEnum::Hexahedron) {
+  } else if constexpr (ElementType == Hexahedron) {
     return kHexahedronQuadratureNumber[static_cast<Usize>(getVolumeElementQuadratureOrder<PolynomialOrder>())];
+  } else {
+    static_assert(false, "Unsupported ElementEnum.");
   }
 }
 
 template <ElementEnum ElementType, int PolynomialOrder>
 consteval int getAdjacencyElementQuadratureNumber() {
-  if constexpr (ElementType == ElementEnum::Point) {
+  using enum ElementEnum;
+  if constexpr (ElementType == Point) {
     return 1;
-  } else if constexpr (ElementType == ElementEnum::Line) {
+  } else if constexpr (ElementType == Line) {
     return kLineQuadratureNumber[static_cast<Usize>(getAdjacencyElementQuadratureOrder<PolynomialOrder>())];
-  } else if constexpr (ElementType == ElementEnum::Triangle) {
+  } else if constexpr (ElementType == Triangle) {
     return kTriangleQuadratureNumber[static_cast<Usize>(getAdjacencyElementQuadratureOrder<PolynomialOrder>())];
-  } else if constexpr (ElementType == ElementEnum::Quadrangle) {
+  } else if constexpr (ElementType == Quadrangle) {
     return kQuadrangleQuadratureNumber[static_cast<Usize>(getAdjacencyElementQuadratureOrder<PolynomialOrder>())];
+  } else {
+    static_assert(false, "Unsupported adjacency ElementEnum.");
   }
 }
 
 template <ElementEnum ElementType, int PolynomialOrder>
 consteval std::array<int, getVolumeElementAdjacencyNumber<ElementType>()>
 getVolumeElementPerAdjacencyQuadratureNumber() {
-  if constexpr (ElementType == ElementEnum::Line) {
+  using enum ElementEnum;
+  if constexpr (ElementType == Line) {
     return {1, 1};
-  } else if constexpr (ElementType == ElementEnum::Triangle) {
+  } else if constexpr (ElementType == Triangle) {
     constexpr int kLineQuadrature{
         kLineQuadratureNumber[static_cast<Usize>(getAdjacencyElementQuadratureOrder<PolynomialOrder>())]};
     return {kLineQuadrature, kLineQuadrature, kLineQuadrature};
-  } else if constexpr (ElementType == ElementEnum::Quadrangle) {
+  } else if constexpr (ElementType == Quadrangle) {
     constexpr int kLineQuadrature{
         kLineQuadratureNumber[static_cast<Usize>(getAdjacencyElementQuadratureOrder<PolynomialOrder>())]};
     return {kLineQuadrature, kLineQuadrature, kLineQuadrature, kLineQuadrature};
-  } else if constexpr (ElementType == ElementEnum::Tetrahedron) {
+  } else if constexpr (ElementType == Tetrahedron) {
     constexpr int kTriangleQuadrature{
         kTriangleQuadratureNumber[static_cast<Usize>(getAdjacencyElementQuadratureOrder<PolynomialOrder>())]};
     return {kTriangleQuadrature, kTriangleQuadrature, kTriangleQuadrature, kTriangleQuadrature};
-  } else if constexpr (ElementType == ElementEnum::Pyramid) {
+  } else if constexpr (ElementType == Pyramid) {
     constexpr int kTriangleQuadrature{
         kTriangleQuadratureNumber[static_cast<Usize>(getAdjacencyElementQuadratureOrder<PolynomialOrder>())]};
     constexpr int kQuadrangleQuadrature{
         kQuadrangleQuadratureNumber[static_cast<Usize>(getAdjacencyElementQuadratureOrder<PolynomialOrder>())]};
     return {kTriangleQuadrature, kTriangleQuadrature, kTriangleQuadrature, kTriangleQuadrature, kQuadrangleQuadrature};
-  } else if constexpr (ElementType == ElementEnum::Hexahedron) {
+  } else if constexpr (ElementType == Hexahedron) {
     constexpr int kQuadrangleQuadrature{
         kQuadrangleQuadratureNumber[static_cast<Usize>(getAdjacencyElementQuadratureOrder<PolynomialOrder>())]};
     return {kQuadrangleQuadrature, kQuadrangleQuadrature, kQuadrangleQuadrature,
             kQuadrangleQuadrature, kQuadrangleQuadrature, kQuadrangleQuadrature};
+  } else {
+    static_assert(false, "Unsupported volume ElementEnum.");
   }
 }
 
@@ -499,14 +521,14 @@ template <ElementEnum ElementType, int PolynomialOrder>
 consteval int getVolumeElementAllAdjacencyQuadratureNumber() {
   constexpr std::array<int, getVolumeElementAdjacencyNumber<ElementType>()> kElementPerAdjacencyQuadratureNumber{
       getVolumeElementPerAdjacencyQuadratureNumber<ElementType, PolynomialOrder>()};
-  return std::accumulate(kElementPerAdjacencyQuadratureNumber.begin(), kElementPerAdjacencyQuadratureNumber.end(), 0);
+  return std::ranges::fold_left(kElementPerAdjacencyQuadratureNumber, 0, std::plus{});
 }
 
 template <ElementEnum ElementType, int PolynomialOrder>
 consteval int getVolumeElementMaxAdjacencyQuadratureNumber() {
   constexpr std::array<int, getVolumeElementAdjacencyNumber<ElementType>()> kElementPerAdjacencyQuadratureNumber{
       getVolumeElementPerAdjacencyQuadratureNumber<ElementType, PolynomialOrder>()};
-  return *std::max_element(kElementPerAdjacencyQuadratureNumber.begin(), kElementPerAdjacencyQuadratureNumber.end());
+  return std::ranges::max(kElementPerAdjacencyQuadratureNumber);
 }
 
 template <ElementEnum ElementType, int PolynomialOrder>
@@ -549,10 +571,11 @@ getVolumeElementAdjacencyBasisValueSequence() {
 template <ElementEnum ElementType, int PolynomialOrder>
 consteval std::array<int, getAdjacencyElementQuadratureNumber<ElementType, PolynomialOrder>()>
 getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
+  using enum ElementEnum;
   constexpr int kAdjacencyElementQuadratureNumber{getAdjacencyElementQuadratureNumber<ElementType, PolynomialOrder>()};
-  if constexpr (ElementType == ElementEnum::Point) {
+  if constexpr (ElementType == Point) {
     return {0};
-  } else if constexpr (ElementType == ElementEnum::Line) {
+  } else if constexpr (ElementType == Line) {
     if constexpr (kAdjacencyElementQuadratureNumber == 2) {
       return {1, 0};
     } else if constexpr (kAdjacencyElementQuadratureNumber == 3) {
@@ -577,8 +600,10 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
       return {11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0};
     } else if constexpr (kAdjacencyElementQuadratureNumber == 13) {
       return {12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0};
+    } else {
+      static_assert(false, "Unsupported line adjacency quadrature number.");
     }
-  } else if constexpr (ElementType == ElementEnum::Triangle) {
+  } else if constexpr (ElementType == Triangle) {
     if constexpr (kAdjacencyElementQuadratureNumber == 4) {
       switch (rotation) {
       case 0:
@@ -587,6 +612,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
         return {0, 3, 2, 1};
       case 2:
         return {0, 2, 1, 3};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 7) {
       switch (rotation) {
@@ -596,6 +623,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
         return {0, 3, 2, 1, 6, 5, 4};
       case 2:
         return {0, 2, 1, 3, 5, 4, 6};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 13) {
       switch (rotation) {
@@ -605,6 +634,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
         return {0, 3, 2, 1, 6, 5, 4, 12, 10, 11, 8, 9, 7};
       case 2:
         return {0, 2, 1, 3, 5, 4, 6, 10, 11, 12, 7, 8, 9};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 19) {
       switch (rotation) {
@@ -614,6 +645,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
         return {0, 3, 2, 1, 6, 5, 4, 9, 8, 7, 12, 11, 10, 18, 16, 17, 14, 15, 13};
       case 2:
         return {0, 2, 1, 3, 5, 4, 6, 8, 7, 9, 11, 10, 12, 16, 17, 18, 13, 14, 15};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 27) {
       switch (rotation) {
@@ -623,6 +656,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
         return {1, 0, 2, 4, 3, 5, 7, 6, 8, 10, 9, 11, 13, 12, 14, 18, 19, 20, 15, 16, 17, 24, 25, 26, 21, 22, 23};
       case 2:
         return {2, 1, 0, 5, 4, 3, 8, 7, 6, 11, 10, 9, 14, 13, 12, 20, 18, 19, 16, 17, 15, 26, 24, 25, 22, 23, 21};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 37) {
       switch (rotation) {
@@ -635,6 +670,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
       case 2:
         return {0,  3,  2,  1,  6,  5,  4,  9,  8,  7,  12, 11, 10, 15, 14, 13, 18, 17, 16,
                 24, 22, 23, 20, 21, 19, 30, 28, 29, 26, 27, 25, 36, 34, 35, 32, 33, 31};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 48) {
       switch (rotation) {
@@ -647,6 +684,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
       case 2:
         return {2,  1,  0,  5,  4,  3,  8,  7,  6,  11, 10, 9,  14, 13, 12, 17, 16, 15, 23, 21, 22, 19, 20, 18,
                 29, 27, 28, 25, 26, 24, 35, 33, 34, 31, 32, 30, 41, 39, 40, 37, 38, 36, 47, 45, 46, 43, 44, 42};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 52) {
       switch (rotation) {
@@ -659,6 +698,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
       case 2:
         return {0,  3,  2,  1,  6,  5,  4,  9,  8,  7,  12, 11, 10, 15, 14, 13, 18, 17, 16, 21, 20, 19, 27, 25, 26, 23,
                 24, 22, 33, 31, 32, 29, 30, 28, 39, 37, 38, 35, 36, 34, 45, 43, 44, 41, 42, 40, 51, 49, 50, 47, 48, 46};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 61) {
       switch (rotation) {
@@ -674,6 +715,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
         return {0,  3,  2,  1,  6,  5,  4,  9,  8,  7,  12, 11, 10, 15, 14, 13, 18, 17, 16, 21, 20,
                 19, 24, 23, 22, 30, 28, 29, 26, 27, 25, 36, 34, 35, 32, 33, 31, 42, 40, 41, 38, 39,
                 37, 48, 46, 47, 44, 45, 43, 54, 52, 53, 50, 51, 49, 60, 58, 59, 56, 57, 55};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 70) {
       switch (rotation) {
@@ -689,6 +732,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
         return {0,  3,  2,  1,  6,  5,  4,  9,  8,  7,  12, 11, 10, 15, 14, 13, 18, 17, 16, 21, 20, 19, 24, 23,
                 22, 27, 26, 25, 33, 31, 32, 29, 30, 28, 39, 37, 38, 35, 36, 34, 45, 43, 44, 41, 42, 40, 51, 49,
                 50, 47, 48, 46, 57, 55, 56, 53, 54, 52, 63, 61, 62, 59, 60, 58, 69, 67, 68, 65, 66, 64};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 73) {
       switch (rotation) {
@@ -704,6 +749,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
         return {0,  3,  2,  1,  6,  5,  4,  9,  8,  7,  12, 11, 10, 15, 14, 13, 18, 17, 16, 21, 20, 19, 24, 23, 22,
                 30, 28, 29, 26, 27, 25, 36, 34, 35, 32, 33, 31, 42, 40, 41, 38, 39, 37, 48, 46, 47, 44, 45, 43, 54,
                 52, 53, 50, 51, 49, 60, 58, 59, 56, 57, 55, 66, 64, 65, 62, 63, 61, 72, 70, 71, 68, 69, 67};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 79) {
       switch (rotation) {
@@ -722,9 +769,13 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
                 20, 19, 24, 23, 22, 27, 26, 25, 30, 29, 28, 36, 34, 35, 32, 33, 31, 42, 40, 41,
                 38, 39, 37, 48, 46, 47, 44, 45, 43, 54, 52, 53, 50, 51, 49, 60, 58, 59, 56, 57,
                 55, 66, 64, 65, 62, 63, 61, 72, 70, 71, 68, 69, 67, 78, 76, 77, 74, 75, 73};
+      default:
+        std::unreachable();
       }
+    } else {
+      static_assert(false, "Unsupported triangle adjacency quadrature number.");
     }
-  } else if constexpr (ElementType == ElementEnum::Quadrangle) {
+  } else if constexpr (ElementType == Quadrangle) {
     if constexpr (kAdjacencyElementQuadratureNumber == 4) {
       switch (rotation) {
       case 0:
@@ -735,6 +786,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
         return {3, 1, 2, 0};
       case 3:
         return {1, 0, 3, 2};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 9) {
       switch (rotation) {
@@ -746,6 +799,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
         return {8, 5, 2, 7, 4, 1, 6, 3, 0};
       case 3:
         return {2, 1, 0, 5, 4, 3, 8, 7, 6};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 16) {
       switch (rotation) {
@@ -757,6 +812,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
         return {15, 11, 7, 3, 14, 10, 6, 2, 13, 9, 5, 1, 12, 8, 4, 0};
       case 3:
         return {3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 25) {
       switch (rotation) {
@@ -768,6 +825,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
         return {24, 19, 14, 9, 4, 23, 18, 13, 8, 3, 22, 17, 12, 7, 2, 21, 16, 11, 6, 1, 20, 15, 10, 5, 0};
       case 3:
         return {4, 3, 2, 1, 0, 9, 8, 7, 6, 5, 14, 13, 12, 11, 10, 19, 18, 17, 16, 15, 24, 23, 22, 21, 20};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 36) {
       switch (rotation) {
@@ -783,6 +842,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
       case 3:
         return {5,  4,  3,  2,  1,  0,  11, 10, 9,  8,  7,  6,  17, 16, 15, 14, 13, 12,
                 23, 22, 21, 20, 19, 18, 29, 28, 27, 26, 25, 24, 35, 34, 33, 32, 31, 30};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 49) {
       switch (rotation) {
@@ -798,6 +859,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
       case 3:
         return {6,  5,  4,  3,  2,  1,  0,  13, 12, 11, 10, 9,  8,  7,  20, 19, 18, 17, 16, 15, 14, 27, 26, 25, 24,
                 23, 22, 21, 34, 33, 32, 31, 30, 29, 28, 41, 40, 39, 38, 37, 36, 35, 48, 47, 46, 45, 44, 43, 42};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 64) {
       switch (rotation) {
@@ -817,6 +880,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
         return {7,  6,  5,  4,  3,  2,  1,  0,  15, 14, 13, 12, 11, 10, 9,  8,  23, 22, 21, 20, 19, 18,
                 17, 16, 31, 30, 29, 28, 27, 26, 25, 24, 39, 38, 37, 36, 35, 34, 33, 32, 47, 46, 45, 44,
                 43, 42, 41, 40, 55, 54, 53, 52, 51, 50, 49, 48, 63, 62, 61, 60, 59, 58, 57, 56};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 81) {
       switch (rotation) {
@@ -840,6 +905,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
                 23, 22, 21, 20, 19, 18, 35, 34, 33, 32, 31, 30, 29, 28, 27, 44, 43, 42, 41, 40, 39,
                 38, 37, 36, 53, 52, 51, 50, 49, 48, 47, 46, 45, 62, 61, 60, 59, 58, 57, 56, 55, 54,
                 71, 70, 69, 68, 67, 66, 65, 64, 63, 80, 79, 78, 77, 76, 75, 74, 73, 72};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 100) {
       switch (rotation) {
@@ -863,6 +930,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
                 24, 23, 22, 21, 20, 39, 38, 37, 36, 35, 34, 33, 32, 31, 30, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40,
                 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 79, 78, 77, 76, 75,
                 74, 73, 72, 71, 70, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 121) {
       switch (rotation) {
@@ -894,6 +963,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
                 57,  56,  55,  76,  75, 74,  73,  72,  71,  70,  69,  68,  67,  66,  87,  86,  85,  84,  83,  82,  81,
                 80,  79,  78,  77,  98, 97,  96,  95,  94,  93,  92,  91,  90,  89,  88,  109, 108, 107, 106, 105, 104,
                 103, 102, 101, 100, 99, 120, 119, 118, 117, 116, 115, 114, 113, 112, 111, 110};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 144) {
       switch (rotation) {
@@ -927,6 +998,8 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
                 95,  94,  93,  92,  91,  90,  89,  88,  87,  86,  85,  84,  107, 106, 105, 104, 103, 102, 101, 100, 99,
                 98,  97,  96,  119, 118, 117, 116, 115, 114, 113, 112, 111, 110, 109, 108, 131, 130, 129, 128, 127, 126,
                 125, 124, 123, 122, 121, 120, 143, 142, 141, 140, 139, 138, 137, 136, 135, 134, 133, 132};
+      default:
+        std::unreachable();
       }
     } else if constexpr (kAdjacencyElementQuadratureNumber == 169) {
       switch (rotation) {
@@ -970,19 +1043,28 @@ getAdjacencyElementQuadratureSequence([[maybe_unused]] const int rotation) {
                 106, 105, 104, 129, 128, 127, 126, 125, 124, 123, 122, 121, 120, 119, 118, 117, 142, 141, 140,
                 139, 138, 137, 136, 135, 134, 133, 132, 131, 130, 155, 154, 153, 152, 151, 150, 149, 148, 147,
                 146, 145, 144, 143, 168, 167, 166, 165, 164, 163, 162, 161, 160, 159, 158, 157, 156};
+      default:
+        std::unreachable();
       }
+    } else {
+      static_assert(false, "Unsupported quadrangle adjacency quadrature number.");
     }
+  } else {
+    static_assert(false, "Unsupported adjacency ElementEnum.");
   }
 }
 
 template <ElementEnum ElementType>
 consteval int getAdjacencyElementRotationNumber() {
-  if constexpr (ElementType == ElementEnum::Point || ElementType == ElementEnum::Line) {
+  using enum ElementEnum;
+  if constexpr (ElementType == Point || ElementType == Line) {
     return 1;
-  } else if constexpr (ElementType == ElementEnum::Triangle) {
+  } else if constexpr (ElementType == Triangle) {
     return 3;
-  } else if constexpr (ElementType == ElementEnum::Quadrangle) {
+  } else if constexpr (ElementType == Quadrangle) {
     return 4;
+  } else {
+    static_assert(false, "Unsupported adjacency ElementEnum.");
   }
 }
 
@@ -1012,6 +1094,8 @@ consteval std::string_view getVtkTypeName() {
     return "Float32";
   } else if constexpr (std::is_same_v<Scalar, double>) {
     return "Float64";
+  } else {
+    static_assert(false, "Unsupported VTK scalar type.");
   }
 }
 
@@ -1026,26 +1110,29 @@ consteval int getElementVtkElementNumber() {
 
 template <ElementEnum ElementType>
 consteval std::array<int, getElementVtkElementNumber<ElementType>()> getElementVtkTypeNumber() {
-  if constexpr (ElementType == ElementEnum::Line) {
+  using enum ElementEnum;
+  if constexpr (ElementType == Line) {
     return {68};
-  } else if constexpr (ElementType == ElementEnum::Triangle) {
+  } else if constexpr (ElementType == Triangle) {
     return {69};
-  } else if constexpr (ElementType == ElementEnum::Quadrangle) {
+  } else if constexpr (ElementType == Quadrangle) {
     return {70};
-  } else if constexpr (ElementType == ElementEnum::Tetrahedron) {
+  } else if constexpr (ElementType == Tetrahedron) {
     return {71};
-  } else if constexpr (ElementType == ElementEnum::Pyramid) {
+  } else if constexpr (ElementType == Pyramid) {
     return {71, 71};
-  } else if constexpr (ElementType == ElementEnum::Hexahedron) {
+  } else if constexpr (ElementType == Hexahedron) {
     return {72};
+  } else {
+    static_assert(false, "Unsupported ElementEnum for VTK.");
   }
 }
 
 template <ElementEnum ElementType, int PolynomialOrder>
 consteval std::array<int, getElementVtkElementNumber<ElementType>()> getElementVtkPerNodeNumber() {
-  if constexpr (ElementType == ElementEnum::Pyramid) {
-    return {getElementNodeNumber<ElementEnum::Tetrahedron, PolynomialOrder>(),
-            getElementNodeNumber<ElementEnum::Tetrahedron, PolynomialOrder>()};
+  using enum ElementEnum;
+  if constexpr (ElementType == Pyramid) {
+    return {getElementNodeNumber<Tetrahedron, PolynomialOrder>(), getElementNodeNumber<Tetrahedron, PolynomialOrder>()};
   } else {
     return {getElementNodeNumber<ElementType, PolynomialOrder>()};
   }
@@ -1055,12 +1142,13 @@ template <ElementEnum ElementType, int PolynomialOrder>
 consteval int getElementVtkAllNodeNumber() {
   constexpr std::array<int, getElementVtkElementNumber<ElementType>()> kElementVtkPerNodeNumber{
       getElementVtkPerNodeNumber<ElementType, PolynomialOrder>()};
-  return std::accumulate(kElementVtkPerNodeNumber.begin(), kElementVtkPerNodeNumber.end(), 0);
+  return std::ranges::fold_left(kElementVtkPerNodeNumber, 0, std::plus{});
 }
 
 template <ElementEnum ElementType, int PolynomialOrder>
 consteval std::array<int, getElementVtkAllNodeNumber<ElementType, PolynomialOrder>()> getElementVTKConnectivity() {
-  if constexpr (ElementType == ElementEnum::Line) {
+  using enum ElementEnum;
+  if constexpr (ElementType == Line) {
     if constexpr (PolynomialOrder == 1) {
       return {0, 1};
     } else if constexpr (PolynomialOrder == 2) {
@@ -1071,8 +1159,10 @@ consteval std::array<int, getElementVtkAllNodeNumber<ElementType, PolynomialOrde
       return {0, 1, 2, 3, 4};
     } else if constexpr (PolynomialOrder == 5) {
       return {0, 1, 2, 3, 4, 5};
+    } else {
+      static_assert(false, "Unsupported PolynomialOrder.");
     }
-  } else if constexpr (ElementType == ElementEnum::Triangle) {
+  } else if constexpr (ElementType == Triangle) {
     if constexpr (PolynomialOrder == 1) {
       return {0, 1, 2};
     } else if constexpr (PolynomialOrder == 2) {
@@ -1083,9 +1173,10 @@ consteval std::array<int, getElementVtkAllNodeNumber<ElementType, PolynomialOrde
       return {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14};
     } else if constexpr (PolynomialOrder == 5) {
       return {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
+    } else {
+      static_assert(false, "Unsupported PolynomialOrder.");
     }
-  }
-  if constexpr (ElementType == ElementEnum::Quadrangle) {
+  } else if constexpr (ElementType == Quadrangle) {
     if constexpr (PolynomialOrder == 1) {
       return {0, 1, 2, 3};
     } else if constexpr (PolynomialOrder == 2) {
@@ -1097,9 +1188,10 @@ consteval std::array<int, getElementVtkAllNodeNumber<ElementType, PolynomialOrde
     } else if constexpr (PolynomialOrder == 5) {
       return {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 15, 14, 13, 12, 19, 18,
               17, 16, 20, 24, 25, 21, 31, 32, 33, 26, 30, 35, 34, 27, 23, 29, 28, 22};
+    } else {
+      static_assert(false, "Unsupported PolynomialOrder.");
     }
-  }
-  if constexpr (ElementType == ElementEnum::Tetrahedron) {
+  } else if constexpr (ElementType == Tetrahedron) {
     if constexpr (PolynomialOrder == 1) {
       return {0, 1, 2, 3};
     } else if constexpr (PolynomialOrder == 2) {
@@ -1113,8 +1205,10 @@ consteval std::array<int, getElementVtkAllNodeNumber<ElementType, PolynomialOrde
       return {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 19, 18, 17,
               16, 27, 26, 25, 24, 23, 22, 21, 20, 34, 35, 36, 37, 38, 39, 48, 46, 47, 51,
               49, 50, 40, 41, 42, 43, 44, 45, 28, 29, 30, 31, 32, 33, 52, 53, 54, 55};
+    } else {
+      static_assert(false, "Unsupported PolynomialOrder.");
     }
-  } else if constexpr (ElementType == ElementEnum::Pyramid) {
+  } else if constexpr (ElementType == Pyramid) {
     if constexpr (PolynomialOrder == 1) {
       return {0, 1, 3, 4, 2, 3, 1, 4};
     } else if constexpr (PolynomialOrder == 2) {
@@ -1132,8 +1226,10 @@ consteval std::array<int, getElementVtkAllNodeNumber<ElementType, PolynomialOrde
               61, 66, 71, 65, 73, 72, 77, 82, 83, 84, 2,  3,  1,  4,  25, 26, 27, 28, 62, 74, 76, 64, 17,
               18, 19, 20, 29, 30, 31, 32, 33, 34, 35, 36, 21, 22, 23, 24, 55, 56, 57, 58, 59, 60, 78, 81,
               80, 86, 89, 90, 50, 51, 49, 53, 54, 52, 63, 70, 67, 69, 75, 68, 79, 87, 85, 88};
+    } else {
+      static_assert(false, "Unsupported PolynomialOrder.");
     }
-  } else if constexpr (ElementType == ElementEnum::Hexahedron) {
+  } else if constexpr (ElementType == Hexahedron) {
     if constexpr (PolynomialOrder == 1) {
       return {0, 1, 2, 3, 4, 5, 6, 7};
     } else if constexpr (PolynomialOrder == 2) {
@@ -1161,7 +1257,11 @@ consteval std::array<int, getElementVtkAllNodeNumber<ElementType, PolynomialOrde
               163, 185, 186, 167, 155, 171, 170, 154, 164, 188, 189, 168, 192, 208, 209, 196, 195, 211, 210, 197,
               174, 201, 200, 172, 165, 191, 190, 169, 193, 212, 213, 199, 194, 215, 214, 198, 175, 202, 203, 173,
               156, 176, 177, 157, 178, 204, 205, 180, 179, 207, 206, 181, 159, 183, 182, 158};
+    } else {
+      static_assert(false, "Unsupported PolynomialOrder.");
     }
+  } else {
+    static_assert(false, "Unsupported ElementEnum for VTK connectivity.");
   }
 }
 
@@ -1258,6 +1358,8 @@ consteval int getConservedVariableNumber() {
                 EquationModelType == EquationModelEnum::IncompressibleEuler ||
                 EquationModelType == EquationModelEnum::IncompressibleNS) {
     return Dimension + 2;
+  } else {
+    static_assert(false, "Unsupported EquationModelEnum.");
   }
 }
 
@@ -1266,6 +1368,8 @@ template <int Dimension, EquationModelEnum EquationModelType, TurbulenceModelEnu
 consteval int getConservedVariableNumber() {
   if constexpr (TurbulenceModelType == TurbulenceModelEnum::SA) {
     return Dimension + 3;
+  } else {
+    static_assert(false, "Unsupported TurbulenceModelEnum.");
   }
 }
 
@@ -1276,6 +1380,8 @@ consteval int getComputationalVariableNumber() {
                 EquationModelType == EquationModelEnum::IncompressibleEuler ||
                 EquationModelType == EquationModelEnum::IncompressibleNS) {
     return Dimension + 3;
+  } else {
+    static_assert(false, "Unsupported EquationModelEnum.");
   }
 }
 
@@ -1284,6 +1390,8 @@ template <int Dimension, EquationModelEnum EquationModelType, TurbulenceModelEnu
 consteval int getComputationalVariableNumber() {
   if constexpr (TurbulenceModelType == TurbulenceModelEnum::SA) {
     return Dimension + 4;
+  } else {
+    static_assert(false, "Unsupported TurbulenceModelEnum.");
   }
 }
 
@@ -1294,6 +1402,8 @@ consteval int getPrimitiveVariableNumber() {
                 EquationModelType == EquationModelEnum::IncompressibleEuler ||
                 EquationModelType == EquationModelEnum::IncompressibleNS) {
     return Dimension + 2;
+  } else {
+    static_assert(false, "Unsupported EquationModelEnum.");
   }
 }
 
@@ -1302,14 +1412,16 @@ template <int Dimension, EquationModelEnum EquationModelType, TurbulenceModelEnu
 consteval int getPrimitiveVariableNumber() {
   if constexpr (TurbulenceModelType == TurbulenceModelEnum::SA) {
     return Dimension + 3;
+  } else {
+    static_assert(false, "Unsupported TurbulenceModelEnum.");
   }
 }
 
 template <DimensionEnum Dimension, PolynomialOrderEnum PolynomialOrder, BoundaryTimeEnum BoundaryTimeType,
           SourceTermEnum SourceTermType>
 struct SolveControl {
-  static constexpr int kDimension{magic_enum::enum_integer(Dimension)};
-  static constexpr int kPolynomialOrder{magic_enum::enum_integer(PolynomialOrder)};
+  static constexpr int kDimension{std::to_underlying(Dimension)};
+  static constexpr int kPolynomialOrder{std::to_underlying(PolynomialOrder)};
   static constexpr BoundaryTimeEnum kBoundaryTime{BoundaryTimeType};
   static constexpr SourceTermEnum kSourceTerm{SourceTermType};
 };
@@ -1394,63 +1506,74 @@ struct SimulationControl : SolveControl, NumericalControl, EquationVariable {
 
 template <typename SimulationControl>
 [[nodiscard]] consteval int getMaxVolumeElementAdjacencyNumber() {
+  using enum ElementEnum;
   constexpr MeshModelEnum kMeshModel = SimulationControl::kMeshModel;
   return std::max({
-      kMeshModel == MeshModelEnum::Line ? getVolumeElementAdjacencyNumber<ElementEnum::Line>() : 0,
-      HasTriangle<kMeshModel> ? getVolumeElementAdjacencyNumber<ElementEnum::Triangle>() : 0,
-      HasQuadrangle<kMeshModel> ? getVolumeElementAdjacencyNumber<ElementEnum::Quadrangle>() : 0,
-      HasTetrahedron<kMeshModel> ? getVolumeElementAdjacencyNumber<ElementEnum::Tetrahedron>() : 0,
-      HasPyramid<kMeshModel> ? getVolumeElementAdjacencyNumber<ElementEnum::Pyramid>() : 0,
-      HasHexahedron<kMeshModel> ? getVolumeElementAdjacencyNumber<ElementEnum::Hexahedron>() : 0,
+      kMeshModel == MeshModelEnum::Line ? getVolumeElementAdjacencyNumber<Line>() : 0,
+      HasTriangle<kMeshModel> ? getVolumeElementAdjacencyNumber<Triangle>() : 0,
+      HasQuadrangle<kMeshModel> ? getVolumeElementAdjacencyNumber<Quadrangle>() : 0,
+      HasTetrahedron<kMeshModel> ? getVolumeElementAdjacencyNumber<Tetrahedron>() : 0,
+      HasPyramid<kMeshModel> ? getVolumeElementAdjacencyNumber<Pyramid>() : 0,
+      HasHexahedron<kMeshModel> ? getVolumeElementAdjacencyNumber<Hexahedron>() : 0,
   });
 }
 
+template <bool Condition, typename ElementTraitType>
+using OptionalElementTagTuple =
+    std::conditional_t<Condition, std::tuple<std::type_identity<ElementTraitType>>, std::tuple<>>;
+
+template <typename SimulationControl>
+using ActiveVolumeElementTuple = decltype(std::tuple_cat(
+    OptionalElementTagTuple<SimulationControl::kDimension == 1, VolumeLineTrait<SimulationControl::kPolynomialOrder>>{},
+    OptionalElementTagTuple<SimulationControl::kDimension == 2 && HasTriangle<SimulationControl::kMeshModel>,
+                            VolumeTriangleTrait<SimulationControl::kPolynomialOrder>>{},
+    OptionalElementTagTuple<SimulationControl::kDimension == 2 && HasQuadrangle<SimulationControl::kMeshModel>,
+                            VolumeQuadrangleTrait<SimulationControl::kPolynomialOrder>>{},
+    OptionalElementTagTuple<SimulationControl::kDimension == 3 && HasTetrahedron<SimulationControl::kMeshModel>,
+                            VolumeTetrahedronTrait<SimulationControl::kPolynomialOrder>>{},
+    OptionalElementTagTuple<SimulationControl::kDimension == 3 && HasPyramid<SimulationControl::kMeshModel>,
+                            VolumePyramidTrait<SimulationControl::kPolynomialOrder>>{},
+    OptionalElementTagTuple<SimulationControl::kDimension == 3 && HasHexahedron<SimulationControl::kMeshModel>,
+                            VolumeHexahedronTrait<SimulationControl::kPolynomialOrder>>{}));
+
+template <typename SimulationControl>
+using ActiveAdjacencyElementTuple = decltype(std::tuple_cat(
+    OptionalElementTagTuple<SimulationControl::kDimension == 1,
+                            AdjacencyPointTrait<SimulationControl::kPolynomialOrder>>{},
+    OptionalElementTagTuple<SimulationControl::kDimension == 2,
+                            AdjacencyLineTrait<SimulationControl::kPolynomialOrder>>{},
+    OptionalElementTagTuple<SimulationControl::kDimension == 3 && HasAdjacencyTriangle<SimulationControl::kMeshModel>,
+                            AdjacencyTriangleTrait<SimulationControl::kPolynomialOrder>>{},
+    OptionalElementTagTuple<SimulationControl::kDimension == 3 && HasAdjacencyQuadrangle<SimulationControl::kMeshModel>,
+                            AdjacencyQuadrangleTrait<SimulationControl::kPolynomialOrder>>{}));
+
 template <typename SimulationControl, typename Callback>
 inline void forEachVolumeElementType(Callback&& callback) {
-  if constexpr (SimulationControl::kDimension == 1) {
-    callback.template operator()<VolumeLineTrait<SimulationControl::kPolynomialOrder>>();
-  } else if constexpr (SimulationControl::kDimension == 2) {
-    if constexpr (HasTriangle<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumeTriangleTrait<SimulationControl::kPolynomialOrder>>();
-    }
-    if constexpr (HasQuadrangle<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumeQuadrangleTrait<SimulationControl::kPolynomialOrder>>();
-    }
-  } else if constexpr (SimulationControl::kDimension == 3) {
-    if constexpr (HasTetrahedron<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumeTetrahedronTrait<SimulationControl::kPolynomialOrder>>();
-    }
-    if constexpr (HasPyramid<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumePyramidTrait<SimulationControl::kPolynomialOrder>>();
-    }
-    if constexpr (HasHexahedron<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumeHexahedronTrait<SimulationControl::kPolynomialOrder>>();
-    }
+  using ActiveTuple = ActiveVolumeElementTuple<SimulationControl>;
+  static_assert(std::tuple_size_v<ActiveTuple> > 0, "Unsupported SimulationControl volume element configuration.");
+  template for ([[maybe_unused]] const auto element_tag : ActiveTuple{}) {
+    using VolumeElementTrait = decltype(element_tag)::type;
+    callback.template operator()<VolumeElementTrait>();
   }
 }
 
 template <typename SimulationControl, typename Callback>
 inline void forEachAdjacencyElementType(Callback&& callback) {
-  if constexpr (SimulationControl::kDimension == 1) {
-    callback.template operator()<AdjacencyPointTrait<SimulationControl::kPolynomialOrder>>();
-  } else if constexpr (SimulationControl::kDimension == 2) {
-    callback.template operator()<AdjacencyLineTrait<SimulationControl::kPolynomialOrder>>();
-  } else if constexpr (SimulationControl::kDimension == 3) {
-    if constexpr (HasAdjacencyTriangle<SimulationControl::kMeshModel>) {
-      callback.template operator()<AdjacencyTriangleTrait<SimulationControl::kPolynomialOrder>>();
-    }
-    if constexpr (HasAdjacencyQuadrangle<SimulationControl::kMeshModel>) {
-      callback.template operator()<AdjacencyQuadrangleTrait<SimulationControl::kPolynomialOrder>>();
-    }
+  using ActiveTuple = ActiveAdjacencyElementTuple<SimulationControl>;
+  static_assert(std::tuple_size_v<ActiveTuple> > 0, "Unsupported SimulationControl adjacency element configuration.");
+  template for ([[maybe_unused]] const auto element_tag : ActiveTuple{}) {
+    using AdjacencyElementTrait = decltype(element_tag)::type;
+    callback.template operator()<AdjacencyElementTrait>();
   }
 }
 
 template <typename AdjacencyElementTrait, typename SimulationControl, typename Callback>
 inline decltype(auto) dispatchAdjacencyParentVolumeElement([[maybe_unused]] const Isize parent_gmsh_type_number,
                                                            Callback&& callback) {
-  if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Point) {
+  using enum ElementEnum;
+  if constexpr (AdjacencyElementTrait::kElementType == Point) {
     return callback.template operator()<VolumeLineTrait<SimulationControl::kPolynomialOrder>>();
-  } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Line) {
+  } else if constexpr (AdjacencyElementTrait::kElementType == Line) {
     if constexpr (HasTriangle<SimulationControl::kMeshModel> && HasQuadrangle<SimulationControl::kMeshModel>) {
       if (parent_gmsh_type_number == VolumeTriangleTrait<SimulationControl::kPolynomialOrder>::kGmshTypeNumber) {
         return callback.template operator()<VolumeTriangleTrait<SimulationControl::kPolynomialOrder>>();
@@ -1460,8 +1583,10 @@ inline decltype(auto) dispatchAdjacencyParentVolumeElement([[maybe_unused]] cons
       return callback.template operator()<VolumeTriangleTrait<SimulationControl::kPolynomialOrder>>();
     } else if constexpr (HasQuadrangle<SimulationControl::kMeshModel>) {
       return callback.template operator()<VolumeQuadrangleTrait<SimulationControl::kPolynomialOrder>>();
+    } else {
+      static_assert(false, "Unsupported 2D MeshModelEnum for AdjacencyLineTrait.");
     }
-  } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Triangle) {
+  } else if constexpr (AdjacencyElementTrait::kElementType == Triangle) {
     if constexpr (HasTetrahedron<SimulationControl::kMeshModel> && HasPyramid<SimulationControl::kMeshModel>) {
       if (parent_gmsh_type_number == VolumeTetrahedronTrait<SimulationControl::kPolynomialOrder>::kGmshTypeNumber) {
         return callback.template operator()<VolumeTetrahedronTrait<SimulationControl::kPolynomialOrder>>();
@@ -1469,8 +1594,10 @@ inline decltype(auto) dispatchAdjacencyParentVolumeElement([[maybe_unused]] cons
       return callback.template operator()<VolumePyramidTrait<SimulationControl::kPolynomialOrder>>();
     } else if constexpr (HasTetrahedron<SimulationControl::kMeshModel>) {
       return callback.template operator()<VolumeTetrahedronTrait<SimulationControl::kPolynomialOrder>>();
+    } else {
+      static_assert(false, "Unsupported 3D MeshModelEnum for AdjacencyTriangleTrait.");
     }
-  } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
+  } else if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
     if constexpr (HasPyramid<SimulationControl::kMeshModel> && HasHexahedron<SimulationControl::kMeshModel>) {
       if (parent_gmsh_type_number == VolumePyramidTrait<SimulationControl::kPolynomialOrder>::kGmshTypeNumber) {
         return callback.template operator()<VolumePyramidTrait<SimulationControl::kPolynomialOrder>>();
@@ -1478,29 +1605,34 @@ inline decltype(auto) dispatchAdjacencyParentVolumeElement([[maybe_unused]] cons
       return callback.template operator()<VolumeHexahedronTrait<SimulationControl::kPolynomialOrder>>();
     } else if constexpr (HasHexahedron<SimulationControl::kMeshModel>) {
       return callback.template operator()<VolumeHexahedronTrait<SimulationControl::kPolynomialOrder>>();
+    } else {
+      static_assert(false, "Unsupported 3D MeshModelEnum for AdjacencyQuadrangleTrait.");
     }
+  } else {
+    static_assert(false, "Unsupported AdjacencyElementTrait.");
   }
 }
 
 template <typename AdjacencyElementTrait, typename SimulationControl, typename Callback>
 inline void forEachAdjacencyParentVolumeElement(Callback&& callback) {
-  if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Point) {
+  using enum ElementEnum;
+  if constexpr (AdjacencyElementTrait::kElementType == Point) {
     callback.template operator()<VolumeLineTrait<SimulationControl::kPolynomialOrder>>();
-  } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Line) {
+  } else if constexpr (AdjacencyElementTrait::kElementType == Line) {
     if constexpr (HasTriangle<SimulationControl::kMeshModel>) {
       callback.template operator()<VolumeTriangleTrait<SimulationControl::kPolynomialOrder>>();
     }
     if constexpr (HasQuadrangle<SimulationControl::kMeshModel>) {
       callback.template operator()<VolumeQuadrangleTrait<SimulationControl::kPolynomialOrder>>();
     }
-  } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Triangle) {
+  } else if constexpr (AdjacencyElementTrait::kElementType == Triangle) {
     if constexpr (HasTetrahedron<SimulationControl::kMeshModel>) {
       callback.template operator()<VolumeTetrahedronTrait<SimulationControl::kPolynomialOrder>>();
     }
     if constexpr (HasPyramid<SimulationControl::kMeshModel>) {
       callback.template operator()<VolumePyramidTrait<SimulationControl::kPolynomialOrder>>();
     }
-  } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
+  } else if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
     if constexpr (HasPyramid<SimulationControl::kMeshModel>) {
       callback.template operator()<VolumePyramidTrait<SimulationControl::kPolynomialOrder>>();
     }

@@ -26,18 +26,22 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <inplace_vector>
 #include <iostream>
 #include <iterator>
-#include <limits>
 #include <magic_enum/magic_enum.hpp>
 #include <nlohmann/json.hpp>
+#include <numeric>
 #include <optional>
+#include <print>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
 #include <sycl/sycl.hpp>
 #include <system_error>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "Cmake.cpp"
@@ -60,6 +64,8 @@ template <typename SimulationControl>
     return "rho*E";
   } else if constexpr (IsIncompressible<SimulationControl::kEquationModel>) {
     return "rho*e";
+  } else {
+    static_assert(false, "Unsupported EquationModelEnum.");
   }
 }
 
@@ -221,7 +227,7 @@ namespace TuiFormat {
   if (max_width <= 3) {
     return std::string{TerminalLine::utf8SuffixByCols(text, max_width)};
   }
-  return ".." + std::string{TerminalLine::utf8SuffixByCols(text, max_width - 2)};
+  return std::string{".."} + TerminalLine::utf8SuffixByCols(text, max_width - 2);
 }
 
 [[nodiscard]] inline std::string extractDirectoryName(const std::filesystem::path& directory) {
@@ -241,13 +247,13 @@ namespace TuiFormat {
       negative ? (0ULL - static_cast<std::uint64_t>(value)) : static_cast<std::uint64_t>(value);
   const std::string digits = std::to_string(magnitude);
   std::string formatted;
-  formatted.reserve(digits.size() + digits.size() / 3U + (negative ? 1U : 0U));
+  formatted.reserve(digits.size() + digits.size() / 3UZ + (negative ? 1UZ : 0UZ));
   if (negative) {
     formatted.push_back('-');
   }
   const std::size_t len = digits.size();
-  for (std::size_t i = 0; i < len; i++) {
-    if (i > 0U && ((len - i) % 3U == 0U)) {
+  for (std::size_t i = 0UZ; i < len; i++) {
+    if (i > 0UZ && ((len - i) % 3UZ == 0UZ)) {
       formatted.push_back(',');
     }
     formatted.push_back(digits[i]);
@@ -491,10 +497,11 @@ struct ResidualHistory {
   }
 
   void compactBuckets() {
-    const std::size_t merged_count = this->buckets_.size() / 2U;
-    for (std::size_t i = 0; i < merged_count; i++) {
-      const ResidualBucket<VariableNumber>& lhs = this->buckets_[2U * i];
-      const ResidualBucket<VariableNumber>& rhs = this->buckets_[2U * i + 1U];
+    const std::size_t merged_count = this->buckets_.size() / 2UZ;
+    const std::span<ResidualBucket<VariableNumber>> bucket_span{this->buckets_.data(), 2UZ * merged_count};
+    for (const auto [i, pair] : std::views::enumerate(bucket_span | std::views::chunk(2))) {
+      const ResidualBucket<VariableNumber>& lhs = pair[0];
+      const ResidualBucket<VariableNumber>& rhs = pair[1];
       ResidualBucket<VariableNumber> merged = lhs;
       merged.step_end_ = rhs.step_end_;
       merged.last_ = rhs.last_;
@@ -504,7 +511,7 @@ struct ResidualHistory {
           merged.max_(v) = std::max(merged.max_(v), rhs.max_(v));
         }
       }
-      this->buckets_[i] = merged;
+      this->buckets_[static_cast<std::size_t>(i)] = merged;
     }
     this->buckets_.resize(merged_count);
     this->samples_per_bucket_ *= 2;
@@ -601,9 +608,7 @@ struct ResidualHistory {
   }
 
   [[nodiscard]] std::optional<double> computeLogSlopePer1000(const int variable_index) const {
-    std::array<double, static_cast<std::size_t>(kRecentCapacity)> xs{};
-    std::array<double, static_cast<std::size_t>(kRecentCapacity)> ys{};
-    int count = 0;
+    std::inplace_vector<std::pair<double, double>, static_cast<std::size_t>(kRecentCapacity)> points;
     double sum_x = 0.0;
     double sum_y = 0.0;
     for (int i = 0; i < this->recent_.size(); i++) {
@@ -612,23 +617,21 @@ struct ResidualHistory {
       if (value > 0.0_r && std::isfinite(value)) {
         const double x = static_cast<double>(sample.step_);
         const double y = std::log10(static_cast<double>(value));
-        xs[static_cast<std::size_t>(count)] = x;
-        ys[static_cast<std::size_t>(count)] = y;
+        points.emplace_back(x, y);
         sum_x += x;
         sum_y += y;
-        count++;
       }
     }
-    if (count < 2) {
+    if (points.size() < 2UZ) {
       return std::nullopt;
     }
-    const double mean_x = sum_x / static_cast<double>(count);
-    const double mean_y = sum_y / static_cast<double>(count);
+    const double mean_x = sum_x / static_cast<double>(points.size());
+    const double mean_y = sum_y / static_cast<double>(points.size());
     double s_xx = 0.0;
     double s_xy = 0.0;
-    for (int i = 0; i < count; i++) {
-      const double dx = xs[static_cast<std::size_t>(i)] - mean_x;
-      const double dy = ys[static_cast<std::size_t>(i)] - mean_y;
+    for (const auto [x, y] : points) {
+      const double dx = x - mean_x;
+      const double dy = y - mean_y;
       s_xx += dx * dx;
       s_xy += dx * dy;
     }
@@ -639,16 +642,17 @@ struct ResidualHistory {
   }
 
   [[nodiscard]] static TrendEnum classifyTrend(const std::optional<double> slope) {
-    if (!slope.has_value()) {
-      return TrendEnum::Stagnant;
-    }
-    if (*slope < -kTrendThreshold) {
-      return TrendEnum::Decreasing;
-    }
-    if (*slope > kTrendThreshold) {
-      return TrendEnum::Increasing;
-    }
-    return TrendEnum::Stagnant;
+    return slope
+        .transform([](const double value) -> TrendEnum {
+          if (value < -kTrendThreshold) {
+            return TrendEnum::Decreasing;
+          }
+          if (value > kTrendThreshold) {
+            return TrendEnum::Increasing;
+          }
+          return TrendEnum::Stagnant;
+        })
+        .value_or(TrendEnum::Stagnant);
   }
 };
 
@@ -788,12 +792,14 @@ struct CommandLineTui {
   PhaseEnum phase_{PhaseEnum::Mesh};
   bool y_range_initialized_{false};
 
-  CommandLineTui() : device_name_(TuiFormat::buildDeviceName()) { this->frame_buffer_.reserve(65536U); }
+  CommandLineTui() : device_name_(TuiFormat::buildDeviceName()) { this->frame_buffer_.reserve(65536UZ); }
 
-  CommandLineTui(const CommandLineTui&) = delete;
-  CommandLineTui& operator=(const CommandLineTui&) = delete;
-  CommandLineTui(CommandLineTui&&) = delete;
-  CommandLineTui& operator=(CommandLineTui&&) = delete;
+  CommandLineTui(const CommandLineTui&) = delete ("CommandLineTui manages terminal screen state and cannot be copied.");
+  CommandLineTui& operator=(const CommandLineTui&) =
+      delete ("CommandLineTui manages terminal screen state and cannot be copied.");
+  CommandLineTui(CommandLineTui&&) = delete ("CommandLineTui manages terminal screen state and cannot be moved.");
+  CommandLineTui& operator=(CommandLineTui&&) =
+      delete ("CommandLineTui manages terminal screen state and cannot be moved.");
 
   [[nodiscard]] static int niceCeil(const int value) {
     const std::int64_t target = std::max<std::int64_t>(value, 1);
@@ -810,7 +816,7 @@ struct CommandLineTui {
     if (target <= 5 * base) {
       return static_cast<int>(5 * base);
     }
-    return static_cast<int>(std::min<std::int64_t>(10 * base, std::numeric_limits<int>::max()));
+    return std::saturating_cast<int>(10 * base);
   }
 
   static constexpr std::array<RgbColor, static_cast<std::size_t>(kVariableNumber)> getRgbPalette() {
@@ -823,25 +829,57 @@ struct CommandLineTui {
 
   [[nodiscard]] PhaseBadgeStyle getPhaseBadgeStyle() const {
     if (this->solver_failed_) {
-      return PhaseBadgeStyle{"✗", "FAIL", TerminalPalette::kBadgeFailFg, TerminalPalette::kBadgeFailBg,
-                             TerminalPalette::kBoxFail};
+      return PhaseBadgeStyle{
+          .glyph_ = "✗",
+          .label_ = "FAIL",
+          .fg_ = TerminalPalette::kBadgeFailFg,
+          .bg_ = TerminalPalette::kBadgeFailBg,
+          .border_ = TerminalPalette::kBoxFail,
+      };
     }
     switch (this->phase_) {
     case PhaseEnum::Mesh:
-      return PhaseBadgeStyle{"●", "MESH", TerminalPalette::kBadgeMeshFg, TerminalPalette::kBadgeMeshBg,
-                             TerminalPalette::kBoxHeader};
+      return PhaseBadgeStyle{
+          .glyph_ = "●",
+          .label_ = "MESH",
+          .fg_ = TerminalPalette::kBadgeMeshFg,
+          .bg_ = TerminalPalette::kBadgeMeshBg,
+          .border_ = TerminalPalette::kBoxHeader,
+      };
     case PhaseEnum::Solver:
-      return PhaseBadgeStyle{"●", "SOLVE", TerminalPalette::kBadgeSolveFg, TerminalPalette::kBadgeSolveBg,
-                             TerminalPalette::kBoxResidual};
+      return PhaseBadgeStyle{
+          .glyph_ = "●",
+          .label_ = "SOLVE",
+          .fg_ = TerminalPalette::kBadgeSolveFg,
+          .bg_ = TerminalPalette::kBadgeSolveBg,
+          .border_ = TerminalPalette::kBoxResidual,
+      };
     case PhaseEnum::SolverFinished:
-      return PhaseBadgeStyle{"✓", "SOLVED", TerminalPalette::kBadgeDoneFg, TerminalPalette::kBadgeDoneBg,
-                             TerminalPalette::kBoxStats};
+      return PhaseBadgeStyle{
+          .glyph_ = "✓",
+          .label_ = "SOLVED",
+          .fg_ = TerminalPalette::kBadgeDoneFg,
+          .bg_ = TerminalPalette::kBadgeDoneBg,
+          .border_ = TerminalPalette::kBoxStats,
+      };
     case PhaseEnum::View:
-      return PhaseBadgeStyle{"●", "VIEW", TerminalPalette::kBadgeViewFg, TerminalPalette::kBadgeViewBg,
-                             TerminalPalette::kBoxWarn};
+      return PhaseBadgeStyle{
+          .glyph_ = "●",
+          .label_ = "VIEW",
+          .fg_ = TerminalPalette::kBadgeViewFg,
+          .bg_ = TerminalPalette::kBadgeViewBg,
+          .border_ = TerminalPalette::kBoxWarn,
+      };
     case PhaseEnum::ViewFinished:
-      return PhaseBadgeStyle{"✓", "DONE", TerminalPalette::kBadgeDoneFg, TerminalPalette::kBadgeDoneBg,
-                             TerminalPalette::kBoxStats};
+      return PhaseBadgeStyle{
+          .glyph_ = "✓",
+          .label_ = "DONE",
+          .fg_ = TerminalPalette::kBadgeDoneFg,
+          .bg_ = TerminalPalette::kBadgeDoneBg,
+          .border_ = TerminalPalette::kBoxStats,
+      };
+    default:
+      std::unreachable();
     }
   }
 
@@ -1211,8 +1249,9 @@ struct CommandLineTui {
         continue;
       }
       this->x_axis_has_tick_[static_cast<std::size_t>(col)] = 1U;
-      for (int i = 0; i < label_len; i++) {
-        this->x_label_line_[static_cast<std::size_t>(start + i)] = label[static_cast<std::size_t>(i)];
+      const std::size_t start_col = static_cast<std::size_t>(start);
+      for (std::size_t i = 0; i < label.size(); i++) {
+        this->x_label_line_[start_col + i] = label[i];
       }
       last_label_end = start + label_len;
     }
@@ -1419,13 +1458,13 @@ struct CommandLineTui {
   }
 
   static void appendDecadeDrop(TerminalLine& line, const Real peak, const Real value) {
-    const std::optional<double> drop =
-        TuiFormat::computeDecadeDrop(static_cast<double>(peak), static_cast<double>(value));
-    if (!drop.has_value()) {
-      line.appendText("      --", TerminalPalette::kMutedFg, false, false);
-      return;
-    }
-    line.appendText(TuiFormat::formatDecadeDrop(*drop), CommandLineTui::getDecadeDropColor(*drop), false, false);
+    const auto [text, color] =
+        TuiFormat::computeDecadeDrop(static_cast<double>(peak), static_cast<double>(value))
+            .transform([](const double drop) -> std::pair<std::string, RgbColor> {
+              return {TuiFormat::formatDecadeDrop(drop), CommandLineTui::getDecadeDropColor(drop)};
+            })
+            .value_or(std::pair<std::string, RgbColor>{std::string{"      --"}, TerminalPalette::kMutedFg});
+    line.appendText(text, color, false, false);
   }
 
   static void appendResidualValue(TerminalLine& line, const Real value, const int col_width) {
@@ -1670,14 +1709,20 @@ struct CommandLineTui {
       }
       this->appendAxisTick(TuiFormat::formatCompactRate(tick_val));
     } else if (has_tick) {
-      this->appendAxisTick(is_top ? "10" : (is_mid ? "5" : "0"));
+      std::string_view fallback_tick{"0"};
+      if (is_top) {
+        fallback_tick = "10";
+      } else if (is_mid) {
+        fallback_tick = "5";
+      }
+      this->appendAxisTick(fallback_tick);
     } else {
       this->appendAxisBlank();
     }
 
     if (rate_count > 0) {
       const RgbColor trace_color = TerminalPalette::kSpeedTraceColor;
-      this->speed_canvas_.appendRow(this->frame_buffer_, plot_row, std::span<const RgbColor>{&trace_color, 1U},
+      this->speed_canvas_.appendRow(this->frame_buffer_, plot_row, std::span<const RgbColor>{&trace_color, 1UZ},
                                     this->color_mode_, has_tick, TerminalPalette::kGridFg);
     } else if (is_mid) {
       TerminalLine empty_plot{this->frame_buffer_, this->color_mode_, speed_plot_w};
@@ -1777,23 +1822,27 @@ struct CommandLineTui {
     const int content_row = local_row - 1;
     TerminalBox::Row line{this->frame_buffer_, outer_w, TerminalPalette::kBoxStats, this->color_mode_, true};
     switch (content_row) {
-    case 0:
+    case 0: {
       line.appendKeyLabel("GeoAvg", 8);
       if (frame.geo_mean_.has_value()) {
         line.appendText(std::format("{:.2e}", *frame.geo_mean_), TerminalPalette::kInkFg, true, false);
-        if (const std::optional<double> drop =
-                TuiFormat::computeDecadeDrop(this->history_.geo_mean_max_, *frame.geo_mean_);
-            drop.has_value()) {
-          const std::string drop_str = TuiFormat::formatDecadeDrop(*drop);
-          if (line.remaining_ >= static_cast<int>(drop_str.size()) + 2) {
-            line.appendSpaces(2);
-            line.appendText(drop_str, CommandLineTui::getDecadeDropColor(*drop), false, false);
-          }
-        }
       } else {
         line.appendText("--", TerminalPalette::kSubtleFg);
       }
+      if (const std::optional<std::pair<std::string, RgbColor>> drop_badge =
+              frame.geo_mean_
+                  .and_then([&](const double geo_mean) -> std::optional<double> {
+                    return TuiFormat::computeDecadeDrop(this->history_.geo_mean_max_, geo_mean);
+                  })
+                  .transform([](const double drop) -> std::pair<std::string, RgbColor> {
+                    return {TuiFormat::formatDecadeDrop(drop), CommandLineTui::getDecadeDropColor(drop)};
+                  });
+          drop_badge.has_value() && line.remaining_ >= static_cast<int>(drop_badge->first.size()) + 2) {
+        line.appendSpaces(2);
+        line.appendText(drop_badge->first, drop_badge->second, false, false);
+      }
       break;
+    }
     case 1:
     case 2: {
       const int var_idx = (content_row == 1) ? frame.max_var_ : frame.min_var_;
@@ -1836,9 +1885,12 @@ struct CommandLineTui {
       if (frame.mean_slope_per_1k_.has_value()) {
         const double slope = *frame.mean_slope_per_1k_;
         constexpr double kSlopeThreshold = ResidualHistory<kVariableNumber>::kTrendThreshold;
-        const RgbColor slope_col = (slope < -kSlopeThreshold) ? TerminalPalette::kGoodFg
-                                                              : ((slope > kSlopeThreshold) ? TerminalPalette::kBadFg
-                                                                                           : TerminalPalette::kMutedFg);
+        RgbColor slope_col = TerminalPalette::kMutedFg;
+        if (slope < -kSlopeThreshold) {
+          slope_col = TerminalPalette::kGoodFg;
+        } else if (slope > kSlopeThreshold) {
+          slope_col = TerminalPalette::kBadFg;
+        }
         const std::string slope_str = (std::abs(slope) < 0.005) ? "0.00 dec/1k" : std::format("{:+.2f} dec/1k", slope);
         line.appendText(slope_str, slope_col, true);
       } else {
@@ -2273,7 +2325,8 @@ struct CommandLineTui {
                      this->short_view_output_dir_);
     }
 
-    std::cout << summary << std::flush;
+    std::print(std::cout, "{}", summary);
+    std::cout.flush();
   }
 };
 
@@ -2360,7 +2413,8 @@ struct CommandLine {
         {"elapsed_s", CommandLine::getElapsedSeconds(this->run_start_)},
     });
     record.update(payload);
-    std::cout << record.dump() << '\n' << std::flush;
+    std::println(std::cout, "{}", record.dump());
+    std::cout.flush();
     this->last_progress_ = Clock::now();
   }
 
@@ -2402,14 +2456,15 @@ struct CommandLine {
         this->tui_->leaveAlternateScreen();
       }
       // Fatal diagnostics remain visible even when ordinary progress is disabled.
-      std::cerr << std::format("{} [{} / {}]: {}\n", level, phase, code, message) << std::flush;
+      std::println(std::cerr, "{} [{} / {}]: {}", level, phase, code, message);
+      std::cerr.flush();
     }
   }
 
   void initializeMesh(const std::filesystem::path& mesh_file_path) {
     this->mesh_file_path_ = mesh_file_path;
     this->phase_start_ = Clock::now();
-    if (this->command_line_type_ == CommandLineEnum::Tui) {
+    if (this->command_line_type_ == CommandLineEnum::Tui && this->tui_.has_value()) {
       this->tui_->setMeshFile(mesh_file_path);
     } else if (this->command_line_type_ == CommandLineEnum::Agent) {
       this->emitEvent("mesh_started", nlohmann::ordered_json::object({{"mesh_file", mesh_file_path.string()}}));
@@ -2417,7 +2472,7 @@ struct CommandLine {
   }
 
   void finalizeMesh(const Isize node_number, const Isize volume_element_number, const Isize dof_number = 0) {
-    if (this->command_line_type_ == CommandLineEnum::Tui) {
+    if (this->command_line_type_ == CommandLineEnum::Tui && this->tui_.has_value()) {
       this->tui_->setMeshReady(node_number, volume_element_number, dof_number,
                                CommandLine::getElapsedSeconds(this->phase_start_));
       this->tui_->enterAlternateScreen();
@@ -2440,11 +2495,10 @@ struct CommandLine {
     this->delta_time_ = time_integration.delta_time_;
     this->time_start_ = time_integration.time_start_;
     if constexpr (SimulationControl::kInitialCondition != InitialConditionEnum::LastStep) {
-      error_finout << CommandLine::getResidualHeader() << '\n'
-                   << CommandLine::getResidualLine(
-                          Eigen::Vector<Real, SimulationControl::kConservedVariableNumber>::Zero(),
-                          time_integration.time_start_)
-                   << '\n';
+      std::println(
+          error_finout, "{}\n{}", CommandLine::getResidualHeader(),
+          CommandLine::getResidualLine(Eigen::Vector<Real, SimulationControl::kConservedVariableNumber>::Zero(),
+                                       time_integration.time_start_));
     }
     this->phase_start_ = Clock::now();
     this->iteration_start_ = time_integration.iteration_start_;
@@ -2452,7 +2506,7 @@ struct CommandLine {
     this->residual_step_ = -1;
     this->output_directory_ = output_directory;
     this->solver_output_directory_ = output_directory;
-    if (this->command_line_type_ == CommandLineEnum::Tui) {
+    if (this->command_line_type_ == CommandLineEnum::Tui && this->tui_.has_value()) {
       this->tui_->enterAlternateScreen();
       this->tui_->initializeSolver(time_integration.iteration_start_, time_integration.iteration_end_,
                                    time_integration.delta_time_, time_integration.time_start_, error_output_interval,
@@ -2474,8 +2528,8 @@ struct CommandLine {
   void updateSolver(const Eigen::Vector<Real, SimulationControl::kConservedVariableNumber>& residual,
                     std::fstream& error_finout, const int step) {
     const Real time_value = computeSimulationTime(this->time_start_, this->delta_time_, this->iteration_start_, step);
-    error_finout << CommandLine::getResidualLine(residual, time_value) << '\n';
-    if (this->command_line_type_ == CommandLineEnum::Tui) {
+    std::println(error_finout, "{}", CommandLine::getResidualLine(residual, time_value));
+    if (this->command_line_type_ == CommandLineEnum::Tui && this->tui_.has_value()) {
       this->latest_residual_ = residual;
       this->residual_step_ = step;
       const Clock::time_point now = Clock::now();
@@ -2510,7 +2564,7 @@ struct CommandLine {
   }
 
   void finalizeSolver(const int step, const bool completed) {
-    if (this->command_line_type_ == CommandLineEnum::Tui) {
+    if (this->command_line_type_ == CommandLineEnum::Tui && this->tui_.has_value()) {
       this->tui_->finalizeSolver(step, completed, CommandLine::getElapsedSeconds(this->phase_start_));
       if (completed) {
         this->tui_->render(this->latest_residual_, this->residual_step_, Clock::now(), true);
@@ -2532,7 +2586,7 @@ struct CommandLine {
     this->snapshot_total_ = snapshot_total;
     this->snapshot_completed_ = 0;
     this->output_directory_ = output_directory;
-    if (this->command_line_type_ == CommandLineEnum::Tui) {
+    if (this->command_line_type_ == CommandLineEnum::Tui && this->tui_.has_value()) {
       this->tui_->enterAlternateScreen();
       this->tui_->initializeView(snapshot_total, output_directory, this->phase_start_);
       this->tui_->render(this->latest_residual_, this->residual_step_, this->phase_start_, true);
@@ -2545,7 +2599,7 @@ struct CommandLine {
   }
 
   void updateView() {
-    if (this->command_line_type_ == CommandLineEnum::Tui) {
+    if (this->command_line_type_ == CommandLineEnum::Tui && this->tui_.has_value()) {
       this->snapshot_completed_++;
       this->tui_->updateView(this->snapshot_completed_);
       const Clock::time_point now = Clock::now();
@@ -2559,7 +2613,7 @@ struct CommandLine {
   }
 
   void finalizeView() {
-    if (this->command_line_type_ == CommandLineEnum::Tui) {
+    if (this->command_line_type_ == CommandLineEnum::Tui && this->tui_.has_value()) {
       this->tui_->finalizeView(CommandLine::getElapsedSeconds(this->phase_start_));
       this->tui_->render(this->latest_residual_, this->residual_step_, Clock::now(), true);
     } else if (this->command_line_type_ == CommandLineEnum::Agent) {
@@ -2588,15 +2642,20 @@ struct CommandLine {
     }
   }
 
-  CommandLine(const CommandLine&) = delete;
-  CommandLine& operator=(const CommandLine&) = delete;
-  CommandLine(CommandLine&&) = delete;
-  CommandLine& operator=(CommandLine&&) = delete;
+  CommandLine(const CommandLine&) = delete ("CommandLine manages active terminal output state and cannot be copied.");
+  CommandLine& operator=(const CommandLine&) =
+      delete ("CommandLine manages active terminal output state and cannot be copied.");
+  CommandLine(CommandLine&&) = delete ("CommandLine manages active terminal output state and cannot be moved.");
+  CommandLine& operator=(CommandLine&&) =
+      delete ("CommandLine manages active terminal output state and cannot be moved.");
 
   ~CommandLine() {
-    if (this->command_line_type_ == CommandLineEnum::Tui && this->tui_.has_value()) {
-      this->tui_->leaveAlternateScreen();
-      this->tui_->printSummaryOnce(this->latest_residual_, this->residual_step_);
+    try {
+      if (this->command_line_type_ == CommandLineEnum::Tui && this->tui_.has_value()) {
+        this->tui_->leaveAlternateScreen();
+        this->tui_->printSummaryOnce(this->latest_residual_, this->residual_step_);
+      }
+    } catch (...) {  // NOLINT(bugprone-empty-catch) -- Destructors must not let TUI cleanup exceptions escape.
     }
   }
 };

@@ -79,7 +79,7 @@ struct InitialCondition {
           getElementBasisFunctionNumber<VolumeElementTrait::kElementType, SimulationControl::kPolynomialOrder - 1>()};
       Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber, kLowOrderBasisFunctionNumber>
           low_order_nodal_basis_function;
-      const auto& [local_coord, weights] =
+      const auto& [local_coord, _] =
           getGaussQuadrature<VolumeElementTrait::kElementType, VolumeElementTrait::kQuadratureOrder>();
       std::vector<double> low_order_nodal_basis_functions{
           getLagrangeBasisFunction<VolumeElementTrait::kElementType, VolumeElementTrait::kPolynomialOrder - 1>(

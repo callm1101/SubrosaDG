@@ -381,12 +381,14 @@ inline void AdjacencyElementMeshDevice<AdjacencyElementTrait>::rotateAdjacencyEl
 
 template <typename SimulationControl>
 inline void Mesh<SimulationControl>::computeVolumeElementAdjacencyNormalVector() {
-  forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
+  template for ([[maybe_unused]] const auto element_tag : ActiveVolumeElementTuple<SimulationControl>{}) {
+    using VolumeElementTrait = decltype(element_tag)::type;
     VolumeElementMesh<VolumeElementTrait>& volume_mesh = this->*getVolumeElement<VolumeElementTrait>();
     volume_mesh.adjacency_normal_vector_.resize(volume_mesh.number_);
     volume_mesh.adjacency_normal_vector_initial_.resize(volume_mesh.rotate_number_);
-  });
-  forEachAdjacencyElementType<SimulationControl>([&]<typename AdjacencyElementTrait>() -> void {
+  }
+  template for ([[maybe_unused]] const auto element_tag : ActiveAdjacencyElementTuple<SimulationControl>{}) {
+    using AdjacencyElementTrait = decltype(element_tag)::type;
     const AdjacencyElementMesh<AdjacencyElementTrait>& adjacency_mesh =
         this->*getAdjacencyElement<AdjacencyElementTrait>();
     constexpr int kDim = AdjacencyElementTrait::kDimension + 1;
@@ -421,21 +423,23 @@ inline void Mesh<SimulationControl>::computeVolumeElementAdjacencyNormalVector()
             });
       }
     }
-  });
-  forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
+  }
+  template for ([[maybe_unused]] const auto element_tag : ActiveVolumeElementTuple<SimulationControl>{}) {
+    using VolumeElementTrait = decltype(element_tag)::type;
     VolumeElementMesh<VolumeElementTrait>& volume_mesh = this->*getVolumeElement<VolumeElementTrait>();
     for (Isize i = 0; i < volume_mesh.rotate_number_; i++) {
       volume_mesh.adjacency_normal_vector_initial_(i) =
           volume_mesh.adjacency_normal_vector_(i + volume_mesh.static_number_);
     }
-  });
+  }
 }
 
 template <typename SimulationControl>
 inline void Mesh<SimulationControl>::computeVolumeElementBR2FaceMultiplier() {
   constexpr int kMaxAdjacencyNumber = getMaxVolumeElementAdjacencyNumber<SimulationControl>();
   bool has_variable_multiplier_type = false;
-  forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
+  template for ([[maybe_unused]] const auto element_tag : ActiveVolumeElementTuple<SimulationControl>{}) {
+    using VolumeElementTrait = decltype(element_tag)::type;
     if constexpr (VolumeElementTrait::kAdjacencyNumber < kMaxAdjacencyNumber) {
       VolumeElementMesh<VolumeElementTrait>& volume_mesh = this->*getVolumeElement<VolumeElementTrait>();
       volume_mesh.br2_face_multiplier_.resize(volume_mesh.number_);
@@ -445,11 +449,12 @@ inline void Mesh<SimulationControl>::computeVolumeElementBR2FaceMultiplier() {
       }
       has_variable_multiplier_type = true;
     }
-  });
+  }
   if (!has_variable_multiplier_type) {
     return;
   }
-  forEachAdjacencyElementType<SimulationControl>([&]<typename AdjacencyElementTrait>() -> void {
+  template for ([[maybe_unused]] const auto element_tag : ActiveAdjacencyElementTuple<SimulationControl>{}) {
+    using AdjacencyElementTrait = decltype(element_tag)::type;
     const AdjacencyElementMesh<AdjacencyElementTrait>& adjacency_mesh =
         this->*getAdjacencyElement<AdjacencyElementTrait>();
     for (Isize i = 0; i < adjacency_mesh.interior_number_; i++) {
@@ -489,7 +494,7 @@ inline void Mesh<SimulationControl>::computeVolumeElementBR2FaceMultiplier() {
             }
           });
     }
-  });
+  }
 }
 
 }  // namespace SubrosaDG

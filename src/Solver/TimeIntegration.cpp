@@ -238,11 +238,12 @@ template <typename SimulationControl, TimeIntegrationEnum TimeIntegrationType>
 inline void TimeIntegration<SimulationControl, TimeIntegrationType>::computeDeltaTime(
     const Mesh<SimulationControl>& mesh, Solver<SimulationControl>& solver) {
   this->delta_time_ = kRealMax;
-  forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
+  template for ([[maybe_unused]] const auto element_tag : ActiveVolumeElementTuple<SimulationControl>{}) {
+    using VolumeElementTrait = decltype(element_tag)::type;
     VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver =
         solver.*Solver<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
     volume_element_solver.computeVolumeElementDeltaTime(mesh, this->courant_friedrichs_lewy_number_, this->delta_time_);
-  });
+  }
 }
 
 template <typename VolumeElementTrait, typename SimulationControl>
@@ -256,11 +257,12 @@ inline void VolumeElementSolver<VolumeElementTrait, SimulationControl>::copyVolu
 
 template <typename SimulationControl>
 inline void Solver<SimulationControl>::copyBasisFunctionCoefficient() {
-  forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
+  template for ([[maybe_unused]] const auto element_tag : ActiveVolumeElementTuple<SimulationControl>{}) {
+    using VolumeElementTrait = decltype(element_tag)::type;
     VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver =
         this->*getVolumeElement<VolumeElementTrait>();
     volume_element_solver.copyVolumeElementBasisFunctionCoefficient();
-  });
+  }
 }
 
 template <typename VolumeElementTrait, typename SimulationControl>
@@ -273,11 +275,12 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::copyVolumeElem
 
 template <typename SimulationControl>
 inline void SolverDevice<SimulationControl>::copyBasisFunctionCoefficient() {
-  forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
+  template for ([[maybe_unused]] const auto element_tag : ActiveVolumeElementTuple<SimulationControl>{}) {
+    using VolumeElementTrait = decltype(element_tag)::type;
     VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>& volume_element_solver =
         this->*getVolumeElement<VolumeElementTrait>();
     volume_element_solver.copyVolumeElementBasisFunctionCoefficient();
-  });
+  }
 }
 
 template <typename VolumeElementTrait, typename SimulationControl>
@@ -334,13 +337,14 @@ template <typename SimulationControl>
 inline void Solver<SimulationControl>::updateBasisFunctionCoefficient(
     const Mesh<SimulationControl>& mesh, const TimeIntegration<SimulationControl>& time_integration,
     const int rk_step) {
-  forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
+  template for ([[maybe_unused]] const auto element_tag : ActiveVolumeElementTuple<SimulationControl>{}) {
+    using VolumeElementTrait = decltype(element_tag)::type;
     VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver =
         this->*getVolumeElement<VolumeElementTrait>();
     const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh =
         mesh.*Mesh<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
     volume_element_solver.updateVolumeElementBasisFunctionCoefficient(volume_element_mesh, time_integration, rk_step);
-  });
+  }
 }
 
 template <typename VolumeElementTrait, typename SimulationControl>
@@ -496,13 +500,14 @@ template <typename SimulationControl>
 inline void SolverDevice<SimulationControl>::updateBasisFunctionCoefficient(
     const MeshDevice<SimulationControl>& mesh, const TimeIntegration<SimulationControl>& time_integration,
     const int rk_step) {
-  forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
+  template for ([[maybe_unused]] const auto element_tag : ActiveVolumeElementTuple<SimulationControl>{}) {
+    using VolumeElementTrait = decltype(element_tag)::type;
     VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>& volume_element_solver =
         this->*getVolumeElement<VolumeElementTrait>();
     const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh =
         mesh.*MeshDevice<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
     volume_element_solver.updateVolumeElementBasisFunctionCoefficient(volume_element_mesh, time_integration, rk_step);
-  });
+  }
 }
 
 template <typename VolumeElementTrait, typename SimulationControl>
@@ -535,13 +540,14 @@ inline void VolumeElementSolver<VolumeElementTrait, SimulationControl>::computeV
 template <typename SimulationControl>
 inline void Solver<SimulationControl>::computeMeanAbsoluteResidual(const Mesh<SimulationControl>& mesh) {
   this->residual_.setZero();
-  forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
+  template for ([[maybe_unused]] const auto element_tag : ActiveVolumeElementTuple<SimulationControl>{}) {
+    using VolumeElementTrait = decltype(element_tag)::type;
     VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver =
         this->*getVolumeElement<VolumeElementTrait>();
     const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh =
         mesh.*Mesh<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
     volume_element_solver.computeVolumeElementMeanAbsoluteResidual(volume_element_mesh, this->residual_);
-  });
+  }
   this->residual_ = this->residual_ / static_cast<Real>(mesh.volume_element_number_);
 }
 
@@ -685,13 +691,14 @@ template <typename SimulationControl>
 inline void SolverDevice<SimulationControl>::computeMeanAbsoluteResidual(const MeshDevice<SimulationControl>& mesh,
                                                                          Solver<SimulationControl>& solver) {
   queue.fill(this->residual_.data(), 0.0_r, static_cast<std::size_t>(SimulationControl::kConservedVariableNumber));
-  forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
+  template for ([[maybe_unused]] const auto element_tag : ActiveVolumeElementTuple<SimulationControl>{}) {
+    using VolumeElementTrait = decltype(element_tag)::type;
     VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>& volume_element_solver =
         this->*getVolumeElement<VolumeElementTrait>();
     const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh =
         mesh.*MeshDevice<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
     volume_element_solver.computeVolumeElementMeanAbsoluteResidual(volume_element_mesh, this->residual_);
-  });
+  }
   Utils::transferToHost(this->residual_, solver.residual_);
   solver.residual_ = solver.residual_ / static_cast<Real>(mesh.volume_element_number_);
 }
@@ -705,13 +712,14 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::tr
 
 template <typename SimulationControl>
 inline void SolverDevice<SimulationControl>::transferCoefficientToHost(Solver<SimulationControl>& solver) {
-  forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
+  template for ([[maybe_unused]] const auto element_tag : ActiveVolumeElementTuple<SimulationControl>{}) {
+    using VolumeElementTrait = decltype(element_tag)::type;
     VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>& volume_element_solver_device =
         this->*getVolumeElement<VolumeElementTrait>();
     VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver =
         solver.*Solver<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
     volume_element_solver_device.transferVolumeElementCoefficientToHost(volume_element_solver);
-  });
+  }
 }
 
 template <typename SimulationControl>

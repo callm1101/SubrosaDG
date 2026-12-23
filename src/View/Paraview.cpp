@@ -27,10 +27,10 @@
 #include <fstream>
 #include <iterator>
 #include <magic_enum/magic_enum.hpp>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -121,14 +121,13 @@ struct VtuLz4Writer {
     return array_offset;
   }
 
-  template <typename Scalar>
-    requires std::is_arithmetic_v<Scalar>
+  template <ArithmeticScalar Scalar>
   [[nodiscard]] std::uint64_t appendArray(const Scalar& value) {
     return this->appendCompressedBytes(std::as_bytes(std::span<const Scalar, 1>{&value, 1}));
   }
 
   template <typename Derived>
-    requires std::is_arithmetic_v<typename Derived::Scalar>
+    requires ArithmeticScalar<typename Derived::Scalar>
   [[nodiscard]] std::uint64_t appendArray(const Eigen::PlainObjectBase<Derived>& array) {
     return this->appendCompressedBytes(
         std::as_bytes(std::span<const typename Derived::Scalar>{array.data(), static_cast<Usize>(array.size())}));
@@ -152,15 +151,14 @@ struct VtuLz4Writer {
 
   template <typename SimulationControl>
   void writePiece(const std::int64_t point_number, const std::int64_t cell_number,
-                  const std::vector<ViewVariableEnum>& variable_type,
+                  const std::span<const ViewVariableEnum> variable_type,
                   const ViewPieceBuffer<SimulationControl>& piece_buffer) {
     constexpr std::string_view kRealTypeName = getVtkTypeName<Real>();
     std::format_to(std::back_inserter(this->xml_body_),
                    "    <Piece NumberOfPoints=\"{}\" NumberOfCells=\"{}\">\n"
                    "      <PointData>\n",
                    point_number, cell_number);
-    for (Isize i = 0; std::cmp_less(i, variable_type.size()); i++) {
-      const ViewVariableEnum variable = variable_type[static_cast<Usize>(i)];
+    for (const auto [i, variable] : std::views::enumerate(variable_type)) {
       const std::uint64_t variable_offset = this->appendArray(piece_buffer.node_variable_(i));
       if (isVectorViewVariable<SimulationControl>(variable)) {
         std::format_to(
@@ -208,7 +206,10 @@ struct VtuLz4Writer {
 
 template <typename SimulationControl>
 inline std::string View<SimulationControl>::getBaseName(const std::string_view physical_name, const int step) const {
-  return std::format("{}_{}_{:0{}d}.vtu", this->output_file_name_prefix_, physical_name, step, this->iteration_order_);
+  // Use std::vformat to avoid a Clang + libstdc++ 15/early-16 C++26 consteval
+  // __check_dynamic_spec error on dynamic width specifiers ({:0{}d}).
+  return std::vformat("{}_{}_{:0{}d}.vtu", std::make_format_args(this->output_file_name_prefix_, physical_name, step,
+                                                                 this->iteration_order_));
 }
 
 template <typename SimulationControl>
@@ -217,7 +218,7 @@ inline void View<SimulationControl>::accumulateNodeVariable(
     const ViewVariable<ElementTrait, SimulationControl>& view_variable,
     Eigen::Array<Eigen::Vector<Real, Eigen::Dynamic>, Eigen::Dynamic, 1>& node_variable, const Isize node_index,
     const Isize column) const {
-  auto handle_variable = [&](const Isize i, const ViewVariableEnum variable_x, const ViewVariableEnum variable_y,
+  auto handle_variable = [&](const Eigen::Index i, const ViewVariableEnum variable_x, const ViewVariableEnum variable_y,
                              const ViewVariableEnum variable_z) -> void {
     if constexpr (SimulationControl::kDimension == 1) {
       node_variable(i)(node_index) = view_variable.get(variable_x, column);
@@ -231,16 +232,16 @@ inline void View<SimulationControl>::accumulateNodeVariable(
       node_variable(i)(node_index * 3 + 2) = view_variable.get(variable_z, column);
     }
   };
-  for (Isize i = 0; std::cmp_less(i, this->variable_type_.size()); i++) {
-    const ViewVariableEnum variable = this->variable_type_[static_cast<Usize>(i)];
-    if (variable == ViewVariableEnum::Velocity) {
-      handle_variable(i, ViewVariableEnum::VelocityX, ViewVariableEnum::VelocityY, ViewVariableEnum::VelocityZ);
-    } else if (variable == ViewVariableEnum::MachNumber) {
-      handle_variable(i, ViewVariableEnum::MachNumberX, ViewVariableEnum::MachNumberY, ViewVariableEnum::MachNumberZ);
-    } else if (variable == ViewVariableEnum::Vorticity && SimulationControl::kDimension == 3) {
-      handle_variable(i, ViewVariableEnum::VorticityX, ViewVariableEnum::VorticityY, ViewVariableEnum::VorticityZ);
-    } else if (variable == ViewVariableEnum::HeatFlux) {
-      handle_variable(i, ViewVariableEnum::HeatFluxX, ViewVariableEnum::HeatFluxY, ViewVariableEnum::HeatFluxZ);
+  using enum ViewVariableEnum;
+  for (const auto [i, variable] : std::views::enumerate(this->variable_type_)) {
+    if (variable == Velocity) {
+      handle_variable(i, VelocityX, VelocityY, VelocityZ);
+    } else if (variable == MachNumber) {
+      handle_variable(i, MachNumberX, MachNumberY, MachNumberZ);
+    } else if (variable == Vorticity && SimulationControl::kDimension == 3) {
+      handle_variable(i, VorticityX, VorticityY, VorticityZ);
+    } else if (variable == HeatFlux) {
+      handle_variable(i, HeatFluxX, HeatFluxY, HeatFluxZ);
     } else {
       node_variable(i)(node_index) = view_variable.get(variable, column);
     }
@@ -297,7 +298,7 @@ template <typename AdjacencyElementTrait>
 inline void View<SimulationControl>::writeAdjacencyPiece(
     const AdjacencyElementMesh<AdjacencyElementTrait>& adjacency_element_mesh,
     const AdjacencyElementViewSolver<AdjacencyElementTrait, SimulationControl>& adjacency_element_view_solver,
-    const std::vector<Isize>& boundary_indices, VtuLz4Writer& writer) const {
+    const std::span<const Isize> boundary_indices, VtuLz4Writer& writer) const {
   const Isize element_number = static_cast<Isize>(boundary_indices.size());
   constexpr std::array<int, AdjacencyElementTrait::kVtkElementNumber> kVtkTypeNumber{
       getElementVtkTypeNumber<AdjacencyElementTrait::kElementType>()};
@@ -343,7 +344,7 @@ template <typename SimulationControl>
 template <typename AdjacencyElementTrait>
 inline Eigen::Vector<Real, SimulationControl::kDimension> View<SimulationControl>::computeBoundaryForce(
     const AdjacencyElementViewSolver<AdjacencyElementTrait, SimulationControl>& adjacency_element_view_solver,
-    const std::vector<Isize>& boundary_indices) const {
+    const std::span<const Isize> boundary_indices) const {
   const Eigen::Vector<Real, SimulationControl::kDimension> zero_force =
       Eigen::Vector<Real, SimulationControl::kDimension>::Zero();
   if (boundary_indices.empty()) {

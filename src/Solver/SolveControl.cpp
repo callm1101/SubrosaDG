@@ -535,17 +535,12 @@ struct AdjacencyParentPackDataDevice<AdjacencyPointTrait<PolynomialOrder>, Simul
 
   ParentView<LineTrait, SimulationControl> line_;
 
-  template <typename VolumeElementTrait>
-  [[nodiscard]] constexpr ParentView<VolumeElementTrait, SimulationControl>& get() {
+  template <typename VolumeElementTrait, typename Self>
+  [[nodiscard]] constexpr decltype(auto) get(this Self&& self) {
     if constexpr (VolumeElementTrait::kElementType == ElementEnum::Line) {
-      return this->line_;
-    }
-  }
-
-  template <typename VolumeElementTrait>
-  [[nodiscard]] constexpr const ParentView<VolumeElementTrait, SimulationControl>& get() const {
-    if constexpr (VolumeElementTrait::kElementType == ElementEnum::Line) {
-      return this->line_;
+      return std::forward_like<Self>(self.line_);
+    } else {
+      static_assert(false, "Unsupported VolumeElementTrait for AdjacencyPointTrait.");
     }
   }
 };
@@ -562,25 +557,16 @@ struct AdjacencyParentPackDataDevice<AdjacencyLineTrait<PolynomialOrder>, Simula
                                            ParentView<QuadrangleTrait, SimulationControl>,
                                            EmptyParentVolumeViewDevice<1>> quadrangle_;
 
-  template <typename VolumeElementTrait>
-  [[nodiscard]] constexpr ParentView<VolumeElementTrait, SimulationControl>& get() {
-    if constexpr (HasTriangle<SimulationControl::kMeshModel> &&
-                  VolumeElementTrait::kElementType == ElementEnum::Triangle) {
-      return this->triangle_;
+  template <typename VolumeElementTrait, typename Self>
+  [[nodiscard]] constexpr decltype(auto) get(this Self&& self) {
+    using enum ElementEnum;
+    if constexpr (HasTriangle<SimulationControl::kMeshModel> && VolumeElementTrait::kElementType == Triangle) {
+      return std::forward_like<Self>(self.triangle_);
     } else if constexpr (HasQuadrangle<SimulationControl::kMeshModel> &&
-                         VolumeElementTrait::kElementType == ElementEnum::Quadrangle) {
-      return this->quadrangle_;
-    }
-  }
-
-  template <typename VolumeElementTrait>
-  [[nodiscard]] constexpr const ParentView<VolumeElementTrait, SimulationControl>& get() const {
-    if constexpr (HasTriangle<SimulationControl::kMeshModel> &&
-                  VolumeElementTrait::kElementType == ElementEnum::Triangle) {
-      return this->triangle_;
-    } else if constexpr (HasQuadrangle<SimulationControl::kMeshModel> &&
-                         VolumeElementTrait::kElementType == ElementEnum::Quadrangle) {
-      return this->quadrangle_;
+                         VolumeElementTrait::kElementType == Quadrangle) {
+      return std::forward_like<Self>(self.quadrangle_);
+    } else {
+      static_assert(false, "Unsupported VolumeElementTrait for AdjacencyLineTrait.");
     }
   }
 };
@@ -597,25 +583,15 @@ struct AdjacencyParentPackDataDevice<AdjacencyTriangleTrait<PolynomialOrder>, Si
                                            ParentView<PyramidTrait, SimulationControl>, EmptyParentVolumeViewDevice<1>>
       pyramid_;
 
-  template <typename VolumeElementTrait>
-  [[nodiscard]] constexpr ParentView<VolumeElementTrait, SimulationControl>& get() {
-    if constexpr (HasTetrahedron<SimulationControl::kMeshModel> &&
-                  VolumeElementTrait::kElementType == ElementEnum::Tetrahedron) {
-      return this->tetrahedron_;
-    } else if constexpr (HasPyramid<SimulationControl::kMeshModel> &&
-                         VolumeElementTrait::kElementType == ElementEnum::Pyramid) {
-      return this->pyramid_;
-    }
-  }
-
-  template <typename VolumeElementTrait>
-  [[nodiscard]] constexpr const ParentView<VolumeElementTrait, SimulationControl>& get() const {
-    if constexpr (HasTetrahedron<SimulationControl::kMeshModel> &&
-                  VolumeElementTrait::kElementType == ElementEnum::Tetrahedron) {
-      return this->tetrahedron_;
-    } else if constexpr (HasPyramid<SimulationControl::kMeshModel> &&
-                         VolumeElementTrait::kElementType == ElementEnum::Pyramid) {
-      return this->pyramid_;
+  template <typename VolumeElementTrait, typename Self>
+  [[nodiscard]] constexpr decltype(auto) get(this Self&& self) {
+    using enum ElementEnum;
+    if constexpr (HasTetrahedron<SimulationControl::kMeshModel> && VolumeElementTrait::kElementType == Tetrahedron) {
+      return std::forward_like<Self>(self.tetrahedron_);
+    } else if constexpr (HasPyramid<SimulationControl::kMeshModel> && VolumeElementTrait::kElementType == Pyramid) {
+      return std::forward_like<Self>(self.pyramid_);
+    } else {
+      static_assert(false, "Unsupported VolumeElementTrait for AdjacencyTriangleTrait.");
     }
   }
 };
@@ -632,25 +608,16 @@ struct AdjacencyParentPackDataDevice<AdjacencyQuadrangleTrait<PolynomialOrder>, 
                                            ParentView<HexahedronTrait, SimulationControl>,
                                            EmptyParentVolumeViewDevice<1>> hexahedron_;
 
-  template <typename VolumeElementTrait>
-  [[nodiscard]] constexpr ParentView<VolumeElementTrait, SimulationControl>& get() {
-    if constexpr (HasPyramid<SimulationControl::kMeshModel> &&
-                  VolumeElementTrait::kElementType == ElementEnum::Pyramid) {
-      return this->pyramid_;
+  template <typename VolumeElementTrait, typename Self>
+  [[nodiscard]] constexpr decltype(auto) get(this Self&& self) {
+    using enum ElementEnum;
+    if constexpr (HasPyramid<SimulationControl::kMeshModel> && VolumeElementTrait::kElementType == Pyramid) {
+      return std::forward_like<Self>(self.pyramid_);
     } else if constexpr (HasHexahedron<SimulationControl::kMeshModel> &&
-                         VolumeElementTrait::kElementType == ElementEnum::Hexahedron) {
-      return this->hexahedron_;
-    }
-  }
-
-  template <typename VolumeElementTrait>
-  [[nodiscard]] constexpr const ParentView<VolumeElementTrait, SimulationControl>& get() const {
-    if constexpr (HasPyramid<SimulationControl::kMeshModel> &&
-                  VolumeElementTrait::kElementType == ElementEnum::Pyramid) {
-      return this->pyramid_;
-    } else if constexpr (HasHexahedron<SimulationControl::kMeshModel> &&
-                         VolumeElementTrait::kElementType == ElementEnum::Hexahedron) {
-      return this->hexahedron_;
+                         VolumeElementTrait::kElementType == Hexahedron) {
+      return std::forward_like<Self>(self.hexahedron_);
+    } else {
+      static_assert(false, "Unsupported VolumeElementTrait for AdjacencyQuadrangleTrait.");
     }
   }
 };
@@ -866,39 +833,37 @@ template <typename SimulationControl>
 struct Solver : SolverData<SimulationControl> {
   template <typename VolumeElementTrait>
   static VolumeElementSolver<VolumeElementTrait, SimulationControl> Solver::* getVolumeElement() {
-    if constexpr (SimulationControl::kDimension == 1 && VolumeElementTrait::kElementType == ElementEnum::Line) {
+    using enum ElementEnum;
+    if constexpr (SimulationControl::kDimension == 1 && VolumeElementTrait::kElementType == Line) {
       return &Solver<SimulationControl>::line_;
-    } else if constexpr (SimulationControl::kDimension == 2 &&
-                         VolumeElementTrait::kElementType == ElementEnum::Triangle) {
+    } else if constexpr (SimulationControl::kDimension == 2 && VolumeElementTrait::kElementType == Triangle) {
       return &Solver<SimulationControl>::triangle_;
-    } else if constexpr (SimulationControl::kDimension == 2 &&
-                         VolumeElementTrait::kElementType == ElementEnum::Quadrangle) {
+    } else if constexpr (SimulationControl::kDimension == 2 && VolumeElementTrait::kElementType == Quadrangle) {
       return &Solver<SimulationControl>::quadrangle_;
-    } else if constexpr (SimulationControl::kDimension == 3 &&
-                         VolumeElementTrait::kElementType == ElementEnum::Tetrahedron) {
+    } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Tetrahedron) {
       return &Solver<SimulationControl>::tetrahedron_;
-    } else if constexpr (SimulationControl::kDimension == 3 &&
-                         VolumeElementTrait::kElementType == ElementEnum::Pyramid) {
+    } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Pyramid) {
       return &Solver<SimulationControl>::pyramid_;
-    } else if constexpr (SimulationControl::kDimension == 3 &&
-                         VolumeElementTrait::kElementType == ElementEnum::Hexahedron) {
+    } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Hexahedron) {
       return &Solver<SimulationControl>::hexahedron_;
+    } else {
+      static_assert(false, "Unsupported VolumeElementTrait.");
     }
   }
 
   template <typename AdjacencyElementTrait>
   static AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl> Solver::* getAdjacencyElement() {
-    if constexpr (SimulationControl::kDimension == 1 && AdjacencyElementTrait::kElementType == ElementEnum::Point) {
+    using enum ElementEnum;
+    if constexpr (SimulationControl::kDimension == 1 && AdjacencyElementTrait::kElementType == Point) {
       return &Solver<SimulationControl>::point_;
-    } else if constexpr (SimulationControl::kDimension == 2 &&
-                         AdjacencyElementTrait::kElementType == ElementEnum::Line) {
+    } else if constexpr (SimulationControl::kDimension == 2 && AdjacencyElementTrait::kElementType == Line) {
       return &Solver<SimulationControl>::line_;
-    } else if constexpr (SimulationControl::kDimension == 3 &&
-                         AdjacencyElementTrait::kElementType == ElementEnum::Triangle) {
+    } else if constexpr (SimulationControl::kDimension == 3 && AdjacencyElementTrait::kElementType == Triangle) {
       return &Solver<SimulationControl>::triangle_;
-    } else if constexpr (SimulationControl::kDimension == 3 &&
-                         AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
+    } else if constexpr (SimulationControl::kDimension == 3 && AdjacencyElementTrait::kElementType == Quadrangle) {
       return &Solver<SimulationControl>::quadrangle_;
+    } else {
+      static_assert(false, "Unsupported AdjacencyElementTrait.");
     }
   }
 
@@ -949,39 +914,37 @@ template <typename SimulationControl>
 struct SolverDevice : SolverDataDevice<SimulationControl> {
   template <typename VolumeElementTrait>
   static VolumeElementSolverDevice<VolumeElementTrait, SimulationControl> SolverDevice::* getVolumeElement() {
-    if constexpr (SimulationControl::kDimension == 1 && VolumeElementTrait::kElementType == ElementEnum::Line) {
+    using enum ElementEnum;
+    if constexpr (SimulationControl::kDimension == 1 && VolumeElementTrait::kElementType == Line) {
       return &SolverDevice<SimulationControl>::line_;
-    } else if constexpr (SimulationControl::kDimension == 2 &&
-                         VolumeElementTrait::kElementType == ElementEnum::Triangle) {
+    } else if constexpr (SimulationControl::kDimension == 2 && VolumeElementTrait::kElementType == Triangle) {
       return &SolverDevice<SimulationControl>::triangle_;
-    } else if constexpr (SimulationControl::kDimension == 2 &&
-                         VolumeElementTrait::kElementType == ElementEnum::Quadrangle) {
+    } else if constexpr (SimulationControl::kDimension == 2 && VolumeElementTrait::kElementType == Quadrangle) {
       return &SolverDevice<SimulationControl>::quadrangle_;
-    } else if constexpr (SimulationControl::kDimension == 3 &&
-                         VolumeElementTrait::kElementType == ElementEnum::Tetrahedron) {
+    } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Tetrahedron) {
       return &SolverDevice<SimulationControl>::tetrahedron_;
-    } else if constexpr (SimulationControl::kDimension == 3 &&
-                         VolumeElementTrait::kElementType == ElementEnum::Pyramid) {
+    } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Pyramid) {
       return &SolverDevice<SimulationControl>::pyramid_;
-    } else if constexpr (SimulationControl::kDimension == 3 &&
-                         VolumeElementTrait::kElementType == ElementEnum::Hexahedron) {
+    } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Hexahedron) {
       return &SolverDevice<SimulationControl>::hexahedron_;
+    } else {
+      static_assert(false, "Unsupported VolumeElementTrait.");
     }
   }
 
   template <typename AdjacencyElementTrait>
   static AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl> SolverDevice::* getAdjacencyElement() {
-    if constexpr (SimulationControl::kDimension == 1 && AdjacencyElementTrait::kElementType == ElementEnum::Point) {
+    using enum ElementEnum;
+    if constexpr (SimulationControl::kDimension == 1 && AdjacencyElementTrait::kElementType == Point) {
       return &SolverDevice<SimulationControl>::point_;
-    } else if constexpr (SimulationControl::kDimension == 2 &&
-                         AdjacencyElementTrait::kElementType == ElementEnum::Line) {
+    } else if constexpr (SimulationControl::kDimension == 2 && AdjacencyElementTrait::kElementType == Line) {
       return &SolverDevice<SimulationControl>::line_;
-    } else if constexpr (SimulationControl::kDimension == 3 &&
-                         AdjacencyElementTrait::kElementType == ElementEnum::Triangle) {
+    } else if constexpr (SimulationControl::kDimension == 3 && AdjacencyElementTrait::kElementType == Triangle) {
       return &SolverDevice<SimulationControl>::triangle_;
-    } else if constexpr (SimulationControl::kDimension == 3 &&
-                         AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
+    } else if constexpr (SimulationControl::kDimension == 3 && AdjacencyElementTrait::kElementType == Quadrangle) {
       return &SolverDevice<SimulationControl>::quadrangle_;
+    } else {
+      static_assert(false, "Unsupported AdjacencyElementTrait.");
     }
   }
 

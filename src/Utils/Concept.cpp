@@ -13,9 +13,14 @@
 #ifndef SUBROSA_DG_CONCEPT_CPP_
 #define SUBROSA_DG_CONCEPT_CPP_
 
+#include <concepts>
+
 #include "Utils/Enum.cpp"
 
 namespace SubrosaDG {
+
+template <typename T>
+concept ArithmeticScalar = std::integral<T> || std::floating_point<T>;
 
 template <typename ElementTrait>
 concept Is0dElement = ElementTrait::kElementType == ElementEnum::Point;
@@ -79,9 +84,9 @@ concept IsIncompressible = EquationModelType == EquationModelEnum::Incompressibl
                            EquationModelType == EquationModelEnum::IncompressibleNS;
 
 bool isWall(const BoundaryConditionEnum boundary_condition_type) {
-  return boundary_condition_type == BoundaryConditionEnum::IsoThermalNonSlipWall ||
-         boundary_condition_type == BoundaryConditionEnum::AdiabaticSlipWall ||
-         boundary_condition_type == BoundaryConditionEnum::AdiabaticNonSlipWall;
+  using enum BoundaryConditionEnum;
+  return boundary_condition_type == IsoThermalNonSlipWall || boundary_condition_type == AdiabaticSlipWall ||
+         boundary_condition_type == AdiabaticNonSlipWall;
 }
 
 }  // namespace SubrosaDG

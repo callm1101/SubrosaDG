@@ -46,6 +46,8 @@ struct VariableIndex {
                          (IsIncompressible<SimulationControl::kEquationModel> &&
                           ConservedVariableType == ConservedVariableEnum::DensityInternalEnergy)) {
       return SimulationControl::kDimension + 1;
+    } else {
+      static_assert(false, "Unsupported ConservedVariableEnum.");
     }
   }
 
@@ -64,6 +66,8 @@ struct VariableIndex {
       return SimulationControl::kDimension + 1;
     } else if constexpr (ComputationalVariableType == ComputationalVariableEnum::Pressure) {
       return SimulationControl::kDimension + 2;
+    } else {
+      static_assert(false, "Unsupported ComputationalVariableEnum.");
     }
   }
 
@@ -81,7 +85,11 @@ struct VariableIndex {
         return 3;
       } else if constexpr (PrimitiveVariableType == PrimitiveVariableEnum::Temperature) {
         return SimulationControl::kDimension + 1;
+      } else {
+        static_assert(false, "Unsupported PrimitiveVariableEnum.");
       }
+    } else {
+      static_assert(false, "Unsupported EquationModelEnum.");
     }
   }
 
@@ -93,6 +101,8 @@ struct VariableIndex {
       return 1;
     } else if constexpr (VariableGradientType == VariableGradientEnum::Z) {
       return 2;
+    } else {
+      static_assert(false, "Unsupported VariableGradientEnum.");
     }
   }
 };

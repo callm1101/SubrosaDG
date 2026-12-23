@@ -21,7 +21,10 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <initializer_list>
 #include <iostream>
+#include <print>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -62,7 +65,7 @@ struct System {
   }
 
   void setMesh(const std::filesystem::path& mesh_file_path,
-               const std::function<void(const std::filesystem::path& mesh_file_path)>& generate_mesh_function)
+               const std::function_ref<void(const std::filesystem::path& mesh_file_path)> generate_mesh_function)
     requires(SimulationControl::kInitialCondition == InitialConditionEnum::Function ||
              SimulationControl::kInitialCondition == InitialConditionEnum::LastStep)
   {
@@ -77,7 +80,7 @@ struct System {
   }
 
   void setMesh(const std::filesystem::path& previous_mesh_file_path, const std::filesystem::path& mesh_file_path,
-               const std::function<void()>& generate_geometry_function)
+               const std::function_ref<void()> generate_geometry_function)
     requires(SimulationControl::kInitialCondition == InitialConditionEnum::LowOrder &&
              SimulationControl::kPolynomialOrder > 1)
   {
@@ -137,7 +140,7 @@ struct System {
                                        "Agent mode requires an explicit iteration_range in setTimeIntegration().");
         std::exit(EXIT_FAILURE);
       }
-      std::cout << "Set time integration end number: ";
+      std::print(std::cout, "Set time integration end number: ");
       std::cin >> this->time_integration_.iteration_end_;
     } else {
       this->time_integration_.iteration_start_ = iteration_range.first;
@@ -156,7 +159,7 @@ struct System {
                                        "Agent mode requires an explicit io_interval in setViewConfig().");
         std::exit(EXIT_FAILURE);
       }
-      std::cout << "Set view interval: ";
+      std::print(std::cout, "Set view interval: ");
       std::cin >> this->view_.io_interval_;
     } else {
       this->view_.io_interval_ = io_interval;
@@ -169,8 +172,13 @@ struct System {
     this->view_.output_file_name_prefix_ = output_file_name_prefix;
   }
 
-  void addViewVariable(const std::vector<ViewVariableEnum>& view_variable) {
-    this->view_.variable_type_ = view_variable;
+  void addViewVariable(const std::span<const ViewVariableEnum> view_variable) {
+    this->view_.variable_type_.assign(view_variable.begin(), view_variable.end());
+  }
+
+  // Bridge braced-init-list callers until libstdc++ implements C++26 P2447R6 span(std::initializer_list).
+  void addViewVariable(const std::initializer_list<ViewVariableEnum> view_variable) {
+    this->addViewVariable(std::span<const ViewVariableEnum>{view_variable.begin(), view_variable.size()});
   }
 
   void synchronize() {
@@ -187,11 +195,12 @@ struct System {
       RawBinaryCompress::read(this->solver_.raw_binary_path_, this->solver_.raw_binary_ss_);
     }
     Isize dof_number = 0;
-    forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
+    template for ([[maybe_unused]] const auto element_tag : ActiveVolumeElementTuple<SimulationControl>{}) {
+      using VolumeElementTrait = decltype(element_tag)::type;
       const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh =
           this->mesh_.*Mesh<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
       dof_number += volume_element_mesh.number_ * VolumeElementTrait::kBasisFunctionNumber;
-    });
+    }
     this->command_line_.finalizeMesh(this->mesh_.node_number_, this->mesh_.volume_element_number_, dof_number);
   }
 

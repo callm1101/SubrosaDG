@@ -168,7 +168,6 @@ target_compile_options(subrosa_dg INTERFACE
     $<$<CONFIG:Debug>:-Wno-narrowing>
     $<$<CONFIG:Release,RelWithDebInfo>:-march=native>
     ${SUBROSA_DG_DEVICE_FLAGS}
-    -Wno-return-type
 )
 
 set(_subrosa_dg_gpu_backends SYCL CUDA ROCM)

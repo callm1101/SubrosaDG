@@ -37,24 +37,25 @@ struct BoundaryConditionDeviceImpl;
 
 template <typename Functor>
 inline void dispatchBoundaryCondition(const BoundaryConditionEnum boundary_condition_type, Functor&& functor) {
+  using enum BoundaryConditionEnum;
   switch (boundary_condition_type) {
-  case BoundaryConditionEnum::RiemannFarfield:
-    functor.template operator()<BoundaryConditionEnum::RiemannFarfield>();
+  case RiemannFarfield:
+    functor.template operator()<RiemannFarfield>();
     break;
-  case BoundaryConditionEnum::VelocityInflow:
-    functor.template operator()<BoundaryConditionEnum::VelocityInflow>();
+  case VelocityInflow:
+    functor.template operator()<VelocityInflow>();
     break;
-  case BoundaryConditionEnum::PressureOutflow:
-    functor.template operator()<BoundaryConditionEnum::PressureOutflow>();
+  case PressureOutflow:
+    functor.template operator()<PressureOutflow>();
     break;
-  case BoundaryConditionEnum::AdiabaticSlipWall:
-    functor.template operator()<BoundaryConditionEnum::AdiabaticSlipWall>();
+  case AdiabaticSlipWall:
+    functor.template operator()<AdiabaticSlipWall>();
     break;
-  case BoundaryConditionEnum::IsoThermalNonSlipWall:
-    functor.template operator()<BoundaryConditionEnum::IsoThermalNonSlipWall>();
+  case IsoThermalNonSlipWall:
+    functor.template operator()<IsoThermalNonSlipWall>();
     break;
-  case BoundaryConditionEnum::AdiabaticNonSlipWall:
-    functor.template operator()<BoundaryConditionEnum::AdiabaticNonSlipWall>();
+  case AdiabaticNonSlipWall:
+    functor.template operator()<AdiabaticNonSlipWall>();
     break;
   default:
     break;
