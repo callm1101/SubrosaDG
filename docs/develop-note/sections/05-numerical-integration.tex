@@ -4,7 +4,7 @@
 
 All elemental and facial integrals in \autoref{eq:35} are evaluated numerically by Gaussian quadrature. Cockburn et al.\cite{cockburnRungeKuttaLocalProjection1990} established the classical baseline accuracy requirements for straight-sided elements: \textit{if the quadrature rule over edges is exact for polynomials of degree $2p+1$ and the quadrature rule over elements is exact for polynomials of degree $2p$, then the RKDG method achieves formal $(p+1)$th-order accuracy in space and time}.
 
-In the presence of high-order curved isoparametric Jacobians and nonlinear Euler/Navier--Stokes fluxes, exact integration of higher-degree products helps prevent aliasing instabilities\cite{kirbyDeAliasingNonUniformGrids2003}. SubrosaDG therefore adopts an \textbf{over-integration} policy across all dimensions and element types:
+In the presence of high-order curved isoparametric Jacobians and nonlinear Euler/Navier--Stokes fluxes, exact integration of higher-degree products helps prevent aliasing instabilities\cite{kirbyDealiasingNonuniformGrids2003}. SubrosaDG therefore adopts an \textbf{over-integration} policy across all dimensions and element types:
 \begin{equation}
   \label{eq:quad-order}
   q_{\mathrm{vol}}(p)=2p+2,\qquad q_{\mathrm{face}}(p)=2p+3.

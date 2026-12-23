@@ -2,11 +2,11 @@
 # @file CMakeLists.txt
 # @brief The main cmake file for SubrosaDG Project.
 #
-# @author Yufei.Liu, Calm.Liu@outlook.com | Chenyu.Bao, bcynuaa@163.com
+# @author Yufei.Liu, Calm.Liu@outlook.com
 # @date 2022-11-01
 #
 # @version 0.1.0
-# @copyright Copyright (c) 2022 - 2026 by SubrosaDG developers. All rights reserved.
+# @copyright Copyright (c) 2022 - 2027 by SubrosaDG developers. All rights reserved.
 # SubrosaDG is free software and is distributed under the MIT license.
 #]]
 

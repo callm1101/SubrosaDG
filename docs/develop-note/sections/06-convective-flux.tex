@@ -32,7 +32,7 @@ Because it introduces no numerical dissipation, it is primarily used for smooth 
 
 \subsection*{Lax--Friedrichs Scheme}
 
-The local Lax--Friedrichs (Rusanov) flux\cite{rusanovCalculationInteractionNonStationary1962,toroRiemannSolversNumerical2009a} adds isotropic upwind dissipation proportional to the maximum local wave speed in the moving frame:
+The local Lax--Friedrichs (Rusanov) flux\cite{rusanovCalculationInteractionNonstationary1962,toroRiemannSolversNumerical2009a} adds isotropic upwind dissipation proportional to the maximum local wave speed in the moving frame:
 \begin{equation}
   \label{eq:flux-lf}
   \mathbf{h}_{\mathrm{e}}(\mathbf{u}^{-},\mathbf{u}^{+};\mathbf{n})=\dfrac{1}{2}\left(\mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}(\mathbf{u}^{-})+\mathbf{F}_{\mathrm{e},n}^{\mathrm{ALE}}(\mathbf{u}^{+})\right)-\dfrac{1}{2}\alpha(\mathbf{u}^{+}-\mathbf{u}^{-}),
@@ -221,7 +221,7 @@ To eliminate the coordinate singularity at $n_{x}=0$, the two shear waves sharin
     \tilde{\mathbf{v}}\cdot\Delta\mathbf{v}-\tilde{V}\Delta V
   \end{bNiceMatrix}.
 \end{equation}
-To prevent unphysical expansion shocks near sonic points, Harten's entropy fix\cite{hartenHymanSelfAdjustingGrid1983,blazekComputationalFluidDynamics2015} is applied to the acoustic eigenvalues $\tilde{\lambda}_{c}\in\{\tilde{V}_{\mathrm{rel}}-\tilde{c},\,\tilde{V}_{\mathrm{rel}}+\tilde{c}\}$ with threshold $\delta=\tilde{c}/20$:
+To prevent unphysical expansion shocks near sonic points, Harten's entropy fix\cite{hartenSelfAdjustingGrid1983,blazekComputationalFluidDynamics2015} is applied to the acoustic eigenvalues $\tilde{\lambda}_{c}\in\{\tilde{V}_{\mathrm{rel}}-\tilde{c},\,\tilde{V}_{\mathrm{rel}}+\tilde{c}\}$ with threshold $\delta=\tilde{c}/20$:
 \begin{equation}
   |\tilde{\lambda}_{c}|_{\mathrm{fix}}=\begin{dcases*}
     |\tilde{\lambda}_{c}|, & if $|\tilde{\lambda}_{c}|>\delta$,\\

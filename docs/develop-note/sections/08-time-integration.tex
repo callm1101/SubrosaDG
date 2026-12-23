@@ -11,7 +11,7 @@ where $\mathbf{M}_{E}$ is the symmetric positive-definite local mass matrix and 
 
 \subsection*{Explicit Strong-Stability-Preserving Runge--Kutta Schemes}
 
-SubrosaDG implements a family of explicit $s$-stage Runge--Kutta methods\cite{shuEfficientImplementationEssentially1988a,gottliebTotalVariationDiminishing1998,gottliebStrongStabilityPreserving2001} expressed in a unified three-coefficient low-storage form:
+SubrosaDG implements a family of explicit $s$-stage Runge--Kutta methods\cite{shuEfficientImplementationEssentially1988a,gottliebTotalVariationDiminishing1998,gottliebStrongStabilityPreservingHighOrder2001} expressed in a unified three-coefficient low-storage form:
 \begin{equation}
   \label{eq:rk-unified}
   \begin{aligned}
@@ -48,7 +48,7 @@ The stage coefficients $(c_{i,0},c_{i,1},c_{i,2})$ and stage-time abscissae $\ha
 
 \subsection*{Anisotropic Metric-Based ALE Time-Step Control}
 
-For explicit time integration, a global time step $\Delta t$ is computed from the initial flow field (or supplied explicitly). Moving beyond isotropic element-diameter scaling\cite{brazellHighOrderDiscontinuousGalerkin2015,klocknerViscousShockCapturing2011}, SubrosaDG evaluates directional advective and diffusive frequencies directly from the precomputed quadrature-point cofactor metrics and combines them with calibrated 1D upwind Legendre DG stability limits\cite{cockburnRungeKuttaDiscontinuous2001,kubatkoTimeStepRestrictions2008,gassnerComparisonDispersionDissipation2011}, 1D Legendre BR1/BR2 diffusion spectral radii\cite{warburtonConstantsHpFiniteElement2003,hesthavenNodalDiscontinuousGalerkin2007}, and the explicit RK negative-real-axis stability radius\cite{hairerSolvingOrdinaryDifferential1996}.
+For explicit time integration, a global time step $\Delta t$ is computed from the initial flow field (or supplied explicitly). Moving beyond isotropic element-diameter scaling\cite{brazellHighOrderDiscontinuousGalerkin2015,klocknerViscousShockCapturing2011}, SubrosaDG evaluates directional advective and diffusive frequencies directly from the precomputed quadrature-point cofactor metrics and combines them with calibrated 1D upwind Legendre DG stability limits\cite{cockburnRungeKuttaDiscontinuous2001,kubatkoTimeStepRestrictions2008,gassnerComparisonDispersionDissipation2011}, 1D Legendre BR1/BR2 diffusion spectral radii\cite{warburtonConstantsHpfiniteElement2003,hesthavenNodalDiscontinuousGalerkin2007}, and the explicit RK negative-real-axis stability radius\cite{hairerSolvingOrdinaryDifferential1996}.
 
 At each volume quadrature point $q\in\{1,\dots,N_{q}\}$ of element $E$, the $m$th column ($m\in\{1,\dots,d\}$) of the stored cofactor-weighted metric $|\mathbf{J}_{q}|[\mathbf{J}_{q}]^{-\mathrm{T}}w_{q}$ equals $|\mathbf{J}_{q}|w_{q}\nabla_{\mathbf{x}}\xi_{m}$. Dividing by $|\mathbf{J}_{q}|w_{q}$ and the Gmsh reference-domain axis length $\ell_{\mathrm{ref},m}$ (\texttt{VolumeElementTrait::kReferenceAxisLength}, taking value $2$ on $[-1,1]$ axes and $1$ on $[0,1]$ axes---i.e., $(2)$ for lines, $(1,1)$ for triangles, $(2,2)$ for quadrangles, $(1,1,1)$ for tetrahedra, $(2,2,1)$ for pyramids, and $(2,2,2)$ for hexahedra) defines the normalized inverse metric vectors
 \begin{equation}
