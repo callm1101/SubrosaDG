@@ -55,7 +55,7 @@ inline constexpr SubrosaDG::Real kAngularVelocity =
     2.0_r * std::numbers::pi_v<SubrosaDG::Real> * SubrosaDG::PhysicalModelData::kRotationFrequency;
 
 using SimulationControl = SubrosaDG::SimulationControl<
-    SubrosaDG::SolveControl<SubrosaDG::DimensionEnum::D3, SubrosaDG::PolynomialOrderEnum::P1,
+    SubrosaDG::SolveControl<SubrosaDG::DimensionEnum::D3, SubrosaDG::PolynomialOrderEnum::P3,
                             SubrosaDG::BoundaryTimeEnum::Steady, SubrosaDG::SourceTermEnum::None>,
     SubrosaDG::NumericalControl<SubrosaDG::MeshModelEnum::TetrahedronPyramidHexahedron,
                                 SubrosaDG::InitialConditionEnum::Function, SubrosaDG::TimeIntegrationEnum::SSPRK3>,
@@ -91,10 +91,11 @@ int main(int argc, char* argv[]) {
   system.template addBoundaryCondition<SubrosaDG::BoundaryConditionEnum::AdiabaticNonSlipWall>(3);
   system.template addVolumeCondition<SubrosaDG::InteriorConditionEnum::Static>(4);
   system.template addVolumeCondition<SubrosaDG::InteriorConditionEnum::Rotate>(5);
-  system.setTimeIntegration(0.1_r, {0, 2000});
-  system.setViewConfig(kExampleDirectory, kExampleName, -1);
+  system.setTimeIntegration(0.8_r);
+  system.setViewConfig(kExampleDirectory, kExampleName);
   system.addViewVariable({SubrosaDG::ViewVariableEnum::Density, SubrosaDG::ViewVariableEnum::Velocity,
-                          SubrosaDG::ViewVariableEnum::Pressure, SubrosaDG::ViewVariableEnum::Vorticity});
+                          SubrosaDG::ViewVariableEnum::Pressure, SubrosaDG::ViewVariableEnum::Vorticity,
+                          SubrosaDG::ViewVariableEnum::QCriterion, SubrosaDG::ViewVariableEnum::Lambda2});
   system.synchronize();
   system.solve();
   system.view();

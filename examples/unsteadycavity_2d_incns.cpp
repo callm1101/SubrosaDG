@@ -24,7 +24,7 @@ struct PhysicalModelData {
   // TransportModel
   static constexpr double kRayleighNumber = 3.4e5;
   static constexpr double kPrandtlNumber = 0.71;
-  static constexpr double kDynamicViscosity = 491.32473986153;  // std::sqrt(kPrandtlNumber / kRayleighNumber);
+  static constexpr double kDynamicViscosity = 0.00144507276429862;  // std::sqrt(kPrandtlNumber / kRayleighNumber);
   static constexpr double kThermalConductivity = kSpecificHeatConstantPressure * kDynamicViscosity / kPrandtlNumber;
 };
 
