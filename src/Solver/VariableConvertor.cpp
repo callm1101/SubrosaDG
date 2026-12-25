@@ -148,22 +148,24 @@ struct Variable {
       Eigen::Vector<Real, SimulationControl::kComputationalVariableNumber>& computational_variable) {
     const Real density =
         Variable<SimulationControl>::template getScalar<ConservedVariableEnum::Density>(conserved_variable);
+    const Real inverse_density = 1.0_r / density;
     Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(computational_variable) =
         density;
     const Eigen::Vector<Real, SimulationControl::kDimension> velocity =
-        Variable<SimulationControl>::template getVector<ConservedVariableEnum::Momentum>(conserved_variable) / density;
+        Variable<SimulationControl>::template getVector<ConservedVariableEnum::Momentum>(conserved_variable) *
+        inverse_density;
     Variable<SimulationControl>::template getVector<ComputationalVariableEnum::Velocity>(computational_variable) =
         velocity;
     Real internal_energy = 0.0_r;
     if constexpr (IsCompressible<SimulationControl::kEquationModel>) {
       internal_energy = Variable<SimulationControl>::template getScalar<ConservedVariableEnum::DensityTotalEnergy>(
-                            conserved_variable) /
-                            density -
+                            conserved_variable) *
+                            inverse_density -
                         velocity.squaredNorm() / 2.0_r;
     } else if constexpr (IsIncompressible<SimulationControl::kEquationModel>) {
       internal_energy = Variable<SimulationControl>::template getScalar<ConservedVariableEnum::DensityInternalEnergy>(
-                            conserved_variable) /
-                        density;
+                            conserved_variable) *
+                        inverse_density;
     }
     Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::InternalEnergy>(computational_variable) =
         internal_energy;
@@ -237,6 +239,7 @@ struct VariableDevice {
       Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>& computational_variable) {
     const Real density =
         VariableDevice<SimulationControl>::template getScalar<ConservedVariableEnum::Density>(conserved_variable);
+    const Real inverse_density = 1.0_r / density;
     VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(computational_variable) =
         density;
     const Device::DenseVectorView<const Real, SimulationControl::kDimension> momentum =
@@ -245,20 +248,20 @@ struct VariableDevice {
         VariableDevice<SimulationControl>::template getVector<ComputationalVariableEnum::Velocity>(
             computational_variable);
     for (Isize m = 0; m < SimulationControl::kDimension; m++) {
-      velocity(m) = momentum(m) / density;
+      velocity(m) = momentum(m) * inverse_density;
     }
     Real internal_energy = 0.0_r;
     if constexpr (IsCompressible<SimulationControl::kEquationModel>) {
       internal_energy =
           VariableDevice<SimulationControl>::template getScalar<ConservedVariableEnum::DensityTotalEnergy>(
-              conserved_variable) /
-              density -
+              conserved_variable) *
+              inverse_density -
           velocity.squaredNorm() / 2.0_r;
     } else if constexpr (IsIncompressible<SimulationControl::kEquationModel>) {
       internal_energy =
           VariableDevice<SimulationControl>::template getScalar<ConservedVariableEnum::DensityInternalEnergy>(
-              conserved_variable) /
-          density;
+              conserved_variable) *
+          inverse_density;
     }
     VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::InternalEnergy>(
         computational_variable) = internal_energy;
@@ -464,6 +467,78 @@ inline void interpolateFaceFromShared(
 template <typename AdjacencyElementTrait, typename SimulationControl>
 struct AdjacencyElementVariableDevice {
   template <int ElementBlock, int ThreadPerElement>
+  static void loadToShared(
+      const AdjacencyFluxParentPackDevice<AdjacencyElementTrait, SimulationControl>& parent_pack,
+      const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const AdjacencyParent& parent,
+      Device::SharedMatrix<Real, SimulationControl::kConservedVariableNumber,
+                           AdjacencyElementTrait::kBasisFunctionNumber, ElementBlock>& shared_conserved) {
+    parent_pack.dispatch(
+        parent.gmsh_type_,
+        [&]<typename VolumeElementTrait>(
+            const AdjacencyFluxParentViewDevice<VolumeElementTrait, SimulationControl>& parent_view) -> void {
+          const Device::MatrixView<const Real, SimulationControl::kConservedVariableNumber,
+                                   VolumeElementTrait::kBasisFunctionNumber>
+              variable_basis_function_coefficient =
+                  parent_view.variable_basis_function_coefficient_.view(parent.index_);
+          loadVolumeFaceNodesToShared<AdjacencyElementTrait, VolumeElementTrait>(
+              variable_basis_function_coefficient, work_item, parent.adjacency_sequence_, shared_conserved);
+        });
+  }
+
+  template <int ElementBlock>
+  static void interpolateFromShared(
+      const AdjacencyFluxParentPackDevice<AdjacencyElementTrait, SimulationControl>& parent_pack,
+      const Device::SharedMatrix<Real, SimulationControl::kConservedVariableNumber,
+                                 AdjacencyElementTrait::kBasisFunctionNumber, ElementBlock>& shared_conserved,
+      Device::StaticVector<Real, SimulationControl::kConservedVariableNumber>& quadrature_node_conserved_variable,
+      const AdjacencyParent& parent, const Isize quadrature_sequence) {
+    parent_pack.dispatch(
+        parent.gmsh_type_,
+        [&]<typename VolumeElementTrait>(
+            const AdjacencyFluxParentViewDevice<VolumeElementTrait, SimulationControl>& parent_view) -> void {
+          interpolateFaceFromShared<AdjacencyElementTrait, VolumeElementTrait>(
+              parent_view.nodal_adjacency_basis_function_, shared_conserved, quadrature_node_conserved_variable,
+              parent.adjacency_sequence_, quadrature_sequence);
+        });
+  }
+
+  template <int ElementBlock, int ThreadPerElement>
+  static void loadRotationVelocityToShared(
+      const AdjacencyFluxParentPackDevice<AdjacencyElementTrait, SimulationControl>& parent_pack,
+      const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const AdjacencyParent& parent,
+      Device::SharedMatrix<Real, SimulationControl::kDimension, AdjacencyElementTrait::kBasisFunctionNumber,
+                           ElementBlock>& shared_velocity) {
+    parent_pack.dispatch(
+        parent.gmsh_type_,
+        [&]<typename VolumeElementTrait>(
+            const AdjacencyFluxParentViewDevice<VolumeElementTrait, SimulationControl>& parent_view) -> void {
+          const Device::MatrixView<const Real, SimulationControl::kDimension, VolumeElementTrait::kAllNodeNumber>
+              variable_rotation_velocity_coefficient =
+                  parent_view.variable_rotation_velocity_coefficient_.view(parent.index_);
+          loadVolumeFaceNodesToShared<AdjacencyElementTrait, VolumeElementTrait>(
+              variable_rotation_velocity_coefficient, work_item, parent.adjacency_sequence_, shared_velocity);
+        });
+  }
+
+  template <int ElementBlock>
+  static void interpolateRotationVelocityFromShared(
+      const AdjacencyFluxParentPackDevice<AdjacencyElementTrait, SimulationControl>& parent_pack,
+      const Device::SharedMatrix<Real, SimulationControl::kDimension, AdjacencyElementTrait::kBasisFunctionNumber,
+                                 ElementBlock>& shared_velocity,
+      Device::StaticVector<Real, SimulationControl::kDimension>& quadrature_node_rotation_velocity,
+      const AdjacencyParent& parent, const Isize quadrature_sequence) {
+    parent_pack.dispatch(
+        parent.gmsh_type_,
+        [&]<typename VolumeElementTrait>(
+            const AdjacencyFluxParentViewDevice<VolumeElementTrait, SimulationControl>& parent_view) -> void {
+          interpolateFaceFromShared<AdjacencyElementTrait, VolumeElementTrait>(
+              parent_view.nodal_adjacency_basis_function_, shared_velocity, quadrature_node_rotation_velocity,
+              parent.adjacency_sequence_, quadrature_sequence);
+        });
+  }
+
+  // Callers must insert a work-group barrier before reusing shared_buffer for another load.
+  template <int ElementBlock, int ThreadPerElement>
   static void loadAndInterpolate(
       const AdjacencyFluxParentPackDevice<AdjacencyElementTrait, SimulationControl>& parent_pack,
       const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item,
@@ -474,30 +549,13 @@ struct AdjacencyElementVariableDevice {
                          ElementBlock>
         shared_conserved{shared_buffer, work_item.local_element_};
     if (work_item.isValid()) {
-      parent_pack.dispatch(
-          parent.gmsh_type_,
-          [&]<typename VolumeElementTrait>(
-              const AdjacencyFluxParentViewDevice<VolumeElementTrait, SimulationControl>& parent_view) -> void {
-            const Device::MatrixView<const Real, SimulationControl::kConservedVariableNumber,
-                                     VolumeElementTrait::kBasisFunctionNumber>
-                variable_basis_function_coefficient =
-                    parent_view.variable_basis_function_coefficient_.view(parent.index_);
-            loadVolumeFaceNodesToShared<AdjacencyElementTrait, VolumeElementTrait>(
-                variable_basis_function_coefficient, work_item, parent.adjacency_sequence_, shared_conserved);
-          });
+      loadToShared(parent_pack, work_item, parent, shared_conserved);
     }
     work_item.barrier();
     if (valid_quadrature) {
-      parent_pack.dispatch(
-          parent.gmsh_type_,
-          [&]<typename VolumeElementTrait>(
-              const AdjacencyFluxParentViewDevice<VolumeElementTrait, SimulationControl>& parent_view) -> void {
-            interpolateFaceFromShared<AdjacencyElementTrait, VolumeElementTrait>(
-                parent_view.nodal_adjacency_basis_function_, shared_conserved, quadrature_node_conserved_variable,
-                parent.adjacency_sequence_, quadrature_sequence);
-          });
+      interpolateFromShared(parent_pack, shared_conserved, quadrature_node_conserved_variable, parent,
+                            quadrature_sequence);
     }
-    work_item.barrier();
   }
 
   template <int ElementBlock, int ThreadPerElement>
@@ -510,29 +568,13 @@ struct AdjacencyElementVariableDevice {
     Device::SharedMatrix<Real, SimulationControl::kDimension, AdjacencyElementTrait::kBasisFunctionNumber, ElementBlock>
         shared_velocity{shared_buffer, work_item.local_element_};
     if (work_item.isValid()) {
-      parent_pack.dispatch(
-          parent.gmsh_type_,
-          [&]<typename VolumeElementTrait>(
-              const AdjacencyFluxParentViewDevice<VolumeElementTrait, SimulationControl>& parent_view) -> void {
-            const Device::MatrixView<const Real, SimulationControl::kDimension, VolumeElementTrait::kAllNodeNumber>
-                variable_rotation_velocity_coefficient =
-                    parent_view.variable_rotation_velocity_coefficient_.view(parent.index_);
-            loadVolumeFaceNodesToShared<AdjacencyElementTrait, VolumeElementTrait>(
-                variable_rotation_velocity_coefficient, work_item, parent.adjacency_sequence_, shared_velocity);
-          });
+      loadRotationVelocityToShared(parent_pack, work_item, parent, shared_velocity);
     }
     work_item.barrier();
     if (valid_quadrature) {
-      parent_pack.dispatch(
-          parent.gmsh_type_,
-          [&]<typename VolumeElementTrait>(
-              const AdjacencyFluxParentViewDevice<VolumeElementTrait, SimulationControl>& parent_view) -> void {
-            interpolateFaceFromShared<AdjacencyElementTrait, VolumeElementTrait>(
-                parent_view.nodal_adjacency_basis_function_, shared_velocity, quadrature_node_rotation_velocity,
-                parent.adjacency_sequence_, quadrature_sequence);
-          });
+      interpolateRotationVelocityFromShared(parent_pack, shared_velocity, quadrature_node_rotation_velocity, parent,
+                                            quadrature_sequence);
     }
-    work_item.barrier();
   }
 };
 
@@ -568,6 +610,7 @@ struct VariableGradient {
           primitive_variable_gradient) {
     const Real density =
         Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(computational_variable);
+    const Real inverse_density = 1.0_r / density;
     const Eigen::Ref<const Eigen::Vector<Real, SimulationControl::kDimension>> density_gradient =
         VariableGradient<SimulationControl>::template getScalarGradient<ConservedVariableEnum::Density>(
             conserved_variable_gradient);
@@ -578,8 +621,8 @@ struct VariableGradient {
     const Eigen::Matrix<Real, SimulationControl::kDimension, SimulationControl::kDimension> velocity_gradient =
         (VariableGradient<SimulationControl>::template getVectorGradient<ConservedVariableEnum::Momentum>(
              conserved_variable_gradient) -
-         density_gradient * velocity.transpose()) /
-        density;
+         density_gradient * velocity.transpose()) *
+        inverse_density;
     VariableGradient<SimulationControl>::template getVectorGradient<PrimitiveVariableEnum::Velocity>(
         primitive_variable_gradient) = velocity_gradient;
     const Real internal_energy =
@@ -591,14 +634,14 @@ struct VariableGradient {
       internal_energy_gradient =
           (VariableGradient<SimulationControl>::template getScalarGradient<ConservedVariableEnum::DensityTotalEnergy>(
                conserved_variable_gradient) -
-           density_gradient * total_energy) /
-              density -
+           density_gradient * total_energy) *
+              inverse_density -
           velocity_gradient * velocity;
     } else if constexpr (IsIncompressible<SimulationControl::kEquationModel>) {
       internal_energy_gradient = (VariableGradient<SimulationControl>::template getScalarGradient<
                                       ConservedVariableEnum::DensityInternalEnergy>(conserved_variable_gradient) -
-                                  density_gradient * internal_energy) /
-                                 density;
+                                  density_gradient * internal_energy) *
+                                 inverse_density;
     }
     Eigen::Vector<Real, SimulationControl::kDimension> temperature_gradient;
     for (Isize m = 0; m < SimulationControl::kDimension; m++) {
@@ -644,6 +687,7 @@ struct VariableGradientDevice {
           primitive_variable_gradient) {
     const Real density = VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
         computational_variable);
+    const Real inverse_density = 1.0_r / density;
     const Device::DenseVectorView<const Real, SimulationControl::kDimension> density_gradient =
         VariableGradientDevice<SimulationControl>::template getScalarGradient<ConservedVariableEnum::Density>(
             conserved_variable_gradient);
@@ -666,7 +710,7 @@ struct VariableGradientDevice {
                 primitive_variable_gradient);
     for (Isize m = 0; m < SimulationControl::kDimension; m++) {
       for (Isize n = 0; n < SimulationControl::kDimension; n++) {
-        velocity_gradient(m, n) = (momentum_gradient(m, n) - density_gradient(m) * velocity(n)) / density;
+        velocity_gradient(m, n) = (momentum_gradient(m, n) - density_gradient(m) * velocity(n)) * inverse_density;
       }
     }
     const Real internal_energy =
@@ -687,7 +731,7 @@ struct VariableGradientDevice {
         }
         temperature_gradient(m) =
             PhysicalModel<SimulationControl, PhysicalModelData>::computeTemperatureFromInternalEnergy(
-                (density_total_energy_gradient(m) - density_gradient(m) * total_energy) / density -
+                (density_total_energy_gradient(m) - density_gradient(m) * total_energy) * inverse_density -
                 velocity_gradient_dot_velocity);
       }
     } else if constexpr (IsIncompressible<SimulationControl::kEquationModel>) {
@@ -696,7 +740,7 @@ struct VariableGradientDevice {
               ConservedVariableEnum::DensityInternalEnergy>(conserved_variable_gradient);
       for (Isize m = 0; m < SimulationControl::kDimension; m++) {
         const Real internal_energy_gradient =
-            (density_internal_energy_gradient(m) - density_gradient(m) * internal_energy) / density;
+            (density_internal_energy_gradient(m) - density_gradient(m) * internal_energy) * inverse_density;
         temperature_gradient(m) =
             PhysicalModel<SimulationControl, PhysicalModelData>::computeTemperatureFromInternalEnergy(
                 internal_energy_gradient);
@@ -790,6 +834,7 @@ struct AdjacencyElementVariableGradient {
 
 template <typename AdjacencyElementTrait, typename SimulationControl>
 struct AdjacencyElementVariableGradientDevice {
+  // Callers must insert a work-group barrier before reusing shared_buffer for another load.
   template <ViscousFluxEnum ViscousFluxType, int ElementBlock, int ThreadPerElement>
   static void loadAndInterpolate(
       const AdjacencyFluxParentPackDevice<AdjacencyElementTrait, SimulationControl>& parent_pack,
@@ -815,20 +860,18 @@ struct AdjacencyElementVariableGradientDevice {
               loadVolumeFaceNodesToShared<AdjacencyElementTrait, VolumeElementTrait>(
                   variable_gradient_basis_function_coefficient, work_item, parent.adjacency_sequence_, shared_gradient);
             } else if constexpr (ViscousFluxType == ViscousFluxEnum::BR2) {
-              const Isize node_offset =
-                  VolumeElementTrait::kAdjacencyNodeSequence[static_cast<Usize>(parent.adjacency_sequence_)];
-              const Device::MatrixView<const Real,
-                                       SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
-                                       VolumeElementTrait::kAllAdjacencyNodeNumber>
-                  variable_interface_gradient_basis_function_coefficient =
-                      parent_view.variable_interface_gradient_basis_function_coefficient_.view(parent.index_);
+              const Device::FaceMatrixView<const Real,
+                                           SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+                                           AdjacencyElementTrait::kBasisFunctionNumber>
+                  face_gradient = parent_view.variable_interface_gradient_basis_function_coefficient_
+                                      .template face<AdjacencyElementTrait::kBasisFunctionNumber>(
+                                          parent.index_, parent.adjacency_sequence_);
               constexpr Isize kTotalCount = SimulationControl::kConservedVariableNumber *
                                             SimulationControl::kDimension * AdjacencyElementTrait::kBasisFunctionNumber;
               for (Isize index = work_item.local_thread_; index < kTotalCount; index += ThreadPerElement) {
                 const Isize component = index / AdjacencyElementTrait::kBasisFunctionNumber;
                 const Isize face_node = index % AdjacencyElementTrait::kBasisFunctionNumber;
-                shared_gradient(component, face_node) =
-                    variable_interface_gradient_basis_function_coefficient(component, node_offset + face_node);
+                shared_gradient(component, face_node) = face_gradient(component, face_node);
               }
             }
           });
@@ -844,7 +887,6 @@ struct AdjacencyElementVariableGradientDevice {
                 quadrature_node_conserved_variable_gradient, parent.adjacency_sequence_, quadrature_sequence);
           });
     }
-    work_item.barrier();
   }
 };
 

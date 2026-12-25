@@ -204,9 +204,9 @@ struct ConvectiveFlux {
         Variable<SimulationControl>::template getVector<ComputationalVariableEnum::Velocity>(
             right_quadrature_node_computational_variable);
     const Real rotation_normal_velocity = quadrature_node_rotation_velocity.transpose() * normal_vector;
+    const Real inverse_sqrt_density_sum = 1.0_r / (left_sqrt_density + right_sqrt_density);
     const Eigen::Vector<Real, SimulationControl::kDimension> roe_velocity =
-        (left_sqrt_density * left_velocity + right_sqrt_density * right_velocity) /
-        (left_sqrt_density + right_sqrt_density);
+        (left_sqrt_density * left_velocity + right_sqrt_density * right_velocity) * inverse_sqrt_density_sum;
     const Real roe_normal_velocity = roe_velocity.transpose() * normal_vector;
     const Real left_pressure = Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
         left_quadrature_node_computational_variable);
@@ -229,8 +229,8 @@ struct ConvectiveFlux {
     const Real left_total_enthalpy = left_total_energy + left_pressure / left_density;
     const Real right_total_enthalpy = right_total_energy + right_pressure / right_density;
     const Real roe_total_enthalpy =
-        (left_sqrt_density * left_total_enthalpy + right_sqrt_density * right_total_enthalpy) /
-        (left_sqrt_density + right_sqrt_density);
+        (left_sqrt_density * left_total_enthalpy + right_sqrt_density * right_total_enthalpy) *
+        inverse_sqrt_density_sum;
     const Real specific_heat_ratio = PhysicalModel<SimulationControl, PhysicalModelData>::getSpecificHeatRatio();
     const Real roe_sound_speed =
         std::sqrt((specific_heat_ratio - 1.0_r) * (roe_total_enthalpy - roe_velocity.squaredNorm() / 2.0_r));
@@ -283,7 +283,7 @@ struct ConvectiveFlux {
           (left_wave_speed - left_relative_normal_velocity) * left_density * left_total_energy -
           left_pressure * left_relative_normal_velocity + contact_pressure * contact_wave_speed +
           (contact_pressure - left_pressure) * rotation_normal_velocity;
-      contact_conserved_variable /= (left_wave_speed - contact_wave_speed);
+      contact_conserved_variable *= 1.0_r / (left_wave_speed - contact_wave_speed);
     } else {
       Variable<SimulationControl>::template getScalar<ConservedVariableEnum::Density>(contact_conserved_variable) =
           (right_wave_speed - right_relative_normal_velocity) * right_density;
@@ -295,7 +295,7 @@ struct ConvectiveFlux {
           (right_wave_speed - right_relative_normal_velocity) * right_density * right_total_energy -
           right_pressure * right_relative_normal_velocity + contact_pressure * contact_wave_speed +
           (contact_pressure - right_pressure) * rotation_normal_velocity;
-      contact_conserved_variable /= (right_wave_speed - contact_wave_speed);
+      contact_conserved_variable *= 1.0_r / (right_wave_speed - contact_wave_speed);
     }
     convective_normal_flux.noalias() = contact_wave_speed * contact_conserved_variable;
     NormalFlux<SimulationControl>::template getVector<ConservedVariableEnum::Momentum>(convective_normal_flux) +=
@@ -338,9 +338,9 @@ struct ConvectiveFlux {
     const Eigen::Ref<const Eigen::Vector<Real, SimulationControl::kDimension>> right_velocity =
         Variable<SimulationControl>::template getVector<ComputationalVariableEnum::Velocity>(
             right_quadrature_node_computational_variable);
+    const Real inverse_sqrt_density_sum = 1.0_r / (left_sqrt_density + right_sqrt_density);
     const Eigen::Vector<Real, SimulationControl::kDimension> roe_velocity =
-        (left_sqrt_density * left_velocity + right_sqrt_density * right_velocity) /
-        (left_sqrt_density + right_sqrt_density);
+        (left_sqrt_density * left_velocity + right_sqrt_density * right_velocity) * inverse_sqrt_density_sum;
     const Real left_pressure = Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
         left_quadrature_node_computational_variable);
     const Real right_pressure = Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
@@ -354,8 +354,8 @@ struct ConvectiveFlux {
             right_quadrature_node_computational_variable) +
         right_velocity.squaredNorm() / 2.0_r + right_pressure / right_density;
     const Real roe_total_enthalpy =
-        (left_sqrt_density * left_total_enthalpy + right_sqrt_density * right_total_enthalpy) /
-        (left_sqrt_density + right_sqrt_density);
+        (left_sqrt_density * left_total_enthalpy + right_sqrt_density * right_total_enthalpy) *
+        inverse_sqrt_density_sum;
     const Real specific_heat_ratio = PhysicalModel<SimulationControl, PhysicalModelData>::getSpecificHeatRatio();
     const Real roe_kinetic_energy = roe_velocity.squaredNorm() / 2.0_r;
     const Real roe_sound_speed_squared = (specific_heat_ratio - 1.0_r) * (roe_total_enthalpy - roe_kinetic_energy);
@@ -379,12 +379,14 @@ struct ConvectiveFlux {
         std::fabs(lambda_plus) > harten_delta
             ? std::fabs(lambda_plus)
             : (lambda_plus * lambda_plus + harten_delta * harten_delta) / (2.0_r * harten_delta);
+    const Real inverse_roe_sound_speed_squared = 1.0_r / roe_sound_speed_squared;
+    const Real half_inverse_roe_sound_speed_squared = 0.5_r * inverse_roe_sound_speed_squared;
     const Real coeff_minus = abs_lambda_minus *
-                             (delta_pressure - roe_density * roe_sound_speed * delta_normal_velocity) /
-                             (2.0_r * roe_sound_speed_squared);
-    const Real coeff_entropy = abs_lambda_contact * (delta_density - delta_pressure / roe_sound_speed_squared);
-    const Real coeff_plus = abs_lambda_plus * (delta_pressure + roe_density * roe_sound_speed * delta_normal_velocity) /
-                            (2.0_r * roe_sound_speed_squared);
+                             (delta_pressure - roe_density * roe_sound_speed * delta_normal_velocity) *
+                             half_inverse_roe_sound_speed_squared;
+    const Real coeff_entropy = abs_lambda_contact * (delta_density - delta_pressure * inverse_roe_sound_speed_squared);
+    const Real coeff_plus = abs_lambda_plus * (delta_pressure + roe_density * roe_sound_speed * delta_normal_velocity) *
+                            half_inverse_roe_sound_speed_squared;
     NormalFlux<SimulationControl>::template getScalar<ConservedVariableEnum::Density>(convective_normal_flux) -=
         coeff_minus + coeff_entropy + coeff_plus;
     NormalFlux<SimulationControl>::template getVector<ConservedVariableEnum::Momentum>(convective_normal_flux) -=
@@ -421,6 +423,7 @@ struct ConvectiveFlux {
     Eigen::Vector<Real, SimulationControl::kComputationalVariableNumber> star_computational_variable;
     const Real sound_speed =
         PhysicalModel<SimulationControl, PhysicalModelData>::computeSoundSpeedFromDensityPressure(0.0_r, 0.0_r);
+    const Real inverse_sound_speed = 1.0_r / sound_speed;
     const Real left_density = Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
         left_quadrature_node_computational_variable);
     const Real right_density = Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
@@ -435,7 +438,7 @@ struct ConvectiveFlux {
     const Real right_normal_velocity = right_velocity.dot(normal_vector);
     const Real rotation_normal_velocity = quadrature_node_rotation_velocity.dot(normal_vector);
     const Real star_density = std::sqrt(left_density * right_density *
-                                        std::exp((left_normal_velocity - right_normal_velocity) / sound_speed));
+                                        std::exp((left_normal_velocity - right_normal_velocity) * inverse_sound_speed));
     Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(star_computational_variable) =
         star_density;
     const Real star_normal_velocity = (left_normal_velocity + right_normal_velocity) / 2.0_r +
@@ -790,10 +793,11 @@ struct ConvectiveFluxDevice {
     for (Isize m = 0; m < SimulationControl::kDimension; m++) {
       rotation_normal_velocity += quadrature_node_rotation_velocity(m) * normal_vector(m);
     }
+    const Real inverse_sqrt_density_sum = 1.0_r / (left_sqrt_density + right_sqrt_density);
     Device::StaticVector<Real, SimulationControl::kDimension> roe_velocity;
     for (Isize m = 0; m < SimulationControl::kDimension; m++) {
-      roe_velocity(m) = (left_sqrt_density * left_velocity(m) + right_sqrt_density * right_velocity(m)) /
-                        (left_sqrt_density + right_sqrt_density);
+      roe_velocity(m) =
+          (left_sqrt_density * left_velocity(m) + right_sqrt_density * right_velocity(m)) * inverse_sqrt_density_sum;
     }
     Real roe_normal_velocity = 0.0_r;
     for (Isize m = 0; m < SimulationControl::kDimension; m++) {
@@ -822,8 +826,8 @@ struct ConvectiveFluxDevice {
     const Real left_total_enthalpy = left_total_energy + left_pressure / left_density;
     const Real right_total_enthalpy = right_total_energy + right_pressure / right_density;
     const Real roe_total_enthalpy =
-        (left_sqrt_density * left_total_enthalpy + right_sqrt_density * right_total_enthalpy) /
-        (left_sqrt_density + right_sqrt_density);
+        (left_sqrt_density * left_total_enthalpy + right_sqrt_density * right_total_enthalpy) *
+        inverse_sqrt_density_sum;
     const Real specific_heat_ratio = PhysicalModel<SimulationControl, PhysicalModelData>::getSpecificHeatRatio();
     const Real roe_sound_speed =
         sycl::sqrt((specific_heat_ratio - 1.0_r) * (roe_total_enthalpy - roe_velocity.squaredNorm() / 2.0_r));
@@ -886,8 +890,9 @@ struct ConvectiveFluxDevice {
           (left_wave_speed - left_relative_normal_velocity) * left_density * left_total_energy -
           left_pressure * left_relative_normal_velocity + contact_pressure * contact_wave_speed +
           (contact_pressure - left_pressure) * rotation_normal_velocity;
+      const Real inverse_wave_speed_diff = 1.0_r / (left_wave_speed - contact_wave_speed);
       for (Isize m = 0; m < SimulationControl::kConservedVariableNumber; m++) {
-        contact_conserved_variable(m) /= (left_wave_speed - contact_wave_speed);
+        contact_conserved_variable(m) *= inverse_wave_speed_diff;
       }
     } else {
       VariableDevice<SimulationControl>::template getScalar<ConservedVariableEnum::Density>(
@@ -901,8 +906,9 @@ struct ConvectiveFluxDevice {
           (right_wave_speed - right_relative_normal_velocity) * right_density * right_total_energy -
           right_pressure * right_relative_normal_velocity + contact_pressure * contact_wave_speed +
           (contact_pressure - right_pressure) * rotation_normal_velocity;
+      const Real inverse_wave_speed_diff = 1.0_r / (right_wave_speed - contact_wave_speed);
       for (Isize m = 0; m < SimulationControl::kConservedVariableNumber; m++) {
-        contact_conserved_variable(m) /= (right_wave_speed - contact_wave_speed);
+        contact_conserved_variable(m) *= inverse_wave_speed_diff;
       }
     }
     for (Isize m = 0; m < SimulationControl::kConservedVariableNumber; m++) {
@@ -955,10 +961,11 @@ struct ConvectiveFluxDevice {
     const Device::DenseVectorView<const Real, SimulationControl::kDimension> right_velocity =
         VariableDevice<SimulationControl>::template getVector<ComputationalVariableEnum::Velocity>(
             right_quadrature_node_computational_variable);
+    const Real inverse_sqrt_density_sum = 1.0_r / (left_sqrt_density + right_sqrt_density);
     Device::StaticVector<Real, SimulationControl::kDimension> roe_velocity;
     for (Isize m = 0; m < SimulationControl::kDimension; m++) {
-      roe_velocity(m) = (left_sqrt_density * left_velocity(m) + right_sqrt_density * right_velocity(m)) /
-                        (left_sqrt_density + right_sqrt_density);
+      roe_velocity(m) =
+          (left_sqrt_density * left_velocity(m) + right_sqrt_density * right_velocity(m)) * inverse_sqrt_density_sum;
     }
     const Real left_pressure =
         VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
@@ -975,8 +982,8 @@ struct ConvectiveFluxDevice {
             right_quadrature_node_computational_variable) +
         right_velocity.squaredNorm() / 2.0_r + right_pressure / right_density;
     const Real roe_total_enthalpy =
-        (left_sqrt_density * left_total_enthalpy + right_sqrt_density * right_total_enthalpy) /
-        (left_sqrt_density + right_sqrt_density);
+        (left_sqrt_density * left_total_enthalpy + right_sqrt_density * right_total_enthalpy) *
+        inverse_sqrt_density_sum;
     const Real specific_heat_ratio = PhysicalModel<SimulationControl, PhysicalModelData>::getSpecificHeatRatio();
     const Real roe_kinetic_energy = roe_velocity.squaredNorm() / 2.0_r;
     const Real roe_sound_speed_squared = (specific_heat_ratio - 1.0_r) * (roe_total_enthalpy - roe_kinetic_energy);
@@ -1004,12 +1011,14 @@ struct ConvectiveFluxDevice {
         sycl::fabs(lambda_plus) > harten_delta
             ? sycl::fabs(lambda_plus)
             : (lambda_plus * lambda_plus + harten_delta * harten_delta) / (2.0_r * harten_delta);
+    const Real inverse_roe_sound_speed_squared = 1.0_r / roe_sound_speed_squared;
+    const Real half_inverse_roe_sound_speed_squared = 0.5_r * inverse_roe_sound_speed_squared;
     const Real coeff_minus = abs_lambda_minus *
-                             (delta_pressure - roe_density * roe_sound_speed * delta_normal_velocity) /
-                             (2.0_r * roe_sound_speed_squared);
-    const Real coeff_entropy = abs_lambda_contact * (delta_density - delta_pressure / roe_sound_speed_squared);
-    const Real coeff_plus = abs_lambda_plus * (delta_pressure + roe_density * roe_sound_speed * delta_normal_velocity) /
-                            (2.0_r * roe_sound_speed_squared);
+                             (delta_pressure - roe_density * roe_sound_speed * delta_normal_velocity) *
+                             half_inverse_roe_sound_speed_squared;
+    const Real coeff_entropy = abs_lambda_contact * (delta_density - delta_pressure * inverse_roe_sound_speed_squared);
+    const Real coeff_plus = abs_lambda_plus * (delta_pressure + roe_density * roe_sound_speed * delta_normal_velocity) *
+                            half_inverse_roe_sound_speed_squared;
     NormalFluxDevice<SimulationControl>::template getScalar<ConservedVariableEnum::Density>(convective_normal_flux) -=
         coeff_minus + coeff_entropy + coeff_plus;
     const Device::DenseVectorView<Real, SimulationControl::kDimension> momentum_flux =
@@ -1057,6 +1066,7 @@ struct ConvectiveFluxDevice {
     Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber> star_computational_variable;
     const Real sound_speed =
         PhysicalModel<SimulationControl, PhysicalModelData>::computeSoundSpeedFromDensityPressure(0.0_r, 0.0_r);
+    const Real inverse_sound_speed = 1.0_r / sound_speed;
     const Real left_density = VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
         left_quadrature_node_computational_variable);
     const Real right_density =
@@ -1076,8 +1086,8 @@ struct ConvectiveFluxDevice {
       right_normal_velocity += right_velocity(m) * normal_vector(m);
       rotation_normal_velocity += quadrature_node_rotation_velocity(m) * normal_vector(m);
     }
-    const Real star_density = sycl::sqrt(left_density * right_density *
-                                         sycl::exp((left_normal_velocity - right_normal_velocity) / sound_speed));
+    const Real star_density = sycl::sqrt(
+        left_density * right_density * sycl::exp((left_normal_velocity - right_normal_velocity) * inverse_sound_speed));
     VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
         star_computational_variable) = star_density;
     const Real star_normal_velocity = (left_normal_velocity + right_normal_velocity) / 2.0_r +

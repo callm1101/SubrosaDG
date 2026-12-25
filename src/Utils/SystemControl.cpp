@@ -144,6 +144,15 @@ struct System {
       this->time_integration_.iteration_start_ = iteration_range.first;
       this->time_integration_.iteration_end_ = iteration_range.second;
     }
+    if constexpr (SimulationControl::kInitialCondition != InitialConditionEnum::LastStep) {
+      if (this->time_integration_.iteration_start_ != 0) {
+        this->command_line_.diagnostic(
+            "error", "configuration", "invalid_parameter",
+            std::format("Non-zero iteration_start_ ({}) requires InitialConditionEnum::LastStep.",
+                        this->time_integration_.iteration_start_));
+        std::exit(EXIT_FAILURE);
+      }
+    }
     this->time_integration_.iteration_ = this->time_integration_.iteration_start_;
     this->time_integration_.courant_friedrichs_lewy_number_ = courant_friedrichs_lewy_number;
     this->time_integration_.delta_time_ = delta_time;

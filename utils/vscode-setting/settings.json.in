@@ -45,8 +45,9 @@
         "editor.defaultFormatter": "llvm-vs-code-extensions.vscode-clangd"
     },
 
-    // latex
+    // files
     "files.exclude": {
+        "worktree": true,
         "**/*.aux": true,
         "**/*.bbl": true,
         "**/*.bcf": true,
@@ -67,6 +68,9 @@
         "**/*.snm": true,
         "**/*.ptc": true,
         "**/*.toc": true,
-        "**/*.ttt": true,
+        "**/*.ttt": true
+    },
+    "files.watcherExclude": {
+        "worktree/**": true
     }
 }

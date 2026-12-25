@@ -22,6 +22,11 @@ enum class LayoutEnum : std::uint8_t {
   Dense,
 };
 
+enum class FaceExtentEnum : std::uint8_t {
+  Quadrature,
+  Node,
+};
+
 enum class CommandLineEnum : std::uint8_t {
   Tui,
   Agent,

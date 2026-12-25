@@ -16,6 +16,7 @@
 #include <oneapi/tbb.h>
 
 #include <Eigen/Core>
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <sycl/sycl.hpp>
@@ -36,12 +37,14 @@
 
 namespace SubrosaDG {
 
-template <typename SimulationControl>
+template <typename SimulationControl, int ConservedSlotCount>
 consteval Isize getAdjacencySharedRowNumber() {
-  if constexpr (IsEuler<SimulationControl::kEquationModel>) {
-    return SimulationControl::kConservedVariableNumber;
-  } else if constexpr (IsNS<SimulationControl::kEquationModel>) {
-    return SimulationControl::kConservedVariableNumber * SimulationControl::kDimension;
+  constexpr Isize kCombinedVariableRows =
+      ConservedSlotCount * SimulationControl::kConservedVariableNumber + SimulationControl::kDimension;
+  if constexpr (IsNS<SimulationControl::kEquationModel>) {
+    return std::max(kCombinedVariableRows, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension);
+  } else {
+    return kCombinedVariableRows;
   }
 }
 
@@ -835,8 +838,13 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::computeI
       mesh.*MeshDevice<SimulationControl>::template getAdjacencyElement<AdjacencyElementTrait>();
   using WorkGroup = Device::AdjacencyWorkGroup<AdjacencyElementTrait::kQuadratureNumber>;
   using SharedBufferMatrix =
-      Device::SharedMatrix<Real, getAdjacencySharedRowNumber<SimulationControl>(),
+      Device::SharedMatrix<Real, getAdjacencySharedRowNumber<SimulationControl, 2>(),
                            AdjacencyElementTrait::kBasisFunctionNumber, WorkGroup::kElementBlock>;
+  using SharedConserved = Device::SharedMatrix<Real, SimulationControl::kConservedVariableNumber,
+                                               AdjacencyElementTrait::kBasisFunctionNumber, WorkGroup::kElementBlock>;
+  using SharedRotationVelocity =
+      Device::SharedMatrix<Real, SimulationControl::kDimension, AdjacencyElementTrait::kBasisFunctionNumber,
+                           WorkGroup::kElementBlock>;
   const Isize interior_number = this->interior_number_;
   const Isize interior_static_number = this->interior_static_number_;
   const Isize interior_rotate_number = this->interior_rotate_number_;
@@ -868,47 +876,47 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::computeI
             static_cast<Isize>(AdjacencyElementTrait::kRightQuadratureSequence[static_cast<Usize>(right_rotation)]
                                                                               [static_cast<Usize>(quadrature_index)]);
       }
-      Device::StaticVector<Real, SimulationControl::kConservedVariableNumber> left_quadrature_node_conserved_variable;
-      AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::loadAndInterpolate(
-          parent_pack, work_item, shared_buffer, left_quadrature_node_conserved_variable, left_parent, quadrature_index,
-          valid_quadrature);
-
-      Device::StaticVector<Real, SimulationControl::kDimension> quadrature_node_rotation_velocity;
       const Isize group_end = (static_cast<Isize>(index.get_group_linear_id()) + 1) * WorkGroup::kElementBlock;
-      // Keep the condition workgroup-uniform because loadAndInterpolateRotationVelocity calls a group barrier.
-      if (interior_rotate_number > 0 && group_end > interior_static_number) {
-        AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::loadAndInterpolateRotationVelocity(
-            parent_pack, work_item, shared_buffer, quadrature_node_rotation_velocity, left_parent, quadrature_index,
-            valid_quadrature);
-      } else if (valid_quadrature) {
-        quadrature_node_rotation_velocity.setZero();
+      const bool has_rotation = interior_rotate_number > 0 && group_end > interior_static_number;
+      SharedConserved shared_left_conserved{shared_buffer, work_item.local_element_, 0};
+      SharedConserved shared_right_conserved{shared_buffer, work_item.local_element_, SharedConserved::kBufferSize};
+      SharedRotationVelocity shared_rotation_velocity{shared_buffer, work_item.local_element_,
+                                                      2 * SharedConserved::kBufferSize};
+      if (valid_element) {
+        AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::loadToShared(
+            parent_pack, work_item, left_parent, shared_left_conserved);
+        AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::loadToShared(
+            parent_pack, work_item, right_parent, shared_right_conserved);
+        if (has_rotation) {
+          AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::loadRotationVelocityToShared(
+              parent_pack, work_item, left_parent, shared_rotation_velocity);
+        }
       }
-      Device::StaticVector<Real, SimulationControl::kConservedVariableNumber> right_quadrature_node_conserved_variable;
-      AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::loadAndInterpolate(
-          parent_pack, work_item, shared_buffer, right_quadrature_node_conserved_variable, right_parent,
-          right_quadrature_sequence, valid_quadrature);
-
-      [[maybe_unused]] Device::StaticVector<Real,
-                                            SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>
-          left_quadrature_node_conserved_variable_gradient;
-      [[maybe_unused]] Device::StaticVector<Real,
-                                            SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>
-          right_quadrature_node_conserved_variable_gradient;
-      if constexpr (IsNS<SimulationControl::kEquationModel>) {
-        AdjacencyElementVariableGradientDevice<AdjacencyElementTrait, SimulationControl>::template loadAndInterpolate<
-            SimulationControl::kViscousFlux>(parent_pack, work_item, shared_buffer,
-                                             left_quadrature_node_conserved_variable_gradient, left_parent,
-                                             quadrature_index, valid_quadrature);
-        AdjacencyElementVariableGradientDevice<AdjacencyElementTrait, SimulationControl>::template loadAndInterpolate<
-            SimulationControl::kViscousFlux>(parent_pack, work_item, shared_buffer,
-                                             right_quadrature_node_conserved_variable_gradient, right_parent,
-                                             right_quadrature_sequence, valid_quadrature);
-      }
+      work_item.barrier();
+      Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>
+          left_quadrature_node_computational_variable;
+      Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>
+          right_quadrature_node_computational_variable;
+      Device::StaticVector<Real, SimulationControl::kConservedVariableNumber>
+          quadrature_node_variable_adjacency_quadrature;
+      Real jacobian_determinant_multiply_weight = 0.0_r;
       if (valid_quadrature) {
-        Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>
-            left_quadrature_node_computational_variable;
-        Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>
-            right_quadrature_node_computational_variable;
+        Device::StaticVector<Real, SimulationControl::kConservedVariableNumber> left_quadrature_node_conserved_variable;
+        Device::StaticVector<Real, SimulationControl::kConservedVariableNumber>
+            right_quadrature_node_conserved_variable;
+        Device::StaticVector<Real, SimulationControl::kDimension> quadrature_node_rotation_velocity;
+        AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::interpolateFromShared(
+            parent_pack, shared_left_conserved, left_quadrature_node_conserved_variable, left_parent, quadrature_index);
+        AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::interpolateFromShared(
+            parent_pack, shared_right_conserved, right_quadrature_node_conserved_variable, right_parent,
+            right_quadrature_sequence);
+        if (has_rotation) {
+          AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::
+              interpolateRotationVelocityFromShared(parent_pack, shared_rotation_velocity,
+                                                    quadrature_node_rotation_velocity, left_parent, quadrature_index);
+        } else {
+          quadrature_node_rotation_velocity.setZero();
+        }
         VariableDevice<SimulationControl>::convertComputationalFromConserved(
             left_quadrature_node_conserved_variable, left_quadrature_node_computational_variable);
         VariableDevice<SimulationControl>::convertComputationalFromConserved(
@@ -916,33 +924,52 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::computeI
         const Device::VectorView<const Real, SimulationControl::kDimension> normal_vector =
             normal_vector_array.slice(element_index, Device::Slice<SimulationControl::kDimension>::all(),
                                       Device::Slice<1>::seqN(quadrature_index));
-        const Real jacobian_determinant_multiply_weight =
+        jacobian_determinant_multiply_weight =
             jacobian_determinant_multiply_weight_array.view(element_index)(quadrature_index);
-        Device::StaticVector<Real, SimulationControl::kConservedVariableNumber>
-            quadrature_node_variable_adjacency_quadrature;
         quadrature_node_variable_adjacency_quadrature.setZero();
         ConvectiveFluxDevice<SimulationControl>::addVariableInteriorAdjacencyQuadratureNormalFlux(
             normal_vector, quadrature_node_rotation_velocity, left_quadrature_node_conserved_variable,
             left_quadrature_node_computational_variable, right_quadrature_node_conserved_variable,
             right_quadrature_node_computational_variable, quadrature_node_variable_adjacency_quadrature,
             jacobian_determinant_multiply_weight);
-        if constexpr (IsNS<SimulationControl::kEquationModel>) {
-          Device::StaticVector<Real, SimulationControl::kPrimitiveVariableNumber * SimulationControl::kDimension>
-              left_quadrature_node_primitive_variable_gradient;
-          Device::StaticVector<Real, SimulationControl::kPrimitiveVariableNumber * SimulationControl::kDimension>
-              right_quadrature_node_primitive_variable_gradient;
-          VariableGradientDevice<SimulationControl>::convertPrimitiveFromConserved(
-              left_quadrature_node_computational_variable, left_quadrature_node_conserved_variable_gradient,
-              left_quadrature_node_primitive_variable_gradient);
-          VariableGradientDevice<SimulationControl>::convertPrimitiveFromConserved(
-              right_quadrature_node_computational_variable, right_quadrature_node_conserved_variable_gradient,
-              right_quadrature_node_primitive_variable_gradient);
-          ViscousFluxDevice<SimulationControl>::minusVariableInteriorAdjacencyQuadratureNormalFlux(
-              normal_vector, left_quadrature_node_computational_variable,
-              left_quadrature_node_primitive_variable_gradient, right_quadrature_node_computational_variable,
-              right_quadrature_node_primitive_variable_gradient, quadrature_node_variable_adjacency_quadrature,
-              jacobian_determinant_multiply_weight);
+      }
+      if constexpr (IsNS<SimulationControl::kEquationModel>) {
+        Device::StaticVector<Real, SimulationControl::kConservedVariableNumber> viscous_normal_flux;
+        viscous_normal_flux.setZero();
+        Device::StaticVector<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>
+            conserved_variable_gradient;
+        // Ensure conserved-variable reads from shared_buffer complete before loading gradients.
+        work_item.barrier();
+        AdjacencyElementVariableGradientDevice<AdjacencyElementTrait, SimulationControl>::template loadAndInterpolate<
+            SimulationControl::kViscousFlux>(parent_pack, work_item, shared_buffer, conserved_variable_gradient,
+                                             left_parent, quadrature_index, valid_quadrature);
+        if (valid_quadrature) {
+          const Device::VectorView<const Real, SimulationControl::kDimension> normal_vector =
+              normal_vector_array.slice(element_index, Device::Slice<SimulationControl::kDimension>::all(),
+                                        Device::Slice<1>::seqN(quadrature_index));
+          ViscousFluxDevice<SimulationControl>::addNormalFluxFromConservedGradient(
+              normal_vector, left_quadrature_node_computational_variable, conserved_variable_gradient,
+              viscous_normal_flux);
         }
+        // Ensure left-gradient reads from shared_buffer complete before loading right gradients.
+        work_item.barrier();
+        AdjacencyElementVariableGradientDevice<AdjacencyElementTrait, SimulationControl>::template loadAndInterpolate<
+            SimulationControl::kViscousFlux>(parent_pack, work_item, shared_buffer, conserved_variable_gradient,
+                                             right_parent, right_quadrature_sequence, valid_quadrature);
+        if (valid_quadrature) {
+          const Device::VectorView<const Real, SimulationControl::kDimension> normal_vector =
+              normal_vector_array.slice(element_index, Device::Slice<SimulationControl::kDimension>::all(),
+                                        Device::Slice<1>::seqN(quadrature_index));
+          ViscousFluxDevice<SimulationControl>::addNormalFluxFromConservedGradient(
+              normal_vector, right_quadrature_node_computational_variable, conserved_variable_gradient,
+              viscous_normal_flux);
+          for (Isize m = 0; m < SimulationControl::kConservedVariableNumber; m++) {
+            quadrature_node_variable_adjacency_quadrature(m) -=
+                (viscous_normal_flux(m) / 2.0_r) * jacobian_determinant_multiply_weight;
+          }
+        }
+      }
+      if (valid_quadrature) {
         const Device::FaceMatrixView<Real, SimulationControl::kConservedVariableNumber,
                                      AdjacencyElementTrait::kQuadratureNumber>
             left_face = parent_pack.getVariableAdjacencyQuadratureFace(left_parent);
@@ -967,8 +994,13 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::computeB
       mesh.*MeshDevice<SimulationControl>::template getAdjacencyElement<AdjacencyElementTrait>();
   using WorkGroup = Device::AdjacencyWorkGroup<AdjacencyElementTrait::kQuadratureNumber>;
   using SharedBufferMatrix =
-      Device::SharedMatrix<Real, getAdjacencySharedRowNumber<SimulationControl>(),
+      Device::SharedMatrix<Real, getAdjacencySharedRowNumber<SimulationControl, 1>(),
                            AdjacencyElementTrait::kBasisFunctionNumber, WorkGroup::kElementBlock>;
+  using SharedConserved = Device::SharedMatrix<Real, SimulationControl::kConservedVariableNumber,
+                                               AdjacencyElementTrait::kBasisFunctionNumber, WorkGroup::kElementBlock>;
+  using SharedRotationVelocity =
+      Device::SharedMatrix<Real, SimulationControl::kDimension, AdjacencyElementTrait::kBasisFunctionNumber,
+                           WorkGroup::kElementBlock>;
   const Isize boundary_number = this->boundary_number_;
   const Isize interior_number = this->interior_number_;
   const Isize boundary_static_number = this->boundary_static_number_;
@@ -995,34 +1027,40 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::computeB
       const bool valid_element = work_item.isValid();
       const bool valid_quadrature = valid_element && (quadrature_index < AdjacencyElementTrait::kQuadratureNumber);
       const AdjacencyParent left_parent = valid_element ? left_parent_array(element_index) : AdjacencyParent{};
-      Device::StaticVector<Real, SimulationControl::kConservedVariableNumber> left_quadrature_node_conserved_variable;
-      AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::loadAndInterpolate(
-          parent_pack, work_item, shared_buffer, left_quadrature_node_conserved_variable, left_parent, quadrature_index,
-          valid_quadrature);
-      Device::StaticVector<Real, SimulationControl::kDimension> quadrature_node_rotation_velocity;
       const Isize group_end = (static_cast<Isize>(index.get_group_linear_id()) + 1) * WorkGroup::kElementBlock;
-      // Keep the condition workgroup-uniform because loadAndInterpolateRotationVelocity calls a group barrier.
-      if (boundary_rotate_number > 0 && group_end > boundary_static_number) {
-        AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::loadAndInterpolateRotationVelocity(
-            parent_pack, work_item, shared_buffer, quadrature_node_rotation_velocity, left_parent, quadrature_index,
-            valid_quadrature);
-      } else if (valid_quadrature) {
-        quadrature_node_rotation_velocity.setZero();
+      const bool has_rotation = boundary_rotate_number > 0 && group_end > boundary_static_number;
+      SharedConserved shared_left_conserved{shared_buffer, work_item.local_element_, 0};
+      SharedRotationVelocity shared_rotation_velocity{shared_buffer, work_item.local_element_,
+                                                      SharedConserved::kBufferSize};
+      if (valid_element) {
+        AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::loadToShared(
+            parent_pack, work_item, left_parent, shared_left_conserved);
+        if (has_rotation) {
+          AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::loadRotationVelocityToShared(
+              parent_pack, work_item, left_parent, shared_rotation_velocity);
+        }
       }
-      [[maybe_unused]] Device::StaticVector<Real,
-                                            SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>
-          left_quadrature_node_conserved_variable_gradient;
-      if constexpr (IsNS<SimulationControl::kEquationModel>) {
-        AdjacencyElementVariableGradientDevice<AdjacencyElementTrait, SimulationControl>::template loadAndInterpolate<
-            SimulationControl::kViscousFlux>(parent_pack, work_item, shared_buffer,
-                                             left_quadrature_node_conserved_variable_gradient, left_parent,
-                                             quadrature_index, valid_quadrature);
-      }
+      work_item.barrier();
+      Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>
+          left_quadrature_node_computational_variable;
+      Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>
+          boundary_quadrature_node_computational_variable;
+      Device::StaticVector<Real, SimulationControl::kConservedVariableNumber>
+          quadrature_node_variable_adjacency_quadrature;
+      BoundaryConditionEnum boundary_condition_type = BoundaryConditionEnum::RiemannFarfield;
+      Real jacobian_determinant_multiply_weight = 0.0_r;
       if (valid_quadrature) {
-        Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>
-            left_quadrature_node_computational_variable;
-        Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>
-            boundary_quadrature_node_computational_variable;
+        Device::StaticVector<Real, SimulationControl::kConservedVariableNumber> left_quadrature_node_conserved_variable;
+        Device::StaticVector<Real, SimulationControl::kDimension> quadrature_node_rotation_velocity;
+        AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::interpolateFromShared(
+            parent_pack, shared_left_conserved, left_quadrature_node_conserved_variable, left_parent, quadrature_index);
+        if (has_rotation) {
+          AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::
+              interpolateRotationVelocityFromShared(parent_pack, shared_rotation_velocity,
+                                                    quadrature_node_rotation_velocity, left_parent, quadrature_index);
+        } else {
+          quadrature_node_rotation_velocity.setZero();
+        }
         VariableDevice<SimulationControl>::convertComputationalFromConserved(
             left_quadrature_node_conserved_variable, left_quadrature_node_computational_variable);
         const Device::VectorView<const Real, SimulationControl::kComputationalVariableNumber>
@@ -1034,32 +1072,44 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::computeB
         for (Isize m = 0; m < SimulationControl::kComputationalVariableNumber; m++) {
           right_quadrature_node_computational_variable(m) = boundary_dummy_right_computational_variable(m);
         }
-        const BoundaryConditionEnum boundary_condition_type = boundary_condition_type_array(element_index);
+        boundary_condition_type = boundary_condition_type_array(element_index);
         const Device::VectorView<const Real, SimulationControl::kDimension> normal_vector =
             normal_vector_array.slice(element_index, Device::Slice<SimulationControl::kDimension>::all(),
                                       Device::Slice<1>::seqN(quadrature_index));
-        const Real jacobian_determinant_multiply_weight =
+        jacobian_determinant_multiply_weight =
             jacobian_determinant_multiply_weight_array.view(element_index)(quadrature_index);
-        Device::StaticVector<Real, SimulationControl::kConservedVariableNumber>
-            quadrature_node_variable_adjacency_quadrature;
         quadrature_node_variable_adjacency_quadrature.setZero();
         ConvectiveFluxDevice<SimulationControl>::addVariableBoundaryAdjacencyQuadratureNormalFlux(
             normal_vector, quadrature_node_rotation_velocity, left_quadrature_node_computational_variable,
             right_quadrature_node_computational_variable, boundary_quadrature_node_computational_variable,
             quadrature_node_variable_adjacency_quadrature, boundary_condition_type,
             jacobian_determinant_multiply_weight);
-        if constexpr (IsNS<SimulationControl::kEquationModel>) {
+      }
+      if constexpr (IsNS<SimulationControl::kEquationModel>) {
+        work_item.barrier();
+        Device::StaticVector<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>
+            left_quadrature_node_conserved_variable_gradient;
+        AdjacencyElementVariableGradientDevice<AdjacencyElementTrait, SimulationControl>::template loadAndInterpolate<
+            SimulationControl::kViscousFlux>(parent_pack, work_item, shared_buffer,
+                                             left_quadrature_node_conserved_variable_gradient, left_parent,
+                                             quadrature_index, valid_quadrature);
+        if (valid_quadrature) {
           Device::StaticVector<Real, SimulationControl::kPrimitiveVariableNumber * SimulationControl::kDimension>
               left_quadrature_node_primitive_variable_gradient;
           VariableGradientDevice<SimulationControl>::convertPrimitiveFromConserved(
               left_quadrature_node_computational_variable, left_quadrature_node_conserved_variable_gradient,
               left_quadrature_node_primitive_variable_gradient);
+          const Device::VectorView<const Real, SimulationControl::kDimension> normal_vector =
+              normal_vector_array.slice(element_index, Device::Slice<SimulationControl::kDimension>::all(),
+                                        Device::Slice<1>::seqN(quadrature_index));
           ViscousFluxDevice<SimulationControl>::minusVariableBoundaryAdjacencyQuadratureNormalFlux(
               normal_vector, left_quadrature_node_computational_variable,
               left_quadrature_node_primitive_variable_gradient, boundary_quadrature_node_computational_variable,
               quadrature_node_variable_adjacency_quadrature, boundary_condition_type,
               jacobian_determinant_multiply_weight);
         }
+      }
+      if (valid_quadrature) {
         const Device::FaceMatrixView<Real, SimulationControl::kConservedVariableNumber,
                                      AdjacencyElementTrait::kQuadratureNumber>
             left_face = parent_pack.getVariableAdjacencyQuadratureFace(left_parent);
@@ -1080,8 +1130,13 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::computeI
       mesh.*MeshDevice<SimulationControl>::template getAdjacencyElement<AdjacencyElementTrait>();
   using WorkGroup = Device::AdjacencyWorkGroup<AdjacencyElementTrait::kQuadratureNumber>;
   using SharedBufferMatrix =
-      Device::SharedMatrix<Real, getAdjacencySharedRowNumber<SimulationControl>(),
+      Device::SharedMatrix<Real, getAdjacencySharedRowNumber<SimulationControl, 1>(),
                            AdjacencyElementTrait::kBasisFunctionNumber, WorkGroup::kElementBlock>;
+  using SharedConserved = Device::SharedMatrix<Real, SimulationControl::kConservedVariableNumber,
+                                               AdjacencyElementTrait::kBasisFunctionNumber, WorkGroup::kElementBlock>;
+  using SharedRotationVelocity =
+      Device::SharedMatrix<Real, SimulationControl::kDimension, AdjacencyElementTrait::kBasisFunctionNumber,
+                           WorkGroup::kElementBlock>;
   const Isize interface_number = this->interface_number_;
   const Isize total_interface_number = 2 * this->interface_number_;
   const Isize interface_element_offset = this->interior_number_ + this->boundary_number_;
@@ -1111,30 +1166,39 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::computeI
       const bool valid_element = work_item.isValid();
       const bool valid_quadrature = valid_element && (quadrature_index < AdjacencyElementTrait::kQuadratureNumber);
       const AdjacencyParent left_parent = valid_element ? left_parent_array(element_index) : AdjacencyParent{};
-      Device::StaticVector<Real, SimulationControl::kConservedVariableNumber> left_quadrature_node_conserved_variable;
-      AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::loadAndInterpolate(
-          parent_pack, work_item, shared_buffer, left_quadrature_node_conserved_variable, left_parent, quadrature_index,
-          valid_quadrature);
-      Device::StaticVector<Real, SimulationControl::kDimension> quadrature_node_rotation_velocity;
       const Isize group_end = (static_cast<Isize>(index.get_group_linear_id()) + 1) * WorkGroup::kElementBlock;
-      // Keep the condition workgroup-uniform because loadAndInterpolateRotationVelocity calls a group barrier.
-      if (group_end > interface_number) {
-        AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::loadAndInterpolateRotationVelocity(
-            parent_pack, work_item, shared_buffer, quadrature_node_rotation_velocity, left_parent, quadrature_index,
-            valid_quadrature);
-      } else if (valid_quadrature) {
-        quadrature_node_rotation_velocity.setZero();
+      const bool has_rotation = group_end > interface_number;
+      SharedConserved shared_left_conserved{shared_buffer, work_item.local_element_, 0};
+      SharedRotationVelocity shared_rotation_velocity{shared_buffer, work_item.local_element_,
+                                                      SharedConserved::kBufferSize};
+      if (valid_element) {
+        AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::loadToShared(
+            parent_pack, work_item, left_parent, shared_left_conserved);
+        if (has_rotation) {
+          AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::loadRotationVelocityToShared(
+              parent_pack, work_item, left_parent, shared_rotation_velocity);
+        }
       }
-      [[maybe_unused]] Device::StaticVector<Real,
-                                            SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>
-          left_quadrature_node_conserved_variable_gradient;
-      if constexpr (IsNS<SimulationControl::kEquationModel>) {
-        AdjacencyElementVariableGradientDevice<AdjacencyElementTrait, SimulationControl>::template loadAndInterpolate<
-            SimulationControl::kViscousFlux>(parent_pack, work_item, shared_buffer,
-                                             left_quadrature_node_conserved_variable_gradient, left_parent,
-                                             quadrature_index, valid_quadrature);
-      }
+      work_item.barrier();
+      Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>
+          left_quadrature_node_computational_variable;
+      Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>
+          right_quadrature_node_computational_variable;
+      Device::StaticVector<Real, SimulationControl::kConservedVariableNumber>
+          quadrature_node_variable_adjacency_quadrature;
+      Real jacobian_determinant_multiply_weight = 0.0_r;
       if (valid_quadrature) {
+        Device::StaticVector<Real, SimulationControl::kConservedVariableNumber> left_quadrature_node_conserved_variable;
+        Device::StaticVector<Real, SimulationControl::kDimension> quadrature_node_rotation_velocity;
+        AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::interpolateFromShared(
+            parent_pack, shared_left_conserved, left_quadrature_node_conserved_variable, left_parent, quadrature_index);
+        if (has_rotation) {
+          AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::
+              interpolateRotationVelocityFromShared(parent_pack, shared_rotation_velocity,
+                                                    quadrature_node_rotation_velocity, left_parent, quadrature_index);
+        } else {
+          quadrature_node_rotation_velocity.setZero();
+        }
         const Device::VectorView<const Real, SimulationControl::kConservedVariableNumber>
             interface_right_conserved_variable = interface_right_conserved_variable_array.slice(
                 interface_index, Device::Slice<SimulationControl::kConservedVariableNumber>::all(),
@@ -1144,10 +1208,6 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::computeI
         for (Isize m = 0; m < SimulationControl::kConservedVariableNumber; m++) {
           right_quadrature_node_conserved_variable(m) = interface_right_conserved_variable(m);
         }
-        Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>
-            left_quadrature_node_computational_variable;
-        Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>
-            right_quadrature_node_computational_variable;
         VariableDevice<SimulationControl>::convertComputationalFromConserved(
             left_quadrature_node_conserved_variable, left_quadrature_node_computational_variable);
         VariableDevice<SimulationControl>::convertComputationalFromConserved(
@@ -1155,44 +1215,50 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::computeI
         const Device::VectorView<const Real, SimulationControl::kDimension> normal_vector =
             normal_vector_array.slice(element_index, Device::Slice<SimulationControl::kDimension>::all(),
                                       Device::Slice<1>::seqN(quadrature_index));
-        const Real jacobian_determinant_multiply_weight =
+        jacobian_determinant_multiply_weight =
             jacobian_determinant_multiply_weight_array.view(element_index)(quadrature_index);
-        Device::StaticVector<Real, SimulationControl::kConservedVariableNumber>
-            quadrature_node_variable_adjacency_quadrature;
         quadrature_node_variable_adjacency_quadrature.setZero();
         ConvectiveFluxDevice<SimulationControl>::addVariableInteriorAdjacencyQuadratureNormalFlux(
             normal_vector, quadrature_node_rotation_velocity, left_quadrature_node_conserved_variable,
             left_quadrature_node_computational_variable, right_quadrature_node_conserved_variable,
             right_quadrature_node_computational_variable, quadrature_node_variable_adjacency_quadrature,
             jacobian_determinant_multiply_weight);
-        if constexpr (IsNS<SimulationControl::kEquationModel>) {
+      }
+      if constexpr (IsNS<SimulationControl::kEquationModel>) {
+        work_item.barrier();
+        Device::StaticVector<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>
+            conserved_variable_gradient;
+        AdjacencyElementVariableGradientDevice<AdjacencyElementTrait, SimulationControl>::template loadAndInterpolate<
+            SimulationControl::kViscousFlux>(parent_pack, work_item, shared_buffer, conserved_variable_gradient,
+                                             left_parent, quadrature_index, valid_quadrature);
+        if (valid_quadrature) {
+          const Device::VectorView<const Real, SimulationControl::kDimension> normal_vector =
+              normal_vector_array.slice(element_index, Device::Slice<SimulationControl::kDimension>::all(),
+                                        Device::Slice<1>::seqN(quadrature_index));
+          Device::StaticVector<Real, SimulationControl::kConservedVariableNumber> viscous_normal_flux;
+          viscous_normal_flux.setZero();
+          ViscousFluxDevice<SimulationControl>::addNormalFluxFromConservedGradient(
+              normal_vector, left_quadrature_node_computational_variable, conserved_variable_gradient,
+              viscous_normal_flux);
           const Device::VectorView<const Real,
                                    SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>
               interface_right_conserved_variable_gradient = interface_right_conserved_variable_gradient_array.slice(
                   interface_index,
                   Device::Slice<SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>::all(),
                   Device::Slice<1>::seqN(quadrature_index));
-          Device::StaticVector<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>
-              right_quadrature_node_conserved_variable_gradient;
           for (Isize m = 0; m < SimulationControl::kConservedVariableNumber * SimulationControl::kDimension; m++) {
-            right_quadrature_node_conserved_variable_gradient(m) = interface_right_conserved_variable_gradient(m);
+            conserved_variable_gradient(m) = interface_right_conserved_variable_gradient(m);
           }
-          Device::StaticVector<Real, SimulationControl::kPrimitiveVariableNumber * SimulationControl::kDimension>
-              left_quadrature_node_primitive_variable_gradient;
-          Device::StaticVector<Real, SimulationControl::kPrimitiveVariableNumber * SimulationControl::kDimension>
-              right_quadrature_node_primitive_variable_gradient;
-          VariableGradientDevice<SimulationControl>::convertPrimitiveFromConserved(
-              left_quadrature_node_computational_variable, left_quadrature_node_conserved_variable_gradient,
-              left_quadrature_node_primitive_variable_gradient);
-          VariableGradientDevice<SimulationControl>::convertPrimitiveFromConserved(
-              right_quadrature_node_computational_variable, right_quadrature_node_conserved_variable_gradient,
-              right_quadrature_node_primitive_variable_gradient);
-          ViscousFluxDevice<SimulationControl>::minusVariableInteriorAdjacencyQuadratureNormalFlux(
-              normal_vector, left_quadrature_node_computational_variable,
-              left_quadrature_node_primitive_variable_gradient, right_quadrature_node_computational_variable,
-              right_quadrature_node_primitive_variable_gradient, quadrature_node_variable_adjacency_quadrature,
-              jacobian_determinant_multiply_weight);
+          ViscousFluxDevice<SimulationControl>::addNormalFluxFromConservedGradient(
+              normal_vector, right_quadrature_node_computational_variable, conserved_variable_gradient,
+              viscous_normal_flux);
+          for (Isize m = 0; m < SimulationControl::kConservedVariableNumber; m++) {
+            quadrature_node_variable_adjacency_quadrature(m) -=
+                (viscous_normal_flux(m) / 2.0_r) * jacobian_determinant_multiply_weight;
+          }
         }
+      }
+      if (valid_quadrature) {
         const Device::FaceMatrixView<Real, SimulationControl::kConservedVariableNumber,
                                      AdjacencyElementTrait::kQuadratureNumber>
             left_face = parent_pack.getVariableAdjacencyQuadratureFace(left_parent);
@@ -1419,6 +1485,7 @@ inline void AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationContro
       AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::loadAndInterpolate(
           parent_pack, work_item, shared_buffer, left_quadrature_node_conserved_variable, left_parent, quadrature_index,
           valid_quadrature);
+      work_item.barrier();
       Device::StaticVector<Real, SimulationControl::kConservedVariableNumber> right_quadrature_node_conserved_variable;
       AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::loadAndInterpolate(
           parent_pack, work_item, shared_buffer, right_quadrature_node_conserved_variable, right_parent,
@@ -1487,8 +1554,9 @@ inline void AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationContro
           valid_quadrature);
       Device::StaticVector<Real, SimulationControl::kDimension> quadrature_node_rotation_velocity;
       const Isize group_end = (static_cast<Isize>(index.get_group_linear_id()) + 1) * WorkGroup::kElementBlock;
-      // Keep the condition workgroup-uniform because loadAndInterpolateRotationVelocity calls a group barrier.
+      // Keep the condition workgroup-uniform because reusing shared_buffer requires group barriers.
       if (boundary_rotate_number > 0 && group_end > boundary_static_number) {
+        work_item.barrier();
         AdjacencyElementVariableDevice<AdjacencyElementTrait, SimulationControl>::loadAndInterpolateRotationVelocity(
             parent_pack, work_item, shared_buffer, quadrature_node_rotation_velocity, left_parent, quadrature_index,
             valid_quadrature);
@@ -1978,7 +2046,7 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::up
       adjacency_normal_vector_array = volume_element_mesh.adjacency_normal_vector_.view();
   [[maybe_unused]] const Device::ArrayView<const std::uint8_t, VolumeElementTrait::kAdjacencyNumber>
       br2_face_multiplier_array = volume_element_mesh.br2_face_multiplier_.view();
-  const Device::ArrayView<Real, kGradientComponentNumber, VolumeElementTrait::kAllAdjacencyNodeNumber>
+  const Device::FaceContiguousArrayView<Real, VolumeElementTrait, kGradientComponentNumber, FaceExtentEnum::Node>
       variable_interface_gradient_basis_function_coefficient_array =
           this->variable_interface_gradient_basis_function_coefficient_.view();
   const Device::ArrayView<Real, kGradientComponentNumber, VolumeElementTrait::kBasisFunctionNumber>
@@ -2035,9 +2103,9 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::up
             const Device::MatrixView<const Real, VolumeElementTrait::kBasisFunctionNumber,
                                      VolumeElementTrait::kBasisFunctionNumber>
                 local_mass_matrix_inverse = local_mass_matrix_inverse_array.view(work_item.element_index_);
-            const Device::MatrixView<Real, kGradientComponentNumber, VolumeElementTrait::kAllAdjacencyNodeNumber>
-                variable_interface_gradient_basis_function_coefficient =
-                    variable_interface_gradient_basis_function_coefficient_array.view(work_item.element_index_);
+            const Device::FaceMatrixView<Real, kGradientComponentNumber> face_gradient =
+                variable_interface_gradient_basis_function_coefficient_array.face(work_item.element_index_,
+                                                                                  static_cast<Isize>(face));
             Real stabilization_factor =
                 kBR2StabilizationMultiplier * static_cast<Real>(VolumeElementTrait::kAdjacencyNumber);
             if constexpr (kUsePerElementBR2FaceMultiplier) {
@@ -2049,6 +2117,7 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::up
                  basis_index += WorkGroup::kThreadPerElement) {
               Device::StaticVector<Real, kBatchSize> lift_sums;
               lift_sums.setZero();
+#pragma clang loop unroll_count(4)
               for (Isize face_node = 0; face_node < node_number; face_node++) {
                 const Isize row_index =
                     VolumeElementTrait::kPerAdjacencyNodeIndex[static_cast<Usize>(node_start + face_node)];
@@ -2070,11 +2139,9 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::up
               const Isize face_node = VolumeElementTrait::kVolumeToAdjacencyNodeIndex[static_cast<Usize>(
                   static_cast<Isize>(face) * VolumeElementTrait::kBasisFunctionNumber + basis_index)];
               if (face_node >= 0) {
-                const Isize trace_column = node_start + face_node;
 #pragma unroll
                 for (Isize local_component = 0; local_component < kBatchSize; local_component++) {
-                  variable_interface_gradient_basis_function_coefficient(component_base + local_component,
-                                                                         trace_column) =
+                  face_gradient(component_base + local_component, face_node) =
                       shared_base(local_component, basis_index) + stabilization_factor * lift_sums(local_component);
                 }
               }

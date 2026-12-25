@@ -543,16 +543,17 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::updateAd
                 }
               }
             } else if constexpr (SimulationControl::kViscousFlux == ViscousFluxEnum::BR2) {
-              const Device::MatrixView<const Real, kGradientComponentNumber,
-                                       VolumeElementTrait::kAllAdjacencyNodeNumber>
+              const Device::FaceMatrixView<const Real, kGradientComponentNumber,
+                                           AdjacencyElementTrait::kBasisFunctionNumber>
                   variable_interface_gradient_basis_function_coefficient =
-                      parent_view.variable_interface_gradient_basis_function_coefficient_.view(interface_parent.index_);
+                      parent_view.variable_interface_gradient_basis_function_coefficient_
+                          .template face<AdjacencyElementTrait::kBasisFunctionNumber>(
+                              interface_parent.index_, interface_parent.adjacency_sequence_);
               for (Isize a = 0; a < AdjacencyElementTrait::kBasisFunctionNumber; a++) {
                 const Real basis_value = interface_basis_function(a, j);
 #pragma unroll
                 for (Isize m = 0; m < kGradientComponentNumber; m++) {
-                  gradient_sum(m) +=
-                      variable_interface_gradient_basis_function_coefficient(m, node_offset + a) * basis_value;
+                  gradient_sum(m) += variable_interface_gradient_basis_function_coefficient(m, a) * basis_value;
                 }
               }
             }

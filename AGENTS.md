@@ -38,6 +38,7 @@ Inspect the relevant source and CMake files first. Prefer current code over olde
 ## Generated files and change safety
 
 - Keep agent artifacts in separate directories under `.agent/` and out of source changes. Preserve reference data.
+- If the user specifies a worktree branch, work in that worktree and place generated project files in that branch's `.agent/` directory; otherwise, work in the current branch.
 - Never edit headers under `build/<preset>/generated/include/` directly. Update `cmake/source/` templates or `cmake/GlobFiles.cmake`. Preserve user customizations in CMake-generated VS Code and GDB configurations.
 - Change dependency versions or vcpkg overlays (`cmake/vcpkg-ports/`) only when required.
 - Preserve unrelated local edits. Avoid destructive Git commands unless explicitly requested.
