@@ -1,4 +1,4 @@
-FROM fedora:44
+FROM fedora:45
 
 RUN groupadd --gid 1000 user && \
 useradd -s /bin/bash --uid 1000 --gid 1000 -m user && \
@@ -6,7 +6,7 @@ echo user ALL=\(root\) NOPASSWD:ALL > /etc/sudoers.d/user && \
 chmod 0440 /etc/sudoers.d/user
 
 RUN dnf update -y && \
-dnf install -y dnf-plugins-core git wget tar zip cmake vcpkg ccache ninja-build patchelf hwloc && \
+dnf install -y dnf-plugins-core git wget tar zip cmake vcpkg ccache ninja-build patchelf hwloc-devel && \
 dnf clean all
 
 RUN echo -e "[oneAPI]\nname=Intel® oneAPI repository\nbaseurl=https://yum.repos.intel.com/oneapi\nenabled=1\n\

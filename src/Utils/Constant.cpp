@@ -13,7 +13,7 @@
 #ifndef SUBROSA_DG_CONSTANT_CPP_
 #define SUBROSA_DG_CONSTANT_CPP_
 
-#include <iosfwd>
+#include <ios>
 #include <limits>
 #include <numbers>
 #include <sycl/sycl.hpp>

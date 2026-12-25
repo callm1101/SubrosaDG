@@ -128,6 +128,7 @@ __pycache__/
 .stfolder
 
 .agent
+/worktree/
 /.idea
 *.DS_Store
 [Dd]evelop/

@@ -21,14 +21,12 @@
 #include <filesystem>
 #include <format>
 #include <functional>
-#include <initializer_list>
 #include <iostream>
-#include <print>
 #include <span>
 #include <string>
 #include <string_view>
+#include <sycl/sycl.hpp>
 #include <utility>
-#include <vector>
 
 #include "Mesh/ReadControl.cpp"
 #include "Solver/SolveControl.cpp"

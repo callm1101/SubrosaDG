@@ -22,10 +22,10 @@
 #include <cstddef>
 #include <format>
 #include <inplace_vector>
-#include <iterator>
 #include <map>
 #include <ranges>
 #include <stdexcept>
+#include <string>
 #include <sycl/sycl.hpp>
 #include <unordered_map>
 #include <utility>
@@ -1010,7 +1010,6 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::resolveAdjacencyOpposit
     Eigen::Vector<Real, AdjacencyElementTrait::kBasisFunctionNumber>& basis_function_value) const {
   using enum ElementEnum;
   Isize result_element_index = -1;
-  Real minimum_distance_squared = kRealMax;
   const Isize interface_begin_index = this->interior_number_ + this->boundary_number_;
   const Isize cache_id = this->interface_candidate_group_(interface_local_index);
   const Isize begin = this->interface_candidate_offset_(cache_id);
@@ -1039,13 +1038,24 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::resolveAdjacencyOpposit
       has_selection_angle = true;
     }
   }
-  for (Isize i = begin; i < end; i++) {
-    Real distance_squared = 0.0_r;
-    const Isize interface_element_index = this->interface_candidate_index_(i);
-    const Isize candidate_local_index = interface_element_index - interface_begin_index;
-    if constexpr (AdjacencyElementTrait::kElementType == Line) {
-      distance_squared = (this->center_node_coordinate_(candidate_local_index) - selection_coordinate).squaredNorm();
-    } else if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
+  if constexpr (AdjacencyElementTrait::kElementType == Line) {
+    Real minimum_distance_squared = kRealMax;
+    for (Isize i = begin; i < end; i++) {
+      const Isize interface_element_index = this->interface_candidate_index_(i);
+      const Isize candidate_local_index = interface_element_index - interface_begin_index;
+      const Real distance_squared =
+          (this->center_node_coordinate_(candidate_local_index) - selection_coordinate).squaredNorm();
+      if (distance_squared < minimum_distance_squared) {
+        minimum_distance_squared = distance_squared;
+        result_element_index = interface_element_index;
+      }
+    }
+  } else if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
+    Real minimum_abs_height = kRealMax;
+    Real best_min_edge_distance = -kRealMax;
+    for (Isize i = begin; i < end; i++) {
+      const Isize interface_element_index = this->interface_candidate_index_(i);
+      const Isize candidate_local_index = interface_element_index - interface_begin_index;
       if (has_selection_angle &&
           this->isOutsideAngularSpan(selection_cos_theta, selection_sin_theta, candidate_local_index)) {
         continue;
@@ -1060,30 +1070,44 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::resolveAdjacencyOpposit
       const Real height = vertical_vector.transpose() * (selection_coordinate - basic_node_coordinate.col(0));
       const Eigen::Vector<Real, AdjacencyElementTrait::kDimension + 1> projected_coordinate =
           selection_coordinate - height * vertical_vector;
-      distance_squared = height * height;
+      bool is_inside_edges = true;
+      Real min_edge_distance = kRealMax;
       for (Isize j = 0; j < AdjacencyElementTrait::kAdjacencyNumber; j++) {
-        const Real signed_distance_squared =
+        const Real signed_distance =
             edge_normal_vector.col(j).transpose() * (projected_coordinate - basic_node_coordinate.col(j));
-        if (signed_distance_squared < -kRealTolerance) {
-          distance_squared = kRealMax;
+        if (signed_distance < -kRealTolerance) {
+          is_inside_edges = false;
           break;
         }
+        min_edge_distance = std::min(min_edge_distance, signed_distance);
+      }
+      if (!is_inside_edges) {
+        continue;
+      }
+      // Prefer the closer plane, breaking coplanar and shared-edge near-ties by larger inward edge margin.
+      const Real abs_height = std::abs(height);
+      const Real height_difference = abs_height - minimum_abs_height;
+      if (height_difference < -kRealTolerance ||
+          (height_difference <= kRealTolerance && min_edge_distance > best_min_edge_distance)) {
+        minimum_abs_height = std::min(minimum_abs_height, abs_height);
+        best_min_edge_distance = min_edge_distance;
+        result_element_index = interface_element_index;
       }
     }
-    if (distance_squared < minimum_distance_squared) {
-      minimum_distance_squared = distance_squared;
-      result_element_index = interface_element_index;
-    }
   }
+  const Isize fast_element_index = result_element_index;
+  result_element_index = -1;
   Eigen::Vector<Real, AdjacencyElementTrait::kDimension> local_coordinate;
   local_coordinate.setZero();
-  const bool has_fast_candidate = (result_element_index >= 0);
-  const Isize solve_begin = has_fast_candidate ? 0 : begin;
-  const Isize solve_end = has_fast_candidate ? 1 : end;
+  const Isize solve_begin = (fast_element_index >= 0) ? (begin - 1) : begin;
   Real minimum_projection_distance_squared = kRealMax;
-  for (Isize k = solve_begin; k < solve_end; k++) {
-    const Isize candidate = has_fast_candidate ? result_element_index : this->interface_candidate_index_(k);
-    if (!has_fast_candidate) {
+  for (Isize k = solve_begin; k < end; k++) {
+    const bool is_fast_attempt = (k < begin);
+    const Isize candidate = is_fast_attempt ? fast_element_index : this->interface_candidate_index_(k);
+    if (!is_fast_attempt) {
+      if (candidate == fast_element_index) {
+        continue;
+      }
       if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
         const Isize candidate_local_index = candidate - interface_begin_index;
         if (has_selection_angle &&
@@ -1093,12 +1117,19 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::resolveAdjacencyOpposit
       }
     }
     Eigen::Vector<Real, AdjacencyElementTrait::kDimension> candidate_local_coordinate;
+    candidate_local_coordinate.setZero();
     // The inverse map reads current nodes, so use the original current query, not selection_coordinate.
     const bool inside = this->computeAdjacencyElementLocalCoordinateFromGlobalCoordinate(
         global_coordinate, candidate_local_coordinate, candidate);
-    if (has_fast_candidate) {
+    if (is_fast_attempt) {
+      if (inside) {
+        result_element_index = candidate;
+        local_coordinate = candidate_local_coordinate;
+        break;
+      }
+      // Retain the fast candidate's local coordinate as a last-resort backup if no fallback candidate is inside.
       local_coordinate = candidate_local_coordinate;
-      break;
+      continue;
     }
     if (!inside) {
       continue;
@@ -1113,6 +1144,9 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::resolveAdjacencyOpposit
       result_element_index = candidate;
       local_coordinate = candidate_local_coordinate;
     }
+  }
+  if (result_element_index < 0) {
+    result_element_index = fast_element_index;
   }
   opposite_element_index = result_element_index;
   this->evaluateAdjacencyElementBasisFunctionFromLocalCoordinate(local_coordinate, basis_function_value);
@@ -1162,7 +1196,6 @@ inline void AdjacencyInterfaceLookupViewDevice<AdjacencyElementTrait>::resolveAd
     Device::StaticVector<Real, AdjacencyElementTrait::kDimension>& local_coordinate) const {
   using enum ElementEnum;
   Isize result_element_index = -1;
-  Real minimum_distance_squared = kRealMax;
   const Isize interface_begin_index = this->interior_number_ + this->boundary_number_;
   const Isize cache_id = this->interface_candidate_group_(interface_local_index);
   const Isize begin = this->interface_candidate_offset_(cache_id);
@@ -1202,18 +1235,29 @@ inline void AdjacencyInterfaceLookupViewDevice<AdjacencyElementTrait>::resolveAd
       has_selection_angle = true;
     }
   }
-  for (Isize i = begin; i < end; i++) {
-    Real distance_squared = 0.0_r;
-    const Isize interface_element_index = this->interface_candidate_index_(i);
-    const Isize candidate_local_index = interface_element_index - interface_begin_index;
-    if constexpr (AdjacencyElementTrait::kElementType == Line) {
+  if constexpr (AdjacencyElementTrait::kElementType == Line) {
+    Real minimum_distance_squared = kRealMax;
+    for (Isize i = begin; i < end; i++) {
+      const Isize interface_element_index = this->interface_candidate_index_(i);
+      const Isize candidate_local_index = interface_element_index - interface_begin_index;
+      Real distance_squared = 0.0_r;
       const Device::VectorView<const Real, AdjacencyElementTrait::kDimension + 1> center_node_coordinate =
           this->center_node_coordinate_.view(candidate_local_index);
       for (Isize m = 0; m < AdjacencyElementTrait::kDimension + 1; m++) {
         distance_squared += (center_node_coordinate(m) - selection_coordinate(m)) *
                             (center_node_coordinate(m) - selection_coordinate(m));
       }
-    } else if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
+      if (distance_squared < minimum_distance_squared) {
+        minimum_distance_squared = distance_squared;
+        result_element_index = interface_element_index;
+      }
+    }
+  } else if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
+    Real minimum_abs_height = kRealMax;
+    Real best_min_edge_distance = -kRealMax;
+    for (Isize i = begin; i < end; i++) {
+      const Isize interface_element_index = this->interface_candidate_index_(i);
+      const Isize candidate_local_index = interface_element_index - interface_begin_index;
       if (has_selection_angle &&
           this->isOutsideAngularSpan(selection_cos_theta, selection_sin_theta, candidate_local_index)) {
         continue;
@@ -1236,33 +1280,47 @@ inline void AdjacencyInterfaceLookupViewDevice<AdjacencyElementTrait>::resolveAd
       for (Isize m = 0; m < AdjacencyElementTrait::kDimension + 1; m++) {
         projected_coordinate(m) = selection_coordinate(m) - height * vertical_vector(m);
       }
-      distance_squared = height * height;
+      bool is_inside_edges = true;
+      Real min_edge_distance = kRealMax;
       for (Isize j = 0; j < AdjacencyElementTrait::kAdjacencyNumber; j++) {
-        Real signed_distance_squared = 0.0_r;
+        Real signed_distance = 0.0_r;
         for (Isize m = 0; m < AdjacencyElementTrait::kDimension + 1; m++) {
-          signed_distance_squared += edge_normal_vector(m, j) * (projected_coordinate(m) - basic_node_coordinate(m, j));
+          signed_distance += edge_normal_vector(m, j) * (projected_coordinate(m) - basic_node_coordinate(m, j));
         }
-        if (signed_distance_squared < -kRealTolerance) {
-          distance_squared = kRealMax;
+        if (signed_distance < -kRealTolerance) {
+          is_inside_edges = false;
           break;
         }
+        min_edge_distance = sycl::min(min_edge_distance, signed_distance);
       }
-    }
-    if (distance_squared < minimum_distance_squared) {
-      minimum_distance_squared = distance_squared;
-      result_element_index = interface_element_index;
+      if (!is_inside_edges) {
+        continue;
+      }
+      // Prefer the closer plane, breaking coplanar and shared-edge near-ties by larger inward edge margin.
+      const Real abs_height = sycl::fabs(height);
+      const Real height_difference = abs_height - minimum_abs_height;
+      if (height_difference < -kRealTolerance ||
+          (height_difference <= kRealTolerance && min_edge_distance > best_min_edge_distance)) {
+        minimum_abs_height = sycl::min(minimum_abs_height, abs_height);
+        best_min_edge_distance = min_edge_distance;
+        result_element_index = interface_element_index;
+      }
     }
   }
   // Keep a single Newton call site for both the fast geometric match and the curved-face fallback to avoid
   // duplicating the inverse-map frame in device code.
+  const Isize fast_element_index = result_element_index;
+  result_element_index = -1;
   local_coordinate.setZero();
-  const bool has_fast_candidate = (result_element_index >= 0);
-  const Isize solve_begin = has_fast_candidate ? 0 : begin;
-  const Isize solve_end = has_fast_candidate ? 1 : end;
+  const Isize solve_begin = (fast_element_index >= 0) ? (begin - 1) : begin;
   Real minimum_projection_distance_squared = kRealMax;
-  for (Isize k = solve_begin; k < solve_end; k++) {
-    const Isize candidate = has_fast_candidate ? result_element_index : this->interface_candidate_index_(k);
-    if (!has_fast_candidate) {
+  for (Isize k = solve_begin; k < end; k++) {
+    const bool is_fast_attempt = (k < begin);
+    const Isize candidate = is_fast_attempt ? fast_element_index : this->interface_candidate_index_(k);
+    if (!is_fast_attempt) {
+      if (candidate == fast_element_index) {
+        continue;
+      }
       if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
         const Isize candidate_local_index = candidate - interface_begin_index;
         if (has_selection_angle &&
@@ -1272,12 +1330,19 @@ inline void AdjacencyInterfaceLookupViewDevice<AdjacencyElementTrait>::resolveAd
       }
     }
     Device::StaticVector<Real, AdjacencyElementTrait::kDimension> candidate_local_coordinate;
+    candidate_local_coordinate.setZero();
     // Match the current query to current nodes, as in the host fallback.
     const bool inside = this->computeAdjacencyElementLocalCoordinateFromGlobalCoordinate(
         global_coordinate, candidate_local_coordinate, candidate);
-    if (has_fast_candidate) {
+    if (is_fast_attempt) {
+      if (inside) {
+        result_element_index = candidate;
+        local_coordinate = candidate_local_coordinate;
+        break;
+      }
+      // Retain the fast candidate's local coordinate as a last-resort backup if no fallback candidate is inside.
       local_coordinate = candidate_local_coordinate;
-      break;
+      continue;
     }
     if (!inside) {
       continue;
@@ -1305,6 +1370,9 @@ inline void AdjacencyInterfaceLookupViewDevice<AdjacencyElementTrait>::resolveAd
       result_element_index = candidate;
       local_coordinate = candidate_local_coordinate;
     }
+  }
+  if (result_element_index < 0) {
+    result_element_index = fast_element_index;
   }
   opposite_element_index = result_element_index;
 }
