@@ -28,11 +28,12 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
-#include <numeric>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "Utils/BasicDataType.cpp"
 
 namespace SubrosaDG {
 
@@ -140,11 +141,11 @@ struct TerminalPalette {
     const RgbColor& a = (t <= 0.5) ? start : mid;
     const RgbColor& b = (t <= 0.5) ? mid : end;
     const double local = (t <= 0.5) ? (t * 2.0) : ((t - 0.5) * 2.0);
-    const std::uint8_t r = std::saturating_cast<std::uint8_t>(
+    const std::uint8_t r = saturatingCast<std::uint8_t>(
         std::lround(std::lerp(static_cast<double>(a.r_), static_cast<double>(b.r_), local)));
-    const std::uint8_t g = std::saturating_cast<std::uint8_t>(
+    const std::uint8_t g = saturatingCast<std::uint8_t>(
         std::lround(std::lerp(static_cast<double>(a.g_), static_cast<double>(b.g_), local)));
-    const std::uint8_t bl = std::saturating_cast<std::uint8_t>(
+    const std::uint8_t bl = saturatingCast<std::uint8_t>(
         std::lround(std::lerp(static_cast<double>(a.b_), static_cast<double>(b.b_), local)));
     std::uint8_t ansi16 = end.ansi16_;
     if (t < 0.34) {

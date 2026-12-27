@@ -16,6 +16,9 @@
 #include <gmsh.h>
 
 #include <Eigen/Core>
+#include <algorithm>
+#include <array>
+#include <cassert>
 #include <format>
 #include <string>
 #include <utility>
@@ -23,6 +26,7 @@
 
 #include "Solver/SimulationControl.cpp"
 #include "Utils/BasicDataType.cpp"
+#include "Utils/Concept.cpp"
 #include "Utils/Enum.cpp"
 
 namespace SubrosaDG {
@@ -37,14 +41,84 @@ static std::pair<std::vector<double>, std::vector<double>> getGaussQuadrature() 
   return std::make_pair(local_coord, weights);
 }
 
+template <int QuadratureOrder>
+static std::pair<std::array<double, kLineQuadratureNumber[static_cast<Usize>(QuadratureOrder)]>,
+                 std::array<double, kLineQuadratureNumber[static_cast<Usize>(QuadratureOrder)]>>
+getGaussQuadrature1d() {
+  constexpr int kQuadratureNumber1d{kLineQuadratureNumber[static_cast<Usize>(QuadratureOrder)]};
+  const auto [local_coordinate, weights] = getGaussQuadrature<ElementEnum::Line, QuadratureOrder>();
+  assert(weights.size() == static_cast<Usize>(kQuadratureNumber1d) &&
+         local_coordinate.size() == static_cast<Usize>(3 * kQuadratureNumber1d));
+  std::array<std::pair<double, double>, kQuadratureNumber1d> sorted_points{};
+  for (Isize i = 0; i < kQuadratureNumber1d; i++) {
+    sorted_points[static_cast<Usize>(i)] = {local_coordinate[static_cast<Usize>(3 * i)],
+                                            weights[static_cast<Usize>(i)]};
+  }
+  std::ranges::sort(sorted_points,
+                    [](const std::pair<double, double>& left, const std::pair<double, double>& right) -> bool {
+                      return left.first < right.first;
+                    });
+  std::array<double, kQuadratureNumber1d> nodes_1d{};
+  std::array<double, kQuadratureNumber1d> weights_1d{};
+  for (Isize i = 0; i < kQuadratureNumber1d; i++) {
+    nodes_1d[static_cast<Usize>(i)] = sorted_points[static_cast<Usize>(i)].first;
+    weights_1d[static_cast<Usize>(i)] = sorted_points[static_cast<Usize>(i)].second;
+  }
+  return std::make_pair(nodes_1d, weights_1d);
+}
+
+// Single source of truth for element quadrature points. Tensor-product volume elements (Quadrangle/Hexahedron) use
+// ascending column-major 1D Gauss-Legendre products; AdjacencyElementTrait always keeps Gmsh's native ordering so
+// kRightQuadratureSequence remains exact.
+template <typename ElementTrait>
+static std::pair<std::vector<double>, std::vector<double>> getElementGaussQuadrature() {
+  if constexpr (IsVolumeElementTrait<ElementTrait> && IsTensorProductElement<ElementTrait>) {
+    const auto [nodes_1d, weights_1d] = getGaussQuadrature1d<ElementTrait::kQuadratureOrder>();
+    std::vector<double> local_coordinate(static_cast<Usize>(3 * ElementTrait::kQuadratureNumber), 0.0);
+    std::vector<double> weights(static_cast<Usize>(ElementTrait::kQuadratureNumber), 0.0);
+    if constexpr (ElementTrait::kElementType == ElementEnum::Quadrangle) {
+      for (Isize quadrature_j = 0; quadrature_j < ElementTrait::kQuadratureNumber1d; quadrature_j++) {
+        for (Isize quadrature_i = 0; quadrature_i < ElementTrait::kQuadratureNumber1d; quadrature_i++) {
+          const Usize quadrature_index =
+              static_cast<Usize>(quadrature_i + ElementTrait::kQuadratureNumber1d * quadrature_j);
+          local_coordinate[3 * quadrature_index] = nodes_1d[static_cast<Usize>(quadrature_i)];
+          local_coordinate[3 * quadrature_index + 1] = nodes_1d[static_cast<Usize>(quadrature_j)];
+          weights[quadrature_index] =
+              weights_1d[static_cast<Usize>(quadrature_i)] * weights_1d[static_cast<Usize>(quadrature_j)];
+        }
+      }
+    } else if constexpr (ElementTrait::kElementType == ElementEnum::Hexahedron) {
+      for (Isize quadrature_k = 0; quadrature_k < ElementTrait::kQuadratureNumber1d; quadrature_k++) {
+        for (Isize quadrature_j = 0; quadrature_j < ElementTrait::kQuadratureNumber1d; quadrature_j++) {
+          for (Isize quadrature_i = 0; quadrature_i < ElementTrait::kQuadratureNumber1d; quadrature_i++) {
+            const Usize quadrature_index = static_cast<Usize>(
+                quadrature_i +
+                ElementTrait::kQuadratureNumber1d * (quadrature_j + ElementTrait::kQuadratureNumber1d * quadrature_k));
+            local_coordinate[3 * quadrature_index] = nodes_1d[static_cast<Usize>(quadrature_i)];
+            local_coordinate[3 * quadrature_index + 1] = nodes_1d[static_cast<Usize>(quadrature_j)];
+            local_coordinate[3 * quadrature_index + 2] = nodes_1d[static_cast<Usize>(quadrature_k)];
+            weights[quadrature_index] = weights_1d[static_cast<Usize>(quadrature_i)] *
+                                        weights_1d[static_cast<Usize>(quadrature_j)] *
+                                        weights_1d[static_cast<Usize>(quadrature_k)];
+          }
+        }
+      }
+    } else {
+      static_assert(false, "Unsupported tensor-product volume ElementEnum.");
+    }
+    return std::make_pair(std::move(local_coordinate), std::move(weights));
+  } else {
+    return getGaussQuadrature<ElementTrait::kElementType, ElementTrait::kQuadratureOrder>();
+  }
+}
+
 template <typename ElementTrait>
 struct ElementQuadrature {
   Eigen::Matrix<Real, ElementTrait::kDimension, ElementTrait::kQuadratureNumber> quadrature_local_coordinate_;
   Eigen::Vector<Real, ElementTrait::kQuadratureNumber> quadrature_weight_;
 
   ElementQuadrature() {
-    const auto& [local_coordinate, weights] =
-        getGaussQuadrature<ElementTrait::kElementType, ElementTrait::kQuadratureOrder>();
+    const auto& [local_coordinate, weights] = getElementGaussQuadrature<ElementTrait>();
     for (Isize i = 0; i < ElementTrait::kQuadratureNumber; i++) {
       for (Isize j = 0; j < ElementTrait::kDimension; j++) {
         this->quadrature_local_coordinate_(j, i) = static_cast<Real>(local_coordinate[static_cast<Usize>(i * 3 + j)]);

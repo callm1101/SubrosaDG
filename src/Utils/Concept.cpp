@@ -37,6 +37,10 @@ concept Is3dElement =
     ElementTrait::kElementType == ElementEnum::Tetrahedron || ElementTrait::kElementType == ElementEnum::Pyramid ||
     ElementTrait::kElementType == ElementEnum::Hexahedron;
 
+template <typename ElementTrait>
+concept IsTensorProductElement =
+    ElementTrait::kElementType == ElementEnum::Quadrangle || ElementTrait::kElementType == ElementEnum::Hexahedron;
+
 template <MeshModelEnum MeshModelType>
 concept HasTriangle = MeshModelType == MeshModelEnum::Triangle || MeshModelType == MeshModelEnum::TriangleQuadrangle;
 

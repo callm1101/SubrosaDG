@@ -18,6 +18,7 @@
 #include <concepts>
 #include <cstddef>
 #include <functional>
+#include <numeric>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -93,6 +94,23 @@ template <std::size_t Capacity = 256, typename... Args>
   StaticAssertMessage<Capacity> message{};
   (message.append(args), ...);
   return message;
+}
+
+template <std::integral ResultType, std::integral InputType>
+[[nodiscard]] constexpr ResultType saturatingCast(const InputType value) noexcept {
+#if defined(__cpp_lib_saturation_arithmetic) && __cpp_lib_saturation_arithmetic >= 202603L
+  return std::saturating_cast<ResultType>(value);
+#elif defined(__cpp_lib_saturation_arithmetic) && __cpp_lib_saturation_arithmetic >= 202311L
+  return std::saturate_cast<ResultType>(value);
+#else
+  if (std::cmp_less(value, std::numeric_limits<ResultType>::min())) {
+    return std::numeric_limits<ResultType>::min();
+  }
+  if (std::cmp_greater(value, std::numeric_limits<ResultType>::max())) {
+    return std::numeric_limits<ResultType>::max();
+  }
+  return static_cast<ResultType>(value);
+#endif
 }
 
 }  // namespace SubrosaDG

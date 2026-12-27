@@ -39,39 +39,40 @@ struct Bernstein {
 };
 
 // 1D Lagrange basis on equispaced reference nodes in [-1, 1].
-template <int PolynomialOrder>
+template <int PolynomialOrder, typename Scalar = Real>
 struct Lagrange {
   static constexpr int kNodeNumber{PolynomialOrder + 1};
 
-  static consteval std::array<Real, kNodeNumber> getNodes() {
-    std::array<Real, kNodeNumber> nodes{};
+  static consteval std::array<Scalar, kNodeNumber> getNodes() {
+    std::array<Scalar, kNodeNumber> nodes{};
     for (Isize i = 0; i < kNodeNumber; i++) {
-      nodes[static_cast<Usize>(i)] = -1.0_r + 2.0_r * static_cast<Real>(i) / static_cast<Real>(PolynomialOrder);
+      nodes[static_cast<Usize>(i)] = static_cast<Scalar>(-1.0) + static_cast<Scalar>(2.0) * static_cast<Scalar>(i) /
+                                                                     static_cast<Scalar>(PolynomialOrder);
     }
     return nodes;
   }
 
-  static consteval std::array<Real, kNodeNumber> getWeights() {
-    constexpr std::array<Real, kNodeNumber> kNodeCoordinates{getNodes()};
-    std::array<Real, kNodeNumber> weights{};
+  static consteval std::array<Scalar, kNodeNumber> getWeights() {
+    constexpr std::array<Scalar, kNodeNumber> kNodeCoordinates{getNodes()};
+    std::array<Scalar, kNodeNumber> weights{};
     for (Isize i = 0; i < kNodeNumber; i++) {
-      Real denominator = 1.0_r;
+      Scalar denominator = static_cast<Scalar>(1.0);
       for (Isize j = 0; j < kNodeNumber; j++) {
         if (j != i) {
           denominator *= (kNodeCoordinates[static_cast<Usize>(i)] - kNodeCoordinates[static_cast<Usize>(j)]);
         }
       }
-      weights[static_cast<Usize>(i)] = 1.0_r / denominator;
+      weights[static_cast<Usize>(i)] = static_cast<Scalar>(1.0) / denominator;
     }
     return weights;
   }
 
-  static constexpr std::array<Real, kNodeNumber> kNodes{getNodes()};
-  static constexpr std::array<Real, kNodeNumber> kWeights{getWeights()};
+  static constexpr std::array<Scalar, kNodeNumber> kNodes{getNodes()};
+  static constexpr std::array<Scalar, kNodeNumber> kWeights{getWeights()};
 
-  static void value(const Real coordinate, std::array<Real, kNodeNumber>& basis_value) {
+  static void value(const Scalar coordinate, std::array<Scalar, kNodeNumber>& basis_value) {
     for (Isize i = 0; i < kNodeNumber; i++) {
-      Real product = kWeights[static_cast<Usize>(i)];
+      Scalar product = kWeights[static_cast<Usize>(i)];
       for (Isize j = 0; j < kNodeNumber; j++) {
         if (j != i) {
           product *= (coordinate - kNodes[static_cast<Usize>(j)]);
@@ -82,27 +83,27 @@ struct Lagrange {
   }
 
   // Evaluate both 1D Lagrange basis values and derivatives without division using the product rule.
-  static void valueAndDerivative(const Real coordinate, std::array<Real, kNodeNumber>& basis_value,
-                                 std::array<Real, kNodeNumber>& basis_derivative) {
+  static void valueAndDerivative(const Scalar coordinate, std::array<Scalar, kNodeNumber>& basis_value,
+                                 std::array<Scalar, kNodeNumber>& basis_derivative) {
     for (Isize i = 0; i < kNodeNumber; i++) {
-      Real product = 1.0_r;
-      Real derivative_sum = 0.0_r;
+      Scalar product = static_cast<Scalar>(1.0);
+      Scalar derivative_sum = static_cast<Scalar>(0.0);
       for (Isize j = 0; j < kNodeNumber; j++) {
         if (j != i) {
-          const Real factor = coordinate - kNodes[static_cast<Usize>(j)];
+          const Scalar factor = coordinate - kNodes[static_cast<Usize>(j)];
           derivative_sum = derivative_sum * factor + product;
           product *= factor;
         }
       }
-      const Real weight = kWeights[static_cast<Usize>(i)];
+      const Scalar weight = kWeights[static_cast<Usize>(i)];
       basis_value[static_cast<Usize>(i)] = weight * product;
       basis_derivative[static_cast<Usize>(i)] = weight * derivative_sum;
     }
   }
 
   // Select by value comparison so the small 1D basis array stays in registers instead of spilling to local memory.
-  [[nodiscard]] static Real selectValue(const std::array<Real, kNodeNumber>& values, const Isize index) {
-    Real result = values[0];
+  [[nodiscard]] static Scalar selectValue(const std::array<Scalar, kNodeNumber>& values, const Isize index) {
+    Scalar result = values[0];
 #pragma unroll
     for (Isize i = 1; i < kNodeNumber; i++) {
       if (index == i) {

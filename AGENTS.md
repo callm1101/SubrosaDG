@@ -12,7 +12,7 @@ Inspect the relevant source and CMake files first. Prefer current code over olde
 - Run `source /opt/intel/oneapi/setvars.sh` in the same shell before configuring, building, or running.
 - Use `CMakePresets.json`. Presets build into `build/<preset>/` and share `build/vcpkg_installed/`.
 - Reuse configurations matching the compiler, build type, backend, and targets. Avoid routine reconfiguration, deleting `build/`, or switching back to CPU after GPU validation.
-- Read `develop/COLAB.md` before running on Google Colab.
+- Read `develop/Colab.md` before running on Google Colab.
 
 ## Validation and running examples
 

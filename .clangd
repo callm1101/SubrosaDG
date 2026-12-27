@@ -15,9 +15,14 @@ Diagnostics:
 CompileFlags:
   # clangd parses the source without generating device binaries or running IPO.
   Remove: [
+    -fsycl,
     -fsycl-targets=*,
     -ipo,
     -Rno-debug-disables-optimization,
+  ]
+  Add: [
+    -Xclang, -fsycl-is-host,
+    -Xclang, -sycl-std=2020,
   ]
 Completion:
   ArgumentLists: Delimiters

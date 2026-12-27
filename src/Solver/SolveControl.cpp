@@ -230,6 +230,21 @@ struct VolumeElementSolver : VolumeElementSolverData<VolumeElementTrait, Simulat
       [[maybe_unused]] const Eigen::Vector<Real, 3>& rotation_axis, /*const*/ Real rotation_angular_velocity,
       const Eigen::Matrix<Real, SimulationControl::kDimension, SimulationControl::kDimension>& rotation_matrix);
 
+  static inline void evaluateVolumeQuadraturePointFlux(
+      const Eigen::Vector<Real, SimulationControl::kDimension>& quadrature_node_rotation_velocity,
+      const Eigen::Vector<Real, SimulationControl::kConservedVariableNumber>& quadrature_node_conserved_variable,
+      [[maybe_unused]] const Eigen::Vector<Real,
+                                           SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>&
+          quadrature_node_conserved_variable_gradient,
+      const Eigen::Matrix<Real, SimulationControl::kDimension, SimulationControl::kDimension>&
+          jacobian_transpose_inverse_multiply_determinant_and_weight,
+      [[maybe_unused]] /*const*/ Real jacobian_determinant_multiply_weight,
+      [[maybe_unused]] const SourceTerm<SimulationControl>& source_term,
+      Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber, SimulationControl::kDimension>&
+          quadrature_node_variable_quadrature,
+      [[maybe_unused]] const Eigen::Ref<Eigen::Vector<Real, SimulationControl::kConservedVariableNumber>>&
+          quadrature_node_source_quadrature);
+
   inline void computeVolumeElementQuadrature(const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh,
                                              [[maybe_unused]] const SourceTerm<SimulationControl>& source_term);
 
@@ -282,8 +297,45 @@ struct VolumeElementSolverDevice : VolumeElementSolverDataDevice<VolumeElementTr
       [[maybe_unused]] const Device::Vector<Real, 3>& rotation_axis, /*const*/ Real rotation_angular_velocity,
       const Device::Matrix<Real, SimulationControl::kDimension, SimulationControl::kDimension>& rotation_matrix);
 
+  template <bool Accumulate, bool Negate, int QuadratureRows, int SliceQuadratureNumber, int ElementBlock>
+  static inline void projectRawFluxToSliceQuadrature(
+      const Device::StaticMatrix<Real, SimulationControl::kDimension, SimulationControl::kConservedVariableNumber>&
+          raw_flux,
+      Device::MatrixView<const Real, SimulationControl::kDimension, SimulationControl::kDimension>
+          jacobian_transpose_inverse_multiply_determinant_and_weight,
+      /*const*/ Isize slice_quadrature_index,
+      Device::SharedMatrix<Real, QuadratureRows, SliceQuadratureNumber, ElementBlock>& slice_quadrature)
+    requires IsTensorProductElement<VolumeElementTrait>;
+
+  inline void computeTensorVolumeElementQuadrature(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
+      [[maybe_unused]] const SourceTermDevice<SimulationControl>& source_term)
+    requires IsTensorProductElement<VolumeElementTrait>;
+
+  inline void computeDenseVolumeElementQuadrature(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
+      [[maybe_unused]] const SourceTermDevice<SimulationControl>& source_term)
+    requires(!IsTensorProductElement<VolumeElementTrait>);
+
   inline void computeVolumeElementQuadrature(const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
                                              [[maybe_unused]] const SourceTermDevice<SimulationControl>& source_term);
+
+  template <typename StoreCallback>
+  static inline void applyWeightedJacobianToReferenceGradient(
+      const Device::StaticMatrix<Real, SimulationControl::kConservedVariableNumber, SimulationControl::kDimension>&
+          reference_gradient,
+      Device::MatrixView<const Real, SimulationControl::kDimension, SimulationControl::kDimension>
+          jacobian_transpose_inverse_multiply_determinant_and_weight,
+      StoreCallback&& store_weighted_gradient)
+    requires IsTensorProductElement<VolumeElementTrait>;
+
+  inline void computeTensorVolumeElementGradientQuadrature(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh)
+    requires IsTensorProductElement<VolumeElementTrait>;
+
+  inline void computeDenseVolumeElementGradientQuadrature(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh)
+    requires(!IsTensorProductElement<VolumeElementTrait>);
 
   inline void computeVolumeElementGradientQuadrature(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh);

@@ -13,12 +13,14 @@
 #ifndef SUBROSA_DG_WORK_GROUP_CPP_
 #define SUBROSA_DG_WORK_GROUP_CPP_
 
+#include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <sycl/sycl.hpp>
 
 #include "Cmake.cpp"
 #include "Utils/BasicDataType.cpp"
+#include "Utils/Concept.cpp"
 #include "Utils/MatrixDevice.cpp"
 
 namespace SubrosaDG::Device {
@@ -38,7 +40,22 @@ struct ElementWorkItem {
         element_index_(static_cast<Isize>(item.get_group_linear_id()) * ElementBlock + this->local_element_),
         valid_element_(this->element_index_ < element_number) {}
 
+  ElementWorkItem(const sycl::nd_item<1> item, const Isize local_element, const Isize local_thread,
+                  const Isize element_index, const bool valid_element)
+      : item_(item),
+        local_element_(local_element),
+        local_thread_(local_thread),
+        element_index_(element_index),
+        valid_element_(valid_element) {}
+
   [[nodiscard]] bool isValid() const { return this->valid_element_; }
+
+  // Mask inactive elements (e.g., static elements in a mixed static/rotating work-group) while keeping barriers
+  // uniform.
+  [[nodiscard]] ElementWorkItem withValid(const bool valid) const {
+    return ElementWorkItem{this->item_, this->local_element_, this->local_thread_, this->element_index_,
+                           this->valid_element_ && valid};
+  }
 
   void barrier() const { sycl::group_barrier(this->item_.get_group()); }
 };
@@ -104,6 +121,120 @@ consteval int getVolumeThreadPerElement() {
 
 template <int BasisFunctionNumber, int SharedRows = 0>
 using VolumeWorkGroup = ElementWorkGroup<kAoSoABlockSize, getVolumeThreadPerElement<BasisFunctionNumber, SharedRows>()>;
+
+// Align tensor-product volume work-groups to AoSoA kAoSoABlockSize = 4 and map each 2D (i_q, j_q) slice to one
+// thread per slice quadrature point rounded up to a warp/half-warp tier (32 for P1-P3, 64 for P4-P5).
+template <typename VolumeElementTrait>
+  requires IsTensorProductElement<VolumeElementTrait>
+consteval int getTensorVolumeThreadPerElement() {
+  constexpr int kSliceQuadratureNumber{VolumeElementTrait::kQuadratureNumber1d *
+                                       VolumeElementTrait::kQuadratureNumber1d};
+  if constexpr (kSliceQuadratureNumber <= 32) {
+    return 32;
+  } else if constexpr (kSliceQuadratureNumber <= 64) {
+    return 64;
+  } else {
+    return 128;
+  }
+}
+
+template <typename VolumeElementTrait>
+  requires IsTensorProductElement<VolumeElementTrait>
+using TensorVolumeWorkGroup = ElementWorkGroup<kAoSoABlockSize, getTensorVolumeThreadPerElement<VolumeElementTrait>()>;
+
+// Keep per-thread node accumulators minimal (1 node/thread for P1-P4, 2 nodes/thread at P5 Hex) so (C * d)-row
+// VolGradQuad stays within the <= 128 register tier with high occupancy and zero spills.
+template <typename VolumeElementTrait>
+  requires IsTensorProductElement<VolumeElementTrait>
+consteval int getTensorVolumeGradientThreadPerElement() {
+  constexpr int kBaseThreads{getTensorVolumeThreadPerElement<VolumeElementTrait>()};
+  if constexpr (VolumeElementTrait::kBasisFunctionNumber > kBaseThreads && kBaseThreads < 128) {
+    return 2 * kBaseThreads;
+  } else {
+    return kBaseThreads;
+  }
+}
+
+template <typename VolumeElementTrait>
+  requires IsTensorProductElement<VolumeElementTrait>
+using TensorVolumeGradientWorkGroup =
+    ElementWorkGroup<kAoSoABlockSize, getTensorVolumeGradientThreadPerElement<VolumeElementTrait>()>;
+
+// Unlike kGradientBatchSharedMemoryBudget (tiered caps for dense BR2 gradient batches), tensor-product slice streaming
+// uses the full device shared-memory limit minus alignment headroom (capped at 32 KiB in Develop/CPU builds).
+consteval Usize getTensorSharedMemoryBudget() {
+#if defined(SUBROSA_DG_GPU) && !defined(SUBROSA_DG_DEVELOP)
+  return static_cast<Usize>(kDeviceMaxSharedMemoryBytes) - kSharedMemoryAlignmentHeadroomBytes;
+#else   // defined(SUBROSA_DG_GPU) && !defined(SUBROSA_DG_DEVELOP)
+  return std::min<Usize>(static_cast<Usize>(kDeviceMaxSharedMemoryBytes), 32 * KiB) -
+         kSharedMemoryAlignmentHeadroomBytes;
+#endif  // defined(SUBROSA_DG_GPU) && !defined(SUBROSA_DG_DEVELOP)
+}
+
+inline constexpr Usize kTensorSharedMemoryBudget{getTensorSharedMemoryBudget()};
+
+[[nodiscard]] consteval bool canStageTensorFieldInShared(const Usize basis_bytes, const Usize field_bytes,
+                                                         const Usize full_slice_bytes,
+                                                         const Usize budget_bytes = kTensorSharedMemoryBudget) {
+  return basis_bytes + field_bytes + full_slice_bytes <= budget_bytes;
+}
+
+template <int TotalRows, int ScalarsPerRow, int ElementBlock>
+[[nodiscard]] consteval int getTensorSliceBatchSize(const Usize available_bytes) {
+  static_assert(TotalRows > 0 && ScalarsPerRow > 0 && ElementBlock > 0,
+                makeStaticAssertMessage("Tensor slice batch parameters must be positive (TotalRows=", TotalRows,
+                                        ", ScalarsPerRow=", ScalarsPerRow, ", ElementBlock=", ElementBlock, ")."));
+  constexpr Usize kBytesPerRow{static_cast<Usize>(ScalarsPerRow) * static_cast<Usize>(ElementBlock) * sizeof(Real)};
+  for (int batch = TotalRows; batch >= 1; batch--) {
+    if (TotalRows % batch == 0 && static_cast<Usize>(batch) * kBytesPerRow <= available_bytes) {
+      return batch;
+    }
+  }
+  return 1;
+}
+
+// Group-shared 1D Lagrange basis and derivative tables (shared across all elements in ElementBlock).
+template <typename ScalarType, int QuadratureNumber1d, int NodeNumber1d>
+struct SharedBasis1d {
+  using Scalar = ScalarType;
+  static constexpr int kQuadratureNumber1d{QuadratureNumber1d};
+  static constexpr int kNodeNumber1d{NodeNumber1d};
+  static constexpr int kTableSize{QuadratureNumber1d * NodeNumber1d};
+  static constexpr Usize kBufferSize{static_cast<Usize>(2 * kTableSize)};
+  static constexpr Usize kBufferBytes{kBufferSize * sizeof(ScalarType)};
+
+  const sycl::local_accessor<ScalarType, 1>& buffer_;
+  const Usize base_offset_{0};
+
+  SharedBasis1d(const sycl::local_accessor<ScalarType, 1>& buffer, const Usize base_offset = 0)
+      : buffer_(buffer), base_offset_(base_offset) {}
+
+  // Load 1D tables cooperatively across all work-items (unconditional on work_item.isValid() so tail groups populate
+  // every entry). Caller must execute work_item.barrier() before reading.
+  template <int ElementBlock, int ThreadPerElement>
+  void load(const ElementWorkItem<ElementBlock, ThreadPerElement>& work_item,
+            const DenseMatrixView<const ScalarType, QuadratureNumber1d, NodeNumber1d> basis_1d,
+            const DenseMatrixView<const ScalarType, QuadratureNumber1d, NodeNumber1d> gradient_basis_1d) const {
+    constexpr Isize kGroupSize{ElementBlock * ThreadPerElement};
+    const Isize local_id = static_cast<Isize>(work_item.item_.get_local_id(0));
+    for (Isize entry_index = local_id; entry_index < kTableSize; entry_index += kGroupSize) {
+      const Isize quadrature_index = entry_index / kNodeNumber1d;
+      const Isize node_index = entry_index % kNodeNumber1d;
+      this->buffer_[this->base_offset_ + static_cast<Usize>(entry_index)] = basis_1d(quadrature_index, node_index);
+      this->buffer_[this->base_offset_ + static_cast<Usize>(kTableSize + entry_index)] =
+          gradient_basis_1d(quadrature_index, node_index);
+    }
+  }
+
+  [[nodiscard]] ScalarType basis(const Isize quadrature_index, const Isize node_index) const {
+    return this->buffer_[this->base_offset_ + static_cast<Usize>(quadrature_index * kNodeNumber1d + node_index)];
+  }
+
+  [[nodiscard]] ScalarType gradientBasis(const Isize quadrature_index, const Isize node_index) const {
+    return this
+        ->buffer_[this->base_offset_ + static_cast<Usize>(kTableSize + quadrature_index * kNodeNumber1d + node_index)];
+  }
+};
 
 // Scale threads/element with N_p so SMEM-limited gradient blocks sustain 256 threads/block for N_p > 32 (16 warps/SM at
 // 2 blocks/SM on A100) and 512 threads/block for N_p > 64 (16 warps/SM at 1 block/SM on A100 at 64 regs/thread) with

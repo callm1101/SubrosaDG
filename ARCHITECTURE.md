@@ -31,7 +31,7 @@ The tables use source file names without the `.cpp` suffix.
 | [Mesh](src/Mesh/) | Basis functions, quadrature, element geometry, periodic and sliding interfaces | `ReadControl`, `Geometry`, `InterfaceGeometry` |
 | [Solver](src/Solver/) | Physical models, numerical fluxes, DG operators, rotating meshes and time integration | `SimulationControl`, `SolveControl`, `SpatialDiscrete`, `RotatingInterface`, `TimeIntegration` |
 | [View](src/View/) | Runtime reporting, checkpoint I/O and post-processing | `CommandLine`, `RawBinary`, `ViewSolver`, `Paraview` |
-| [Utils](src/Utils/) | Simulation control, shared types, execution environment and device abstractions | `SystemControl`, `MatrixDevice`, `WorkGroup`, `Transformation` |
+| [Utils](src/Utils/) | Simulation control, shared types, execution environment and device abstractions | `SystemControl`, `MatrixDevice`, `TensorOperator`, `WorkGroup`, `Transformation` |
 
 ## 3. Compile-Time Configuration and Hybrid Meshes
 
@@ -43,7 +43,7 @@ The tables use source file names without the `.cpp` suffix.
 | `NumericalControl` | Mesh model, initialization strategy and time integration scheme |
 | `EquationVariable` | Equation model, thermodynamics, equation of state, transport and fluxes |
 
-The mesh model selects the permitted element shapes. The loaded mesh determines their counts and connectivity. Host and device mesh and solver data use separate typed containers per shape. `VolumeElementTrait` and `AdjacencyElementTrait` fix node, basis, quadrature and face counts at compile time.
+The mesh model selects the permitted element shapes. The loaded mesh determines their counts and connectivity. Host and device mesh and solver data use separate typed containers per shape. `VolumeElementTrait` and `AdjacencyElementTrait` fix node, basis, quadrature and face counts at compile time. Tensor-product volume shapes (`IsTensorProductElement`, i.e., `Quadrangle` and `Hexahedron`) also expose 1D node/quadrature counts (`kNodeNumber1d`, `kQuadratureNumber1d`) and `kTensorToGmshNodeIndex` permutation tables, and use lexicographic tensor-product volume quadrature via `getElementGaussQuadrature<VolumeElementTrait>()` while leaving `AdjacencyElementTrait` face quadrature ordering unchanged.
 
 `forEachVolumeElementType` and `forEachAdjacencyElementType` instantiate operations only for shapes selected by the mesh model. `getVolumeElement` and `getAdjacencyElement` return member pointers to the corresponding containers, avoiding virtual dispatch.
 
@@ -92,10 +92,12 @@ Paired types such as `Mesh`/`MeshDevice` and `Solver`/`SolverDevice` generally s
 
 Both backends fuse base gradient and lifting assembly for BR1 and BR2. BR2 face fluxes and sliding interfaces read precomputed **stabilized** face gradients. [ViewSolver](src/View/ViewSolver.cpp) reconstructs **unstabilized** boundary gradients for post-processing.
 
+For `Quadrangle` and `Hexahedron` volume elements, both backends evaluate `computeVolumeElementGradientQuadrature` and `computeVolumeElementQuadrature` with tensor-product sum-factorization via `TensorOperator` / `TensorOperatorDevice` in [TensorOperator.cpp](src/Utils/TensorOperator.cpp) while keeping all global arrays in Gmsh node order and permuting only at load/store boundaries. On SYCL, `VolumeElementSolverDevice` dispatches tensor-product elements to `computeTensorVolumeElementGradientQuadrature` and `computeTensorVolumeElementQuadrature` (sized by `TensorVolumeGradientPlan` and `TensorVolumeQuadraturePlan` in [TensorOperator.cpp](src/Utils/TensorOperator.cpp)), and `VolumeElementBasisFunctionDevice` specializes `VolumeElementBasisFunctionDataDevice` for `IsTensorProductElement` to upload compact 1D Lagrange tables (`basis_1d_`, `gradient_basis_1d_`) and omit the dense transpose and gradient volume basis tables (retaining `nodal_basis_function_` only for `computeVolumeElementMeanAbsoluteResidual`).
+
 ### Execution and Synchronization
 
 - Device kernels share a single in-order queue. `SolverDevice::stepSolver` submits work asynchronously. Host reads for residuals and checkpoints synchronize as needed, and `System::solve()` waits for the queue and pending checkpoint writes before returning.
-- [WorkGroup.cpp](src/Utils/WorkGroup.cpp) maps a 1D SYCL work-group to element and thread-within-element indices. Volume groups align with `kAoSoABlockSize`. Tail work-items with `!work_item.isValid()` must still reach every group barrier. See the [SYCL optimization notes](docs/develop-note/sections/13-sycl-gpu-optimization.tex) for work-group sizing and shared memory.
+- [WorkGroup.cpp](src/Utils/WorkGroup.cpp) maps a 1D SYCL work-group to element and thread-within-element indices. Volume groups align with `kAoSoABlockSize`. Tensor-product volume kernels use `TensorVolumeWorkGroup`, `TensorVolumeGradientWorkGroup`, and `Device::SharedBasis1d` with compile-time shared-memory budgeting (`kTensorSharedMemoryBudget`) and 2D-slice streaming. Tail work-items with `!work_item.isValid()` must still reach every group barrier. See the [SYCL optimization notes](docs/develop-note/sections/13-sycl-gpu-optimization.tex) for work-group sizing and shared memory.
 
 ## 6. Extension Checklist
 

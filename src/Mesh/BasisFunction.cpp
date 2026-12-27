@@ -16,6 +16,7 @@
 #include <gmsh.h>
 
 #include <Eigen/Core>
+#include <array>
 #include <cmath>
 #include <format>
 #include <string>
@@ -25,6 +26,7 @@
 #include "Mesh/Quadrature.cpp"
 #include "Solver/SimulationControl.cpp"
 #include "Utils/BasicDataType.cpp"
+#include "Utils/Concept.cpp"
 #include "Utils/Enum.cpp"
 #include "Utils/Transformation.cpp"
 
@@ -72,7 +74,39 @@ struct ElementBasisFunction {
 };
 
 template <typename VolumeElementTrait>
-struct VolumeElementBasisFunction : ElementBasisFunction<VolumeElementTrait> {
+struct VolumeElementBasisFunctionData {
+  void initializeBasisFunctionData() {}
+};
+
+template <typename VolumeElementTrait>
+  requires IsTensorProductElement<VolumeElementTrait>
+struct VolumeElementBasisFunctionData<VolumeElementTrait> {
+  Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d> basis_1d_;
+  Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d> gradient_basis_1d_;
+  Eigen::Vector<Real, VolumeElementTrait::kQuadratureNumber1d> quadrature_weight_1d_;
+
+  void initializeBasisFunctionData() {
+    const auto [nodes_1d, weights_1d] = getGaussQuadrature1d<VolumeElementTrait::kQuadratureOrder>();
+    for (Isize quadrature_index = 0; quadrature_index < VolumeElementTrait::kQuadratureNumber1d; quadrature_index++) {
+      std::array<double, VolumeElementTrait::kNodeNumber1d> basis_values{};
+      std::array<double, VolumeElementTrait::kNodeNumber1d> gradient_basis_values{};
+      // Evaluate 1D equispaced lexicographic Lagrange tables in double precision before casting to Real.
+      Lagrange<VolumeElementTrait::kPolynomialOrder, double>::valueAndDerivative(
+          nodes_1d[static_cast<Usize>(quadrature_index)], basis_values, gradient_basis_values);
+      this->quadrature_weight_1d_(quadrature_index) =
+          static_cast<Real>(weights_1d[static_cast<Usize>(quadrature_index)]);
+      for (Isize node_index = 0; node_index < VolumeElementTrait::kNodeNumber1d; node_index++) {
+        this->basis_1d_(quadrature_index, node_index) = static_cast<Real>(basis_values[static_cast<Usize>(node_index)]);
+        this->gradient_basis_1d_(quadrature_index, node_index) =
+            static_cast<Real>(gradient_basis_values[static_cast<Usize>(node_index)]);
+      }
+    }
+  }
+};
+
+template <typename VolumeElementTrait>
+struct VolumeElementBasisFunction : ElementBasisFunction<VolumeElementTrait>,
+                                    VolumeElementBasisFunctionData<VolumeElementTrait> {
   Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber, VolumeElementTrait::kBasisFunctionNumber>
       nodal_basis_function_;
   // Stored as (kDimension * kQuadratureNumber) x kBasisFunctionNumber with row = direction * kQuadratureNumber + q,
@@ -117,8 +151,8 @@ struct VolumeElementBasisFunction : ElementBasisFunction<VolumeElementTrait> {
   }
 
   VolumeElementBasisFunction() {
-    const auto& [local_coordinate, _] =
-        getGaussQuadrature<VolumeElementTrait::kElementType, VolumeElementTrait::kQuadratureOrder>();
+    this->initializeBasisFunctionData();
+    const auto& [local_coordinate, _] = getElementGaussQuadrature<VolumeElementTrait>();
     std::vector<double> nodal_basis_functions{
         getLagrangeBasisFunction<VolumeElementTrait::kElementType, VolumeElementTrait::kPolynomialOrder>(
             local_coordinate, false)};
@@ -167,10 +201,9 @@ struct VolumeElementBasisFunction : ElementBasisFunction<VolumeElementTrait> {
   }
 };
 
+// Non-tensor-product volume elements retain dense transpose/gradient basis tables for volume quadrature kernels.
 template <typename VolumeElementTrait>
-struct VolumeElementBasisFunctionDevice {
-  Device::Matrix<Real, VolumeElementTrait::kQuadratureNumber, VolumeElementTrait::kBasisFunctionNumber>
-      nodal_basis_function_;
+struct VolumeElementBasisFunctionDataDevice {
   Device::Matrix<Real, VolumeElementTrait::kBasisFunctionNumber, VolumeElementTrait::kQuadratureNumber>
       nodal_basis_function_transpose_;
   Device::Matrix<Real, VolumeElementTrait::kDimension * VolumeElementTrait::kQuadratureNumber,
@@ -179,17 +212,44 @@ struct VolumeElementBasisFunctionDevice {
   Device::Matrix<Real, VolumeElementTrait::kBasisFunctionNumber,
                  VolumeElementTrait::kDimension * VolumeElementTrait::kQuadratureNumber>
       nodal_gradient_basis_function_transpose_;
-  Device::Vector<Real, VolumeElementTrait::kAllAdjacencyBasisValueNumber> nodal_adjacency_basis_function_;
 
-  void transferVolumeElementBasisFunctionToDevice(
+  void transferBasisFunctionDataToDevice(
       const VolumeElementBasisFunction<VolumeElementTrait>& volume_element_basis_function) {
-    Utils::transferToDevice(volume_element_basis_function.nodal_basis_function_, this->nodal_basis_function_);
     Utils::transferToDeviceTranspose(volume_element_basis_function.nodal_basis_function_,
                                      this->nodal_basis_function_transpose_);
     Utils::transferToDevice(volume_element_basis_function.nodal_gradient_basis_function_,
                             this->nodal_gradient_basis_function_);
     Utils::transferToDeviceTranspose(volume_element_basis_function.nodal_gradient_basis_function_,
                                      this->nodal_gradient_basis_function_transpose_);
+  }
+};
+
+// Tensor-product volume elements (Quadrangle/Hexahedron) use compact 1D Lagrange tables in sum-factorization volume
+// kernels, omitting the three dense volume basis tables; nodal_basis_function_ remains on
+// VolumeElementBasisFunctionDevice solely for computeVolumeElementMeanAbsoluteResidual until F2.
+template <typename VolumeElementTrait>
+  requires IsTensorProductElement<VolumeElementTrait>
+struct VolumeElementBasisFunctionDataDevice<VolumeElementTrait> {
+  Device::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d> basis_1d_;
+  Device::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d> gradient_basis_1d_;
+
+  void transferBasisFunctionDataToDevice(
+      const VolumeElementBasisFunction<VolumeElementTrait>& volume_element_basis_function) {
+    Utils::transferToDevice(volume_element_basis_function.basis_1d_, this->basis_1d_);
+    Utils::transferToDevice(volume_element_basis_function.gradient_basis_1d_, this->gradient_basis_1d_);
+  }
+};
+
+template <typename VolumeElementTrait>
+struct VolumeElementBasisFunctionDevice : VolumeElementBasisFunctionDataDevice<VolumeElementTrait> {
+  Device::Matrix<Real, VolumeElementTrait::kQuadratureNumber, VolumeElementTrait::kBasisFunctionNumber>
+      nodal_basis_function_;
+  Device::Vector<Real, VolumeElementTrait::kAllAdjacencyBasisValueNumber> nodal_adjacency_basis_function_;
+
+  void transferVolumeElementBasisFunctionToDevice(
+      const VolumeElementBasisFunction<VolumeElementTrait>& volume_element_basis_function) {
+    this->transferBasisFunctionDataToDevice(volume_element_basis_function);
+    Utils::transferToDevice(volume_element_basis_function.nodal_basis_function_, this->nodal_basis_function_);
     Utils::transferToDevice(volume_element_basis_function.nodal_adjacency_basis_function_,
                             this->nodal_adjacency_basis_function_);
   }

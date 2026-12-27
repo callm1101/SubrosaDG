@@ -29,7 +29,6 @@
 #include <iostream>
 #include <magic_enum/magic_enum.hpp>
 #include <nlohmann/json.hpp>
-#include <numeric>
 #include <optional>
 #include <print>
 #include <ranges>
@@ -814,7 +813,7 @@ struct CommandLineTui {
     if (target <= 5 * base) {
       return static_cast<int>(5 * base);
     }
-    return std::saturating_cast<int>(10 * base);
+    return saturatingCast<int>(10 * base);
   }
 
   static constexpr std::array<RgbColor, static_cast<std::size_t>(kVariableNumber)> getRgbPalette() {
