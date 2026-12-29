@@ -4,7 +4,7 @@
 
 SubrosaDG is a C++26 high-order discontinuous Galerkin (DG) CFD solver using Eigen, Gmsh, oneTBB, and SYCL.
 
-Inspect the relevant source and CMake files first. Prefer current code over older notes. Read `ARCHITECTURE.md` before cross-module changes or extensions.
+Inspect the relevant source and CMake files first. Prefer current code over older notes. Read `ARCHITECTURE.md` before cross-module changes or extensions, and read `STYLE.md` before refactoring or adding new code.
 
 ## Build environment
 
@@ -28,12 +28,9 @@ Inspect the relevant source and CMake files first. Prefer current code over olde
 
 ## Code conventions
 
-- Match surrounding code and follow `.clang-format`, `.clang-tidy`, and `.editorconfig`. Format only modified files. Do not run the CMake `clang-format` target, which rewrites all files.
-- Preserve include guards and header-style inclusion of `src/` implementation files with a `.cpp` extension.
-- Prefer explicit types. Use `auto` only when the type cannot reasonably be written (e.g., lambdas).
-- Reuse project scalar/index types and host/device abstractions. Preserve matrix dimensions, storage order, and device-copyability.
-- Avoid exceptions and repeated defensive checks in hot loops and device kernels. Validate inputs at setup or I/O boundaries. Use compile-time constraints or debug assertions for internal invariants.
-- Comment non-obvious numerical reasoning and invariants. Document behavior and API changes. Update `ARCHITECTURE.md` when module boundaries, lifecycle, or extension points change.
+- Follow `STYLE.md`, `.clang-format`, `.clang-tidy`, and `.editorconfig`. Format only modified files; do not run the CMake `clang-format` target, which rewrites all files.
+- Preserve include guards, header-style `.cpp` inclusion under `src/`, matrix dimensions/storage order, and device-copyability.
+- Document behavior or API changes and update `ARCHITECTURE.md` when module boundaries, lifecycle, or extension points change.
 
 ## Generated files and change safety
 

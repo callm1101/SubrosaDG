@@ -1,6 +1,6 @@
 # Architecture
 
-See [AGENTS.md](AGENTS.md) for build, validation, and coding conventions. The [development notes](docs/develop-note/develop-note.tex) cover the governing equations and DG discretization.
+See [AGENTS.md](AGENTS.md) for build and validation workflows and [STYLE.md](STYLE.md) for coding and refactoring conventions. The [development notes](docs/develop-note/develop-note.tex) cover the governing equations and DG discretization.
 
 ## 1. Build and Translation Units
 
