@@ -29,10 +29,10 @@ The table lists source file names without the `.cpp` suffix.
 | Module | Responsibilities | Entry points |
 |---|---|---|
 | [Mesh](src/Mesh/) | Basis functions, quadrature, element geometry, affine bucketing, periodic and sliding interfaces | `ReadControl`, `Geometry`, `InterfaceGeometry` |
-| [Solver](src/Solver/) | Physical models, numerical fluxes, DG operators, rotating meshes and time integration | `SimulationControl`, `SolveControl`, `SpatialDiscrete`, `RotatingInterface`, `TimeIntegration` |
+| [Solver](src/Solver/) | Physical models, numerical fluxes, DG operators, gradient reconstruction, rotating meshes and time integration | `SimulationControl`, `SolveControl`, `SpatialDiscrete`, `GradientReconstruction`, `RotatingInterface`, `TimeIntegration` |
 | [View](src/View/) | Templated reporting wrappers, checkpoint serialization, derived fields and VTU assembly | `ViewRuntime`, `CommandLine`, `RawBinary`, `ViewSolver`, `Paraview` |
-| [Runtime](lib/) | Compiled host static library (`subrosa_dg_runtime`) for TUI/JSON reporting, terminal canvas, Zstandard checkpoints and LZ4 VTU output | `CommandLine`, `TerminalCanvas`, `RawBinary`, `Paraview` |
 | [Utils](src/Utils/) | Simulation orchestration, shared types, execution environment, algebraic operators and device abstractions | `SystemControl`, `MatrixDevice`, `TensorOperator`, `MassOperator`, `WorkGroup`, `Transformation` |
+| [Runtime](lib/) | Compiled host static library (`subrosa_dg_runtime`) for TUI/JSON reporting, terminal canvas, Zstandard checkpoints and LZ4 VTU output | `CommandLine`, `TerminalCanvas`, `RawBinary`, `Paraview` |
 
 ## 3. Compile-Time Configuration and Hybrid Meshes
 
@@ -91,10 +91,10 @@ Paired types such as `Mesh`/`MeshDevice`, `Solver`/`SolverDevice`, `TensorOperat
 
 [Transformation.cpp](src/Utils/Transformation.cpp) centralizes layout conversion in `transferToDevice` and `transferToHost`. See the [storage notes](docs/develop-note/sections/12-matrix-formulation-and-variable-storage.tex) for indexing and matrix dimensions.
 
-Both backends fuse base gradient and lifting assembly for BR1 and BR2. BR2 face fluxes and sliding interfaces read precomputed **stabilized** face gradients; [ViewSolver](src/View/ViewSolver.cpp) reconstructs **unstabilized** boundary gradients for post-processing.
+Both backends reconstruct BR1 and BR2 gradients in [GradientReconstruction.cpp](src/Solver/GradientReconstruction.cpp) using the unified mass-inverse path (affine 1D factorization, P >= 3 Recursive Woodbury batched solves with decoupled BR2 face lifting, and dense fallback). BR2 face fluxes and sliding interfaces read precomputed **stabilized** face gradients; [ViewSolver](src/View/ViewSolver.cpp) reconstructs **unstabilized** boundary gradients for post-processing.
 
-- **Tensor-product volume quadrature ([TensorOperator.cpp](src/Utils/TensorOperator.cpp))**: `Quadrangle` and `Hexahedron` volume kernels use sum-factorization via `TensorOperator` / `TensorOperatorDevice`, keeping global arrays in Gmsh node order and permuting at load/store boundaries. On SYCL, `VolumeElementBasisFunctionDataDevice` uploads compact 1D Lagrange tables (`basis_1d_`, `gradient_basis_1d_`) and omits dense transpose/gradient volume basis tables.
-- **Mass-matrix inversion ([MassOperator.cpp](src/Utils/MassOperator.cpp))**: Affine tensor-product buckets apply the 1D factorized reference mass inverse (`mass_matrix_inverse_1d_`); P >= 3 non-affine tensor-product buckets apply packed Recursive Woodbury factors (`RecursiveWoodburyLayout`); other elements use dense `local_mass_matrix_inverse_`.
+- **Tensor-product volume quadrature ([TensorOperator.cpp](src/Utils/TensorOperator.cpp))**: `Quadrangle` and `Hexahedron` volume kernels use sum-factorization via `TensorOperator` / `TensorOperatorDevice`, keeping global arrays in Gmsh node order and permuting at load/store boundaries. On SYCL, `VolumeElementBasisFunctionDataDevice` uploads compact 1D Lagrange and reference operator tables and omits all four dense volume basis tables.
+- **Mass-matrix inversion and residuals ([MassOperator.cpp](src/Utils/MassOperator.cpp), [TimeIntegration.cpp](src/Solver/TimeIntegration.cpp))**: Affine tensor-product buckets apply the 1D factorized reference mass inverse (`mass_matrix_inverse_1d_`); P >= 3 non-affine tensor-product buckets (`UsesRecursiveWoodburyMassInverse`) omit `local_mass_matrix_inverse_` entirely and store packed Recursive Woodbury factors (`RecursiveWoodburyLayout`) plus, exclusively for `IsNS && ViscousFluxEnum::BR2`, packed face lifting operators (`recursive_woodbury_face_operator_`); remaining elements retain dense `local_mass_matrix_inverse_` sized to `non_affine_number_`. `computeMeanAbsoluteResidual` reuses the unified mass-inverse path, evaluates tensor-product elements via 1D contractions, and performs deterministic two-stage partial-sum reduction on SYCL devices.
 
 ### Execution and Synchronization
 
@@ -108,7 +108,7 @@ Keep host and device behavior consistent unless the change explicitly targets on
 | Extension | Primary files | Checks |
 |---|---|---|
 | Convective flux | `ConvectiveFlux` | Include ALE mesh velocity terms. |
-| Viscous flux | `ViscousFlux`, `SolveControl`, `SpatialDiscrete`, `TimeIntegration`, `ViewSolver` | Check gradient fluxes, lifting, storage and post-processing view gradients. |
+| Viscous flux | `ViscousFlux`, `SolveControl`, `SpatialDiscrete`, `GradientReconstruction`, `TimeIntegration`, `ViewSolver` | Check gradient fluxes, lifting, storage and post-processing view gradients. |
 | Boundary condition | `Concept`, `BoundaryCondition`, `Element`, `ViewSolver` | Add implementations and dispatch. Check `isWall`, topology and force integration. |
 | Physical, EOS or transport model | `PhysicalModel` | Preserve device math dispatch and document required `PhysicalModelData` constants. |
 | Source term | `SourceTerm`, `SystemControl`, `SpatialDiscrete` | Add specializations, expose `setSourceTerm` and connect volume kernels. |

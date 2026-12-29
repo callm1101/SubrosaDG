@@ -352,25 +352,14 @@ AdjacencyElementViewSolver<AdjacencyElementTrait, SimulationControl>::computeAdj
   if constexpr (IsNS<SimulationControl::kEquationModel> && SimulationControl::kViscousFlux == ViscousFluxEnum::BR2) {
     const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh =
         mesh.*Mesh<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
-    const Eigen::Map<const Eigen::Vector<Isize, AdjacencyElementTrait::kAllNodeNumber>> node_index(
-        VolumeElementTrait::kPerAdjacencyNodeIndex.data() + node_start);
-    const Eigen::Matrix<Real, VolumeElementTrait::kBasisFunctionNumber, VolumeElementTrait::kBasisFunctionNumber>&
-        mass_inverse = volume_element_mesh.local_mass_matrix_inverse_(parent.index_);
-    Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
-                  AdjacencyElementTrait::kAllNodeNumber>
-        projection;
     static_for<VolumeElementTrait::kAdjacencyNumber>([&]<Usize I> {
       if constexpr (VolumeElementTrait::kPerAdjacencyNodeNumber[I] == AdjacencyElementTrait::kAllNodeNumber) {
         if (std::cmp_equal(I, parent.adjacency_sequence_)) {
-          volume_element_solver.template computeAdjacencyGradientFaceProjection<I>(volume_element_mesh, parent.index_,
-                                                                                   projection);
+          volume_element_solver.template computeBR2BoundaryFaceGradient<I>(volume_element_mesh, parent.index_,
+                                                                           all_conserved_variable_gradient);
         }
       }
     });
-    all_conserved_variable_gradient.noalias() =
-        volume_element_solver.variable_volume_gradient_residual_(parent.index_) *
-            mass_inverse(Eigen::placeholders::all, node_index) +
-        projection * mass_inverse(node_index, node_index);
   }
   this->view_variable_(element_local_index).convertComputationalFromConserved(all_conserved_variable);
   this->view_variable_(element_local_index)

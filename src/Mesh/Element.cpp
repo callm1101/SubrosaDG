@@ -728,8 +728,8 @@ inline void VolumeElementMesh<VolumeElementTrait>::alignBucketsToAoSoA(
 
 template <typename VolumeElementTrait>
 inline void VolumeElementMesh<VolumeElementTrait>::getVolumeElementMesh(
-    const Eigen::Matrix<Real, VolumeElementTrait::kDimension, Eigen::Dynamic>& node_coordinate,
-    MeshPhysical& physical) {
+    const Eigen::Matrix<Real, VolumeElementTrait::kDimension, Eigen::Dynamic>& node_coordinate, MeshPhysical& physical,
+    const bool build_recursive_woodbury_face_operator) {
   std::vector<std::size_t> element_tags;
   std::vector<std::size_t> node_tags;
   gmsh::model::mesh::getElementsByType(VolumeElementTrait::kGmshTypeNumber, element_tags, node_tags);
@@ -740,7 +740,6 @@ inline void VolumeElementMesh<VolumeElementTrait>::getVolumeElementMesh(
   }
   this->node_coordinate_.resize(this->number_);
   this->quadrature_node_coordinate_.resize(this->number_);
-  this->local_mass_matrix_inverse_.resize(this->number_);
   std::array<std::vector<std::size_t>, 4> bucket_indices;
   std::vector<std::size_t>& static_affine_index = bucket_indices[0];
   std::vector<std::size_t>& static_non_affine_index = bucket_indices[1];
@@ -792,6 +791,9 @@ inline void VolumeElementMesh<VolumeElementTrait>::getVolumeElementMesh(
   this->jacobian_determinant_multiply_weight_.resize(this->non_affine_number_);
   this->jacobian_transpose_inverse_multiply_determinant_and_weight_.resize(this->non_affine_number_);
   this->jacobian_transpose_inverse_multiply_determinant_and_weight_initial_.resize(this->rotate_non_affine_number_);
+  if constexpr (!UsesRecursiveWoodburyMassInverse<VolumeElementTrait>) {
+    this->local_mass_matrix_inverse_.resize(this->non_affine_number_);
+  }
   if constexpr (SupportsAffineGeometry<VolumeElementTrait>) {
     this->affine_jacobian_cofactor_.resize(this->affine_number_);
     this->affine_jacobian_determinant_.resize(this->affine_number_);
@@ -819,7 +821,7 @@ inline void VolumeElementMesh<VolumeElementTrait>::getVolumeElementMesh(
   }
   this->computeVolumeElementQuadratureNodeCoordinate();
   this->computeVolumeElementJacobian();
-  this->computeVolumeElementLocalMassMatrixInverse();
+  this->computeVolumeElementLocalMassMatrixInverse(build_recursive_woodbury_face_operator);
 }
 
 template <typename AdjacencyElementTrait>

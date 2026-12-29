@@ -386,7 +386,12 @@ struct VolumeElementBucketLayout {
 };
 
 template <typename VolumeElementTrait>
-struct VolumeElementMassData {};
+struct VolumeElementMassData {
+  // Dense per-element mass matrix inverse for non-Recursive-Woodbury element types, sized by non_affine_number_.
+  Eigen::Array<Eigen::Matrix<Real, VolumeElementTrait::kBasisFunctionNumber, VolumeElementTrait::kBasisFunctionNumber>,
+               Eigen::Dynamic, 1>
+      local_mass_matrix_inverse_;
+};
 
 template <typename VolumeElementTrait>
   requires UsesRecursiveWoodburyMassInverse<VolumeElementTrait>
@@ -394,21 +399,34 @@ struct VolumeElementMassData<VolumeElementTrait> {
   // Packed lower-triangular Recursive Woodbury factors for non-affine elements, sized by non_affine_number_.
   Eigen::Array<Eigen::Vector<Real, RecursiveWoodburyLayout<VolumeElementTrait>::kBaseScalars>, Eigen::Dynamic, 1>
       recursive_woodbury_factor_;
+  // Packed lower-triangular face lifting operators H_f = E_f^T M_Q^{-1} E_f for non-affine elements;
+  // populated only for NS BR2 meshes (empty for Euler and BR1).
+  Eigen::Array<Eigen::Vector<Real, RecursiveWoodburyLayout<VolumeElementTrait>::kFaceOperatorScalars>, Eigen::Dynamic,
+               1>
+      recursive_woodbury_face_operator_;
 };
 
 #ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait>
 struct VolumeElementMassDataDevice {
-  void transferMassDataToDevice([[maybe_unused]] const VolumeElementMassData<VolumeElementTrait>& mass_data) {}
+  Device::Array<Real, VolumeElementTrait::kBasisFunctionNumber, VolumeElementTrait::kBasisFunctionNumber>
+      local_mass_matrix_inverse_;
+
+  void transferMassDataToDevice(const VolumeElementMassData<VolumeElementTrait>& mass_data) {
+    Utils::transferToDevice(mass_data.local_mass_matrix_inverse_, this->local_mass_matrix_inverse_);
+  }
 };
 
 template <typename VolumeElementTrait>
   requires UsesRecursiveWoodburyMassInverse<VolumeElementTrait>
 struct VolumeElementMassDataDevice<VolumeElementTrait> {
   Device::Array<Real, RecursiveWoodburyLayout<VolumeElementTrait>::kBaseScalars> recursive_woodbury_factor_;
+  Device::Array<Real, RecursiveWoodburyLayout<VolumeElementTrait>::kFaceOperatorScalars>
+      recursive_woodbury_face_operator_;
 
   void transferMassDataToDevice(const VolumeElementMassData<VolumeElementTrait>& mass_data) {
     Utils::transferToDevice(mass_data.recursive_woodbury_factor_, this->recursive_woodbury_factor_);
+    Utils::transferToDevice(mass_data.recursive_woodbury_face_operator_, this->recursive_woodbury_face_operator_);
   }
 };
 #endif  // SUBROSA_DG_GPU
@@ -429,10 +447,6 @@ struct VolumeElementMesh : ElementMesh<VolumeElementTrait>,
   Eigen::Array<Eigen::Matrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kQuadratureNumber>,
                Eigen::Dynamic, 1>
       quadrature_node_coordinate_;
-  // Transitionally retained at full number_ in F2.1 for BR1/BR2, ViewSolver, and MeanAbsoluteResidual until F2.2/F2.3.
-  Eigen::Array<Eigen::Matrix<Real, VolumeElementTrait::kBasisFunctionNumber, VolumeElementTrait::kBasisFunctionNumber>,
-               Eigen::Dynamic, 1>
-      local_mass_matrix_inverse_;
   // Sized by non_affine_number_ when SupportsAffineGeometry, otherwise number_.
   Eigen::Array<Eigen::Matrix<Real, VolumeElementTrait::kDimension,
                              VolumeElementTrait::kDimension * VolumeElementTrait::kQuadratureNumber>,
@@ -484,7 +498,7 @@ struct VolumeElementMesh : ElementMesh<VolumeElementTrait>,
 
   inline void getVolumeElementMesh(
       const Eigen::Matrix<Real, VolumeElementTrait::kDimension, Eigen::Dynamic>& node_coordinate,
-      MeshPhysical& physical);
+      MeshPhysical& physical, /*const*/ bool build_recursive_woodbury_face_operator = false);
 
   inline void computeVolumeElementQuadratureNodeCoordinate();
 
@@ -494,7 +508,8 @@ struct VolumeElementMesh : ElementMesh<VolumeElementTrait>,
   inline void rotateVolumeElementGeometry(
       const Eigen::Matrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>& rotation_matrix);
 
-  inline void computeVolumeElementLocalMassMatrixInverse();
+  inline void computeVolumeElementLocalMassMatrixInverse(
+      /*const*/ bool build_recursive_woodbury_face_operator = false);
 };
 
 #ifdef SUBROSA_DG_GPU
@@ -507,8 +522,6 @@ struct VolumeElementMeshDevice : ElementMeshDevice<VolumeElementTrait>,
   Isize static_number_{0};
   Isize rotate_number_{0};
 
-  Device::Array<Real, VolumeElementTrait::kBasisFunctionNumber, VolumeElementTrait::kBasisFunctionNumber>
-      local_mass_matrix_inverse_;
   Device::Array<Real, VolumeElementTrait::kDimension,
                 VolumeElementTrait::kDimension * VolumeElementTrait::kQuadratureNumber>
       jacobian_transpose_inverse_multiply_determinant_and_weight_;
@@ -563,7 +576,6 @@ struct VolumeElementMeshDevice : ElementMeshDevice<VolumeElementTrait>,
         static_cast<const VolumeElementAffineGeometryData<VolumeElementTrait>&>(volume_element_mesh));
     this->VolumeElementMassDataDevice<VolumeElementTrait>::transferMassDataToDevice(
         static_cast<const VolumeElementMassData<VolumeElementTrait>&>(volume_element_mesh));
-    Utils::transferToDevice(volume_element_mesh.local_mass_matrix_inverse_, this->local_mass_matrix_inverse_);
     Utils::transferToDevice(volume_element_mesh.jacobian_transpose_inverse_multiply_determinant_and_weight_,
                             this->jacobian_transpose_inverse_multiply_determinant_and_weight_);
     Utils::transferToDevice(volume_element_mesh.adjacency_normal_vector_, this->adjacency_normal_vector_);
@@ -1060,9 +1072,12 @@ struct Mesh : MeshData<SimulationControl> {
                        [[maybe_unused]] const Eigen::Vector<Real, 3>& rotation_axis) {
     this->volume_element_number_ = 0;
     this->dof_number_ = 0;
+    constexpr bool kBuildRecursiveWoodburyFaceOperator =
+        IsNS<SimulationControl::kEquationModel> && (SimulationControl::kViscousFlux == ViscousFluxEnum::BR2);
     forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
       VolumeElementMesh<VolumeElementTrait>& volume_element_mesh = this->*getVolumeElement<VolumeElementTrait>();
-      volume_element_mesh.getVolumeElementMesh(this->node_coordinate_, this->physical_);
+      volume_element_mesh.getVolumeElementMesh(this->node_coordinate_, this->physical_,
+                                               kBuildRecursiveWoodburyFaceOperator);
       this->volume_element_number_ += volume_element_mesh.number_;
       this->dof_number_ += volume_element_mesh.number_ * VolumeElementTrait::kBasisFunctionNumber;
     });

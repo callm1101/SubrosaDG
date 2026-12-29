@@ -417,35 +417,12 @@ inline void VolumeElementMeshDevice<VolumeElementTrait>::rotateVolumeElementGeom
 #endif  // SUBROSA_DG_GPU
 
 template <typename VolumeElementTrait>
-inline void VolumeElementMesh<VolumeElementTrait>::computeVolumeElementLocalMassMatrixInverse() {
-  [[maybe_unused]] Eigen::Matrix<Real, VolumeElementTrait::kBasisFunctionNumber,
-                                 VolumeElementTrait::kBasisFunctionNumber> reference_mass_matrix_inverse;
-  if constexpr (SupportsAffineGeometry<VolumeElementTrait>) {
-    if (this->affine_number_ > 0) {
-      MassOperator<VolumeElementTrait>::buildReferenceMassMatrixInverseGmsh(this->mass_matrix_inverse_1d_double_,
-                                                                            reference_mass_matrix_inverse);
-    }
-  }
-  tbb::parallel_for(tbb::blocked_range<Isize>(0, this->number_), [&](const tbb::blocked_range<Isize>& range) -> void {
-    for (Isize i = range.begin(); i != range.end(); i++) {
-      if constexpr (SupportsAffineGeometry<VolumeElementTrait>) {
-        if (this->isAffineElement(i)) {
-          this->local_mass_matrix_inverse_(i).noalias() =
-              this->affine_inverse_jacobian_determinant_(this->getAffineIndex(i)) * reference_mass_matrix_inverse;
-          continue;
-        }
-      }
-      const Isize non_affine_index = SupportsAffineGeometry<VolumeElementTrait> ? this->getNonAffineIndex(i) : i;
-      this->local_mass_matrix_inverse_(i).noalias() =
-          (this->nodal_basis_function_.transpose() *
-           (this->nodal_basis_function_.array().colwise() *
-            this->jacobian_determinant_multiply_weight_(non_affine_index).array())
-               .matrix())
-              .inverse();
-    }
-  });
+inline void VolumeElementMesh<VolumeElementTrait>::computeVolumeElementLocalMassMatrixInverse(
+    [[maybe_unused]] const bool build_recursive_woodbury_face_operator) {
   if constexpr (UsesRecursiveWoodburyMassInverse<VolumeElementTrait>) {
     this->recursive_woodbury_factor_.resize(this->non_affine_number_);
+    this->recursive_woodbury_face_operator_.resize(build_recursive_woodbury_face_operator ? this->non_affine_number_
+                                                                                          : 0);
     if (this->non_affine_number_ == 0) {
       return;
     }
@@ -456,11 +433,20 @@ inline void VolumeElementMesh<VolumeElementTrait>::computeVolumeElementLocalMass
             const Eigen::Vector<double, VolumeElementTrait::kQuadratureNumber>
                 jacobian_determinant_multiply_weight_double =
                     this->jacobian_determinant_multiply_weight_(i).template cast<double>();
-            const bool cholesky_succeeded = MassOperator<VolumeElementTrait>::setupRecursiveWoodburyBase(
-                jacobian_determinant_multiply_weight_double, this->basis_1d_double_,
-                this->recursive_woodbury_keep_quadrature_index_, this->recursive_woodbury_extra_interpolation_weight_,
-                this->recursive_woodbury_factor_(i));
-            if (!cholesky_succeeded) [[unlikely]] {
+            Eigen::Vector<double, RecursiveWoodburyLayout<VolumeElementTrait>::kBaseScalars> packed_base_double;
+            const bool cholesky_succeeded =
+                MassOperator<VolumeElementTrait>::template setupRecursiveWoodburyBase<double>(
+                    jacobian_determinant_multiply_weight_double, this->basis_1d_double_,
+                    this->recursive_woodbury_keep_quadrature_index_,
+                    this->recursive_woodbury_extra_interpolation_weight_, packed_base_double);
+            if (cholesky_succeeded) {
+              this->recursive_woodbury_factor_(i) = packed_base_double.template cast<Real>();
+              if (build_recursive_woodbury_face_operator) {
+                MassOperator<VolumeElementTrait>::setupRecursiveWoodburyFaceOperators(
+                    packed_base_double, this->recursive_woodbury_transform_1d_double_,
+                    this->recursive_woodbury_face_operator_(i));
+              }
+            } else [[unlikely]] {
               Isize expected = -1;
               first_failed_non_affine_index.compare_exchange_strong(expected, i);
             }
@@ -475,6 +461,17 @@ inline void VolumeElementMesh<VolumeElementTrait>::computeVolumeElementLocalMass
           "Recursive Woodbury Cholesky factorization failed for {} element {} (non-affine index {}, min weight {}).",
           magic_enum::enum_name(VolumeElementTrait::kElementType), element_index, failed_non_affine_index, min_weight));
     }
+  } else {
+    tbb::parallel_for(
+        tbb::blocked_range<Isize>(0, this->non_affine_number_), [&](const tbb::blocked_range<Isize>& range) -> void {
+          for (Isize i = range.begin(); i != range.end(); i++) {
+            this->local_mass_matrix_inverse_(i).noalias() =
+                (this->nodal_basis_function_.transpose() * (this->nodal_basis_function_.array().colwise() *
+                                                            this->jacobian_determinant_multiply_weight_(i).array())
+                                                               .matrix())
+                    .inverse();
+          }
+        });
   }
 }
 

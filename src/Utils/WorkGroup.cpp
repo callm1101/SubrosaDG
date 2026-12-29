@@ -17,14 +17,13 @@
 #include <algorithm>
 #include <bit>
 #include <cstddef>
+#include <sycl/sub_group.hpp>
 #include <sycl/sycl.hpp>
 
 #include "Cmake.cpp"
 #include "Utils/Concept.cpp"
 #include "Utils/MatrixDevice.cpp"
 #endif  // SUBROSA_DG_GPU
-
-#include <sycl/sub_group.hpp>
 
 #include "Utils/BasicDataType.cpp"
 
@@ -81,6 +80,14 @@ struct ElementWorkItem {
         valid_element_(valid_element) {}
 
   [[nodiscard]] [[gnu::always_inline]] Isize localId() const { return static_cast<Isize>(this->item_.get_local_id(0)); }
+
+  [[nodiscard]] [[gnu::always_inline]] Isize groupId() const {
+    return static_cast<Isize>(this->item_.get_group_linear_id());
+  }
+
+  [[nodiscard]] [[gnu::always_inline]] Isize groupElementBase() const {
+    return static_cast<Isize>(this->item_.get_group_linear_id()) * ElementBlock;
+  }
 
   [[nodiscard]] [[gnu::always_inline]] Isize bucketIndex(const ElementBucketRange bucket) const {
     return this->element_index_ - bucket.global_offset_ + bucket.bucket_offset_;
@@ -253,9 +260,9 @@ struct SharedBasis1d {
   void load(const ElementWorkItem<ElementBlock, ThreadPerElement>& work_item,
             const DenseMatrixView<const ScalarType, QuadratureNumber1d, NodeNumber1d> basis_1d,
             const DenseMatrixView<const ScalarType, QuadratureNumber1d, NodeNumber1d> gradient_basis_1d) const {
-    constexpr Isize kGroupSize{ElementBlock * ThreadPerElement};
-    const Isize local_id = static_cast<Isize>(work_item.item_.get_local_id(0));
-    for (Isize entry_index = local_id; entry_index < kTableSize; entry_index += kGroupSize) {
+    const Isize local_id = work_item.localId();
+    for (Isize entry_index = local_id; entry_index < kTableSize;
+         entry_index += ElementWorkItem<ElementBlock, ThreadPerElement>::kWorkGroupSize) {
       const Isize quadrature_index = entry_index / kNodeNumber1d;
       const Isize node_index = entry_index % kNodeNumber1d;
       this->buffer_[this->base_offset_ + static_cast<Usize>(entry_index)] = basis_1d(quadrature_index, node_index);
@@ -274,36 +281,36 @@ struct SharedBasis1d {
   }
 };
 
-// Group-shared 1D square reference operator matrix (shared across all elements in ElementBlock).
-template <typename ScalarType, int Dimension1d>
-struct SharedSquareMatrix {
+// Group-shared dense operator or lookup table (shared across all elements in ElementBlock).
+template <typename ScalarType, int RowCount, int ColCount = 1>
+struct SharedDenseMatrix {
   using Scalar = ScalarType;
-  static constexpr int kDimension1d{Dimension1d};
-  static constexpr int kTableSize{Dimension1d * Dimension1d};
+  static constexpr int kRowCount{RowCount};
+  static constexpr int kColCount{ColCount};
+  static constexpr int kTableSize{RowCount * ColCount};
   static constexpr Usize kBufferSize{static_cast<Usize>(kTableSize)};
   static constexpr Usize kBufferBytes{kBufferSize * sizeof(ScalarType)};
 
   const sycl::local_accessor<ScalarType, 1>& buffer_;
   const Usize base_offset_{0};
 
-  SharedSquareMatrix(const sycl::local_accessor<ScalarType, 1>& buffer, const Usize base_offset = 0)
+  SharedDenseMatrix(const sycl::local_accessor<ScalarType, 1>& buffer, const Usize base_offset = 0)
       : buffer_(buffer), base_offset_(base_offset) {}
 
   // Strided collaborative load covers kTableSize > kWorkGroupSize (e.g., 2D P5 n=6 on a 32-thread warp).
   // Caller must execute work_item.barrier() before reading.
   template <typename WorkItemType>
-  [[gnu::always_inline]] void load(
-      const WorkItemType& work_item,
-      const DenseMatrixView<const ScalarType, Dimension1d, Dimension1d> operator_matrix) const {
+  [[gnu::always_inline]] void load(const WorkItemType& work_item,
+                                   const DenseMatrixView<const ScalarType, RowCount, ColCount> table_view) const {
     const Isize local_id = work_item.localId();
     for (Isize entry_index = local_id; entry_index < kTableSize; entry_index += WorkItemType::kWorkGroupSize) {
       this->buffer_[this->base_offset_ + static_cast<Usize>(entry_index)] =
-          operator_matrix(entry_index / kDimension1d, entry_index % kDimension1d);
+          table_view(entry_index / kColCount, entry_index % kColCount);
     }
   }
 
-  [[nodiscard]] [[gnu::always_inline]] ScalarType operator()(const Isize row, const Isize col) const {
-    return this->buffer_[this->base_offset_ + static_cast<Usize>(row * kDimension1d + col)];
+  [[nodiscard]] [[gnu::always_inline]] ScalarType operator()(const Isize row, const Isize col = 0) const {
+    return this->buffer_[this->base_offset_ + static_cast<Usize>(row * kColCount + col)];
   }
 };
 
@@ -372,11 +379,10 @@ struct SharedFaceStaging {
                   makeStaticAssertMessage(
                       "SharedFaceStaging::load requires power-of-two warp-aligned ThreadPerElement (>= 32, got ",
                       ThreadPerElement, ")."));
-    const Isize local_id = static_cast<Isize>(work_item.item_.get_local_id(0));
+    const Isize local_id = work_item.localId();
     const Isize load_local_element = local_id / ThreadPerElement;
     const Isize load_lane = local_id % ThreadPerElement;
-    const Isize local_bucket_index =
-        static_cast<Isize>(work_item.item_.get_group_linear_id()) * ElementBlock + load_local_element;
+    const Isize local_bucket_index = work_item.groupElementBase() + load_local_element;
     if (local_bucket_index < bucket.count_) {
       const ScalarType* face_data = face_array.faceData(bucket.global_offset_ + local_bucket_index, face_index);
       const Usize destination_base = this->elementOffset(load_local_element) + static_cast<Usize>(destination_offset);
@@ -393,6 +399,34 @@ struct SharedFaceStaging {
             const Isize face_index, const Isize quadrature_number, const Isize destination_offset) const {
     this->load(work_item, ElementBucketRange{.global_offset_ = 0, .bucket_offset_ = 0, .count_ = element_number},
                face_array, face_index, quadrature_number, destination_offset);
+  }
+
+  template <typename VolumeElementTrait, int FirstComponentCount, int SecondComponentCount, int ThreadPerElement>
+  [[gnu::always_inline]] void loadPair(
+      const ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const ElementBucketRange bucket,
+      const FaceContiguousArrayView<const ScalarType, VolumeElementTrait, FirstComponentCount> first_array,
+      const FaceContiguousArrayView<const ScalarType, VolumeElementTrait, SecondComponentCount> second_array,
+      const Isize face_index, const Isize quadrature_number, const Isize second_destination_offset) const {
+    const Isize group_element_base = work_item.groupElementBase();
+    const Isize local_id = work_item.localId();
+    const Isize valid_elements =
+        (group_element_base + ElementBlock <= bucket.count_) ? ElementBlock : (bucket.count_ - group_element_base);
+    const Isize first_scalars = FirstComponentCount * quadrature_number;
+    const Isize total_per_element = (FirstComponentCount + SecondComponentCount) * quadrature_number;
+    for (Isize entry_index = local_id; entry_index < valid_elements * total_per_element;
+         entry_index += ElementWorkItem<ElementBlock, ThreadPerElement>::kWorkGroupSize) {
+      const Isize load_local_element = entry_index / total_per_element;
+      const Isize offset = entry_index % total_per_element;
+      const Isize global_element = bucket.global_offset_ + group_element_base + load_local_element;
+      if (offset < first_scalars) {
+        this->buffer_[this->elementOffset(load_local_element) + static_cast<Usize>(offset)] =
+            first_array.faceData(global_element, face_index)[offset];
+      } else {
+        this->buffer_[this->elementOffset(load_local_element) +
+                      static_cast<Usize>(second_destination_offset + offset - first_scalars)] =
+            second_array.faceData(global_element, face_index)[offset - first_scalars];
+      }
+    }
   }
 };
 
@@ -495,6 +529,12 @@ struct RecursiveWoodburyWorkItem {
         valid_lane_(this->active_plane_ && (this->group_element_base_ + this->local_element_ < bucket.count_)) {}
 
   [[nodiscard]] [[gnu::always_inline]] Isize localId() const { return this->local_id_; }
+
+  [[nodiscard]] [[gnu::always_inline]] Isize groupId() const {
+    return static_cast<Isize>(this->item_.get_group_linear_id());
+  }
+
+  [[nodiscard]] [[gnu::always_inline]] Isize groupElementBase() const { return this->group_element_base_; }
 
   [[nodiscard]] [[gnu::always_inline]] Isize bucketIndex(const ElementBucketRange bucket) const {
     return this->element_index_ - bucket.global_offset_ + bucket.bucket_offset_;

@@ -255,12 +255,15 @@ inline void Solver<SimulationControl>::initializeBasisFunctionCoefficient(const 
 #ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 inline void SolverDevice<SimulationControl>::transferSolverToDevice(const Solver<SimulationControl>& solver) {
+  Isize max_partial_count = 0;
   forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
     VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>& volume_element_solver_device =
         this->*getVolumeElement<VolumeElementTrait>();
     const VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver =
         solver.*Solver<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
     volume_element_solver_device.transferVolumeElementSolverToDevice(volume_element_solver);
+    // Up to three buckets (Static-Affine, Non-Affine, Rotate-Affine) each padded to kAoSoABlockSize.
+    max_partial_count += (volume_element_solver.number_ + Device::kAoSoABlockSize - 1) / Device::kAoSoABlockSize + 2;
   });
   forEachAdjacencyElementType<SimulationControl>([&]<typename AdjacencyElementTrait>() -> void {
     AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>& adjacency_element_solver_device =
@@ -275,6 +278,7 @@ inline void SolverDevice<SimulationControl>::transferSolverToDevice(const Solver
   this->rotation_angular_velocity_ = solver.rotation_angular_velocity_;
   Utils::transferToDevice(solver.rotation_matrix_, this->rotation_matrix_);
   this->residual_.allocate();
+  this->residual_partial_buffer_.resize(max_partial_count);
 }
 #endif  // SUBROSA_DG_GPU
 

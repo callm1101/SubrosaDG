@@ -267,11 +267,30 @@ struct VolumeElementSolver : VolumeElementSolverData<VolumeElementTrait, Simulat
       Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber, VolumeElementTrait::kBasisFunctionNumber>&
           residual);
 
+  [[nodiscard]] static inline Real getBR2StabilizationFactor(
+      [[maybe_unused]] const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh,
+      [[maybe_unused]] /*const*/ Isize element_index, [[maybe_unused]] /*const*/ Isize face_index);
+
+  template <Usize FaceIndex>
+  static inline void applyBR2FaceOperator(
+      const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh, /*const*/ Isize element_index,
+      const Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+                          VolumeElementTrait::kPerAdjacencyNodeNumber[FaceIndex]>& face_projection,
+      Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+                    VolumeElementTrait::kPerAdjacencyNodeNumber[FaceIndex]>& face_lift)
+    requires(SupportsAffineGeometry<VolumeElementTrait> || UsesRecursiveWoodburyMassInverse<VolumeElementTrait>);
+
   template <Usize FaceIndex>
   inline void computeAdjacencyGradientFaceProjection(
       const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh, /*const*/ Isize element_index,
       Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
                     VolumeElementTrait::kPerAdjacencyNodeNumber[FaceIndex]>& projection) const;
+
+  template <Usize FaceIndex>
+  inline void computeBR2BoundaryFaceGradient(
+      const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh, /*const*/ Isize element_index,
+      Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+                    VolumeElementTrait::kPerAdjacencyNodeNumber[FaceIndex]>& boundary_gradient) const;
 
   template <int Rows>
   static inline void applyVolumeElementMassInverse(
@@ -386,10 +405,10 @@ struct VolumeElementSolverDevice : VolumeElementSolverDataDevice<VolumeElementTr
       Device::SharedMatrix<Real, BatchSize, VolumeElementTrait::kBasisFunctionNumber, ElementBlock>& shared_residual,
       /*const*/ Isize component_offset = 0);
 
-  template <bool AccumulateToVolume, bool StageFace, int BatchSize, int SharedCols, int ElementBlock,
+  template <bool AccumulateToVolume, bool ToTensorLex, bool StageFace, int BatchSize, int SharedCols, int ElementBlock,
             int ThreadPerElement>
-  static inline void projectRank1FaceGradientToShared(
-      const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, /*const*/ Isize element_number,
+  [[gnu::always_inline]] static inline void projectRank1FaceGradientToShared(
+      const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, ElementBucketRange bucket,
       Device::DenseVectorView<const Real, VolumeElementTrait::kAllAdjacencyBasisValueNumber>
           nodal_adjacency_basis_function,
       Device::FaceContiguousArrayView<const Real, VolumeElementTrait, SimulationControl::kConservedVariableNumber>
@@ -417,29 +436,92 @@ struct VolumeElementSolverDevice : VolumeElementSolverDataDevice<VolumeElementTr
   template <bool StoreResidual>
   inline void updateDenseVolumeElementBasisFunctionCoefficient(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
-      const TimeIntegration<SimulationControl>& time_integration, /*const*/ int rk_step, ElementBucketRange bucket);
-
-  template <int Rows>
-  static inline void applyVolumeElementMassInverse(
-      const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh, /*const*/ Isize element_index,
-      const Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& rhs,
-      Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& solution);
+      const TimeIntegration<SimulationControl>& time_integration, /*const*/ int rk_step, ElementBucketRange bucket)
+    requires(!UsesRecursiveWoodburyMassInverse<VolumeElementTrait>);
 
   inline void updateVolumeElementBasisFunctionCoefficient(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
       const TimeIntegration<SimulationControl>& time_integration, /*const*/ int rk_step,
       /*const*/ bool store_residual = true);
 
-  inline void updateVolumeElementBR1Gradient(const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh);
+  [[nodiscard]] [[gnu::always_inline]] static inline Real getBR2StabilizationFactor(
+      [[maybe_unused]] Device::ArrayView<const std::uint8_t, VolumeElementTrait::kAdjacencyNumber>
+          br2_face_multiplier_array,
+      [[maybe_unused]] /*const*/ Isize element_index, [[maybe_unused]] /*const*/ Isize face_index);
 
-  inline void updateVolumeElementBR2Gradient(const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh);
+  template <int NodesPerThread, int ElementBlock, int ThreadPerElement>
+  [[gnu::always_inline]] static inline void accumulateFaceProjectionToThreadResidual(
+      const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, /*const*/ Isize face_index,
+      const Device::SharedMatrix<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+                                 VolumeElementTrait::kMaxAdjacencyNodeNumber, ElementBlock>& shared_face_projection,
+      Device::StaticMatrix<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+                           NodesPerThread>& face_residual_sum);
+
+  template <int NodesPerThread, int ElementBlock, int ThreadPerElement>
+  [[gnu::always_inline]] static inline void writeVolumePlusFaceResidual(
+      const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item,
+      Device::ArrayView<const Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+                        VolumeElementTrait::kBasisFunctionNumber>
+          variable_volume_gradient_residual_array,
+      const Device::StaticMatrix<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+                                 NodesPerThread>& face_residual_sum,
+      Device::ArrayView<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+                        VolumeElementTrait::kBasisFunctionNumber>
+          variable_gradient_basis_function_coefficient_array);
+
+  inline void updateAffineVolumeElementBR1Gradient(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
+    requires SupportsAffineGeometry<VolumeElementTrait>;
+
+  inline void updateAffineVolumeElementBR2Gradient(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
+    requires SupportsAffineGeometry<VolumeElementTrait>;
+
+  inline void assembleRecursiveWoodburyVolumeElementBR1GradientResidual(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
+    requires UsesRecursiveWoodburyMassInverse<VolumeElementTrait>;
+
+  inline void assembleRecursiveWoodburyVolumeElementBR2FaceGradient(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
+    requires UsesRecursiveWoodburyMassInverse<VolumeElementTrait>;
+
+  template <bool ReadFromGradientOutput>
+  inline void solveRecursiveWoodburyVolumeElementGradientBatch(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
+    requires UsesRecursiveWoodburyMassInverse<VolumeElementTrait>;
+
+  inline void updateDenseVolumeElementBR1Gradient(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
+    requires(!UsesRecursiveWoodburyMassInverse<VolumeElementTrait>);
+
+  inline void updateDenseVolumeElementBR2Gradient(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
+    requires(!UsesRecursiveWoodburyMassInverse<VolumeElementTrait>);
 
   inline void updateVolumeElementGradientBasisFunctionCoefficient(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh);
 
+  inline void computeAffineVolumeElementMeanAbsoluteResidual(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
+      Device::Array<Real, SimulationControl::kConservedVariableNumber>& residual_partial_buffer, Isize& partial_offset,
+      ElementBucketRange bucket)
+    requires SupportsAffineGeometry<VolumeElementTrait>;
+
+  inline void computeRecursiveWoodburyVolumeElementMeanAbsoluteResidual(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
+      Device::Array<Real, SimulationControl::kConservedVariableNumber>& residual_partial_buffer, Isize& partial_offset,
+      ElementBucketRange bucket)
+    requires UsesRecursiveWoodburyMassInverse<VolumeElementTrait>;
+
+  inline void computeDenseVolumeElementMeanAbsoluteResidual(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
+      Device::Array<Real, SimulationControl::kConservedVariableNumber>& residual_partial_buffer, Isize& partial_offset,
+      ElementBucketRange bucket)
+    requires(!UsesRecursiveWoodburyMassInverse<VolumeElementTrait>);
+
   inline void computeVolumeElementMeanAbsoluteResidual(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
-      Device::Vector<Real, SimulationControl::kConservedVariableNumber>& residual);
+      Device::Array<Real, SimulationControl::kConservedVariableNumber>& residual_partial_buffer, Isize& partial_offset);
 
   inline void transferVolumeElementCoefficientToDevice(
       const VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver);
@@ -898,6 +980,7 @@ struct SolverDeviceBase {
   Device::Matrix<Real, SimulationControl::kDimension, SimulationControl::kDimension> rotation_matrix_;
 
   Device::Vector<Real, SimulationControl::kConservedVariableNumber> residual_;
+  Device::Array<Real, SimulationControl::kConservedVariableNumber> residual_partial_buffer_;
 };
 #endif  // SUBROSA_DG_GPU
 

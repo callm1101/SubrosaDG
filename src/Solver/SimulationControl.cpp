@@ -1378,6 +1378,69 @@ getVolumeElementFaceNodeToTensorNodeIndex() {
 }
 
 template <ElementEnum ElementType, int PolynomialOrder>
+consteval std::array<int, getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()>
+getVolumeElementFaceTensorToAdjacencyNodeIndex() {
+  using enum ElementEnum;
+  static_assert(ElementType == Quadrangle || ElementType == Hexahedron, "Unsupported tensor-product ElementEnum.");
+  constexpr int kDimension{getElementDimension<ElementType>()};
+  constexpr int kNodeNumber1d{getElementNodeNumber1d<ElementType, PolynomialOrder>()};
+  constexpr int kBasisFunctionNumber{getElementNodeNumber<ElementType, PolynomialOrder>()};
+  constexpr int kAdjacencyNumber{getVolumeElementAdjacencyNumber<ElementType>()};
+  constexpr int kFaceNodeNumber{getVolumeElementPerAdjacencyNodeNumber<ElementType, PolynomialOrder>()[0]};
+  constexpr std::array<int, kBasisFunctionNumber> kTensorToGmsh{
+      getElementTensorToGmshNodeIndex<ElementType, PolynomialOrder>()};
+  constexpr std::array<int, getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()> kFaceNodeToTensor{
+      getVolumeElementFaceNodeToTensorNodeIndex<ElementType, PolynomialOrder>()};
+  constexpr std::array<int, kAdjacencyNumber * kBasisFunctionNumber> kVolumeToAdjacency{
+      getVolumeElementToAdjacencyNodeIndex<ElementType, PolynomialOrder>()};
+  std::array<int, getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()> face_tensor_to_adjacency{};
+  face_tensor_to_adjacency.fill(-1);
+  for (int face = 0; face < kAdjacencyNumber; face++) {
+    const int face_offset = face * kFaceNodeNumber;
+    std::array<int, kDimension> min_coord;
+    std::array<int, kDimension> max_coord;
+    min_coord.fill(kNodeNumber1d);
+    max_coord.fill(-1);
+    for (int face_node = 0; face_node < kFaceNodeNumber; face_node++) {
+      int remaining = kFaceNodeToTensor[static_cast<Usize>(face_offset + face_node)];
+      for (int axis = 0; axis < kDimension; axis++) {
+        const int coord = remaining % kNodeNumber1d;
+        remaining /= kNodeNumber1d;
+        min_coord[static_cast<Usize>(axis)] = std::min(min_coord[static_cast<Usize>(axis)], coord);
+        max_coord[static_cast<Usize>(axis)] = std::max(max_coord[static_cast<Usize>(axis)], coord);
+      }
+    }
+    int fixed_axis = kDimension - 1;
+    int fixed_side = min_coord[static_cast<Usize>(kDimension - 1)];
+    for (int axis = 0; axis < kDimension; axis++) {
+      if (min_coord[static_cast<Usize>(axis)] == max_coord[static_cast<Usize>(axis)]) {
+        fixed_axis = axis;
+        fixed_side = min_coord[static_cast<Usize>(axis)];
+        break;
+      }
+    }
+    for (int face_tensor = 0; face_tensor < kFaceNodeNumber; face_tensor++) {
+      int remaining_face = face_tensor;
+      int tensor_node = 0;
+      int stride = 1;
+      for (int axis = 0; axis < kDimension; axis++) {
+        int coord = fixed_side;
+        if (axis != fixed_axis) {
+          coord = remaining_face % kNodeNumber1d;
+          remaining_face /= kNodeNumber1d;
+        }
+        tensor_node += coord * stride;
+        stride *= kNodeNumber1d;
+      }
+      const int gmsh_volume_node = kTensorToGmsh[static_cast<Usize>(tensor_node)];
+      face_tensor_to_adjacency[static_cast<Usize>(face_offset + face_tensor)] =
+          kVolumeToAdjacency[static_cast<Usize>(face * kBasisFunctionNumber + gmsh_volume_node)];
+    }
+  }
+  return face_tensor_to_adjacency;
+}
+
+template <ElementEnum ElementType, int PolynomialOrder>
 struct ElementTrait {
   static constexpr int kDimension{getElementDimension<ElementType>()};
   static constexpr ElementEnum kElementType{ElementType};
@@ -1404,6 +1467,8 @@ struct VolumeElementTensorTrait<ElementType, PolynomialOrder> {
       getElementGmshToTensorNodeIndex<ElementType, PolynomialOrder>()};
   static constexpr std::array<int, getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()>
       kFaceNodeToTensorNodeIndex{getVolumeElementFaceNodeToTensorNodeIndex<ElementType, PolynomialOrder>()};
+  static constexpr std::array<int, getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()>
+      kFaceTensorToAdjacencyNodeIndex{getVolumeElementFaceTensorToAdjacencyNodeIndex<ElementType, PolynomialOrder>()};
 };
 
 template <ElementEnum ElementType, int PolynomialOrder>
