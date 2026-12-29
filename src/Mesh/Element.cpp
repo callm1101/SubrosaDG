@@ -14,10 +14,12 @@
 #define SUBROSA_DG_ELEMENT_CPP_
 
 #include <gmsh.h>
+#include <oneapi/tbb.h>
 
 #include <Eigen/Core>
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <flat_map>
@@ -37,6 +39,8 @@
 #include "Utils/Concept.cpp"
 #include "Utils/Constant.cpp"
 #include "Utils/Enum.cpp"
+#include "Utils/MassOperator.cpp"
+#include "Utils/MatrixDevice.cpp"
 
 namespace SubrosaDG {
 
@@ -600,16 +604,17 @@ inline void VolumeElementMesh<VolumeElementTrait>::reorderVolumeElementIndicesBy
     return;
   }
   using Hilbert = HilbertCurve<VolumeElementTrait::kDimension>;
-  constexpr int kDimension = VolumeElementTrait::kDimension;
   constexpr Real kInverseBasicNodeNumber = 1.0_r / static_cast<Real>(VolumeElementTrait::kBasicNodeNumber);
-
   // Use only corner vertices (kBasicNodeNumber) so P1..P5 meshes of the same geometry produce the exact same order.
-  std::vector<Eigen::Vector<Real, kDimension>> centroids(source_indices.size());
-  Eigen::Vector<Real, kDimension> min_coordinate = Eigen::Vector<Real, kDimension>::Constant(kRealMax);
-  Eigen::Vector<Real, kDimension> max_coordinate = Eigen::Vector<Real, kDimension>::Constant(-kRealMax);
+  std::vector<Eigen::Vector<Real, VolumeElementTrait::kDimension>> centroids(source_indices.size());
+  Eigen::Vector<Real, VolumeElementTrait::kDimension> min_coordinate =
+      Eigen::Vector<Real, VolumeElementTrait::kDimension>::Constant(kRealMax);
+  Eigen::Vector<Real, VolumeElementTrait::kDimension> max_coordinate =
+      Eigen::Vector<Real, VolumeElementTrait::kDimension>::Constant(-kRealMax);
   for (std::size_t k = 0; k < source_indices.size(); k++) {
     const std::size_t source_index = source_indices[k];
-    Eigen::Vector<Real, kDimension> centroid = Eigen::Vector<Real, kDimension>::Zero();
+    Eigen::Vector<Real, VolumeElementTrait::kDimension> centroid =
+        Eigen::Vector<Real, VolumeElementTrait::kDimension>::Zero();
     for (Isize j = 0; j < VolumeElementTrait::kBasicNodeNumber; j++) {
       const Isize node_tag =
           static_cast<Isize>(node_tags[source_index * static_cast<std::size_t>(VolumeElementTrait::kAllNodeNumber) +
@@ -621,12 +626,11 @@ inline void VolumeElementMesh<VolumeElementTrait>::reorderVolumeElementIndicesBy
     min_coordinate = min_coordinate.cwiseMin(centroid);
     max_coordinate = max_coordinate.cwiseMax(centroid);
   }
-
   std::vector<std::uint64_t> hilbert_keys(element_tags.size());
-  const Eigen::Vector<Real, kDimension> span = max_coordinate - min_coordinate;
+  const Eigen::Vector<Real, VolumeElementTrait::kDimension> span = max_coordinate - min_coordinate;
   for (std::size_t k = 0; k < source_indices.size(); k++) {
     std::array<std::uint32_t, Hilbert::kDimension> quantized_coordinate{};
-    for (Isize axis = 0; axis < kDimension; axis++) {
+    for (Isize axis = 0; axis < VolumeElementTrait::kDimension; axis++) {
       if (span(axis) > 0.0_r) {
         const double normalized = std::clamp(
             static_cast<double>(centroids[k](axis) - min_coordinate(axis)) / static_cast<double>(span(axis)), 0.0, 1.0);
@@ -644,6 +648,85 @@ inline void VolumeElementMesh<VolumeElementTrait>::reorderVolumeElementIndicesBy
 }
 
 template <typename VolumeElementTrait>
+inline std::vector<std::uint8_t> VolumeElementMesh<VolumeElementTrait>::classifyAffineVolumeElements(
+    const std::span<const std::size_t> node_tags,
+    const Eigen::Matrix<Real, VolumeElementTrait::kDimension, Eigen::Dynamic>& node_coordinate) const
+  requires SupportsAffineGeometry<VolumeElementTrait>
+{
+  // Stage 1 + Stage 2 affine classification in double precision before building adjacency connectivity so all
+  // face parent indices naturally target the final 4-segment bucketed element indices.
+  std::vector<std::uint8_t> is_affine_flags(static_cast<std::size_t>(this->number_), 0U);
+  tbb::parallel_for(tbb::blocked_range<Isize>(0, this->number_), [&](const tbb::blocked_range<Isize>& range) -> void {
+    for (Isize i = range.begin(); i != range.end(); i++) {
+      Eigen::Matrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kAllNodeNumber> element_nodes;
+      for (Isize j = 0; j < VolumeElementTrait::kAllNodeNumber; j++) {
+        const Isize node_tag = static_cast<Isize>(
+            node_tags[static_cast<std::size_t>(i) * VolumeElementTrait::kAllNodeNumber + static_cast<Usize>(j)]);
+        element_nodes.col(j) = node_coordinate.col(node_tag - 1);
+      }
+      const AffineGeometryMetrics<VolumeElementTrait::kDimension> metrics =
+          VolumeElementMesh<VolumeElementTrait>::evaluateAffineGeometryMetrics(
+              element_nodes, this->basis_1d_double_, this->gradient_basis_1d_double_,
+              this->quadrature_weight_1d_double_, true, kAffineJacobianVariationTolerance);
+      const bool is_affine = (metrics.min_determinant_ > 0.0) &&
+                             (metrics.jacobian_variation_ <= kAffineJacobianVariationTolerance) &&
+                             (metrics.discrete_gcl_error_ <= kAffineGclTolerance);
+      is_affine_flags[static_cast<std::size_t>(i)] = is_affine ? 1U : 0U;
+    }
+  });
+  return is_affine_flags;
+}
+
+template <typename VolumeElementTrait>
+inline void VolumeElementMesh<VolumeElementTrait>::demoteSmallAffineBuckets(
+    std::vector<std::size_t>& static_affine_index, std::vector<std::size_t>& static_non_affine_index,
+    std::vector<std::size_t>& rotate_non_affine_index, std::vector<std::size_t>& rotate_affine_index) {
+  // Demote tiny Affine buckets into the adjacent Non-Affine bucket when Non-Affine is non-empty to avoid GPU tail
+  // effect and redundant tiny kernel launches.
+  if (static_non_affine_index.empty() && rotate_non_affine_index.empty()) {
+    return;
+  }
+  auto demote_if_small = [](std::vector<std::size_t>& affine_bucket, std::vector<std::size_t>& non_affine_bucket) {
+    if (!affine_bucket.empty() && static_cast<Isize>(affine_bucket.size()) < kMinAffineBucketSize) {
+      non_affine_bucket.insert(non_affine_bucket.end(), affine_bucket.begin(), affine_bucket.end());
+      affine_bucket.clear();
+    }
+  };
+  demote_if_small(static_affine_index, static_non_affine_index);
+  demote_if_small(rotate_affine_index, rotate_non_affine_index);
+}
+
+template <typename VolumeElementTrait>
+inline void VolumeElementMesh<VolumeElementTrait>::alignBucketsToAoSoA(
+    std::vector<std::size_t>& static_affine_index, std::vector<std::size_t>& static_non_affine_index,
+    std::vector<std::size_t>& rotate_non_affine_index, std::vector<std::size_t>& rotate_affine_index,
+    const std::span<const std::size_t> element_tags, const std::span<const std::size_t> node_tags,
+    const Eigen::Matrix<Real, VolumeElementTrait::kDimension, Eigen::Dynamic>& node_coordinate) {
+  // Dual-end AoSoA B=4 alignment whenever Non-Affine is non-empty so Static-Affine, Non-Affine, and Rotate-Affine
+  // kernel launches all begin on B=4 boundaries in both global and compact arrays.
+  if (static_non_affine_index.empty() && rotate_non_affine_index.empty()) {
+    return;
+  }
+  constexpr std::size_t kAlign = static_cast<std::size_t>(Device::kAoSoABlockSize);
+  auto demote_tail = [&](std::vector<std::size_t>& affine_bucket, std::vector<std::size_t>& non_affine_bucket,
+                         const std::size_t shift_count) -> void {
+    const std::size_t demote_count = std::min(affine_bucket.size(), shift_count);
+    if (demote_count == 0) {
+      return;
+    }
+    non_affine_bucket.insert(non_affine_bucket.end(), affine_bucket.end() - static_cast<std::ptrdiff_t>(demote_count),
+                             affine_bucket.end());
+    affine_bucket.resize(affine_bucket.size() - demote_count);
+    reorderVolumeElementIndicesByHilbert(non_affine_bucket, element_tags, node_tags, node_coordinate);
+  };
+  demote_tail(static_affine_index, static_non_affine_index, static_affine_index.size() % kAlign);
+  if (!rotate_affine_index.empty()) {
+    const std::size_t non_affine_count = static_non_affine_index.size() + rotate_non_affine_index.size();
+    demote_tail(rotate_affine_index, rotate_non_affine_index, (kAlign - (non_affine_count % kAlign)) % kAlign);
+  }
+}
+
+template <typename VolumeElementTrait>
 inline void VolumeElementMesh<VolumeElementTrait>::getVolumeElementMesh(
     const Eigen::Matrix<Real, VolumeElementTrait::kDimension, Eigen::Dynamic>& node_coordinate,
     MeshPhysical& physical) {
@@ -655,31 +738,73 @@ inline void VolumeElementMesh<VolumeElementTrait>::getVolumeElementMesh(
     throw std::runtime_error(
         std::format("{} element number is zero.", magic_enum::enum_name(VolumeElementTrait::kElementType)));
   }
-  this->jacobian_determinant_multiply_weight_.resize(this->number_);
   this->node_coordinate_.resize(this->number_);
   this->quadrature_node_coordinate_.resize(this->number_);
   this->local_mass_matrix_inverse_.resize(this->number_);
-  this->jacobian_transpose_inverse_multiply_determinant_and_weight_.resize(this->number_);
-  std::vector<std::size_t> static_element_index;
-  std::vector<std::size_t> rotate_element_index;
+  std::array<std::vector<std::size_t>, 4> bucket_indices;
+  std::vector<std::size_t>& static_affine_index = bucket_indices[0];
+  std::vector<std::size_t>& static_non_affine_index = bucket_indices[1];
+  std::vector<std::size_t>& rotate_non_affine_index = bucket_indices[2];
+  std::vector<std::size_t>& rotate_affine_index = bucket_indices[3];
+  std::vector<std::uint8_t> is_affine_flags;
+  if constexpr (SupportsAffineGeometry<VolumeElementTrait>) {
+    is_affine_flags = this->classifyAffineVolumeElements(node_tags, node_coordinate);
+  }
   for (Isize i = 0; i < this->number_; i++) {
     const Isize gmsh_tag = static_cast<Isize>(element_tags[static_cast<Usize>(i)]);
     const Usize gmsh_physical_index =
         static_cast<Usize>(physical.gmsh_tag_to_element_physical_information_.at(gmsh_tag).gmsh_physical_index_);
-    if (physical.information_[gmsh_physical_index - 1].interior_condition_type_ == InteriorConditionEnum::Rotate) {
-      rotate_element_index.emplace_back(i);
+    const bool is_rotate =
+        physical.information_[gmsh_physical_index - 1].interior_condition_type_ == InteriorConditionEnum::Rotate;
+    const bool is_affine =
+        SupportsAffineGeometry<VolumeElementTrait> && (is_affine_flags[static_cast<std::size_t>(i)] != 0U);
+    if (is_rotate) {
+      (is_affine ? rotate_affine_index : rotate_non_affine_index).emplace_back(static_cast<std::size_t>(i));
     } else {
-      static_element_index.emplace_back(i);
+      (is_affine ? static_affine_index : static_non_affine_index).emplace_back(static_cast<std::size_t>(i));
     }
   }
-  reorderVolumeElementIndicesByHilbert(static_element_index, element_tags, node_tags, node_coordinate);
-  reorderVolumeElementIndicesByHilbert(rotate_element_index, element_tags, node_tags, node_coordinate);
-  this->static_number_ = static_cast<Isize>(static_element_index.size());
-  this->rotate_number_ = static_cast<Isize>(rotate_element_index.size());
+  if constexpr (SupportsAffineGeometry<VolumeElementTrait>) {
+    demoteSmallAffineBuckets(static_affine_index, static_non_affine_index, rotate_non_affine_index,
+                             rotate_affine_index);
+  }
+  for (std::vector<std::size_t>& bucket : bucket_indices) {
+    reorderVolumeElementIndicesByHilbert(bucket, element_tags, node_tags, node_coordinate);
+  }
+  if constexpr (SupportsAffineGeometry<VolumeElementTrait>) {
+    alignBucketsToAoSoA(static_affine_index, static_non_affine_index, rotate_non_affine_index, rotate_affine_index,
+                        element_tags, node_tags, node_coordinate);
+  }
+  this->static_affine_number_ = static_cast<Isize>(static_affine_index.size());
+  this->static_non_affine_number_ = static_cast<Isize>(static_non_affine_index.size());
+  this->rotate_non_affine_number_ = static_cast<Isize>(rotate_non_affine_index.size());
+  this->rotate_affine_number_ = static_cast<Isize>(rotate_affine_index.size());
+  this->static_number_ = this->static_affine_number_ + this->static_non_affine_number_;
+  this->rotate_number_ = this->rotate_non_affine_number_ + this->rotate_affine_number_;
+  this->non_affine_number_ = this->static_non_affine_number_ + this->rotate_non_affine_number_;
+  this->affine_number_ = this->static_affine_number_ + this->rotate_affine_number_;
+  if (this->non_affine_number_ > 0) {
+    assert(this->static_affine_number_ % Device::kAoSoABlockSize == 0);
+    if (this->rotate_affine_number_ > 0) {
+      assert((this->static_affine_number_ + this->non_affine_number_) % Device::kAoSoABlockSize == 0);
+    }
+  }
+  this->jacobian_determinant_multiply_weight_.resize(this->non_affine_number_);
+  this->jacobian_transpose_inverse_multiply_determinant_and_weight_.resize(this->non_affine_number_);
+  this->jacobian_transpose_inverse_multiply_determinant_and_weight_initial_.resize(this->rotate_non_affine_number_);
+  if constexpr (SupportsAffineGeometry<VolumeElementTrait>) {
+    this->affine_jacobian_cofactor_.resize(this->affine_number_);
+    this->affine_jacobian_determinant_.resize(this->affine_number_);
+    this->affine_inverse_jacobian_determinant_.resize(this->affine_number_);
+    this->affine_jacobian_cofactor_initial_.resize(this->rotate_affine_number_);
+  }
+  std::vector<std::size_t> ordered_source_indices;
+  ordered_source_indices.reserve(static_cast<std::size_t>(this->number_));
+  for (const std::vector<std::size_t>& bucket : bucket_indices) {
+    ordered_source_indices.insert(ordered_source_indices.end(), bucket.begin(), bucket.end());
+  }
   this->node_coordinate_initial_.resize(this->rotate_number_);
-  this->jacobian_transpose_inverse_multiply_determinant_and_weight_initial_.resize(this->rotate_number_);
-  for (const auto [index, source_element_index] :
-       std::views::enumerate(std::views::concat(static_element_index, rotate_element_index))) {
+  for (const auto [index, source_element_index] : std::views::enumerate(ordered_source_indices)) {
     const Isize i = static_cast<Isize>(index);
     const Isize gmsh_tag = static_cast<Isize>(element_tags[source_element_index]);
     physical.gmsh_tag_to_element_physical_information_[gmsh_tag].element_index_ = i;

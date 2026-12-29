@@ -235,10 +235,12 @@ struct System {
     this->command_line_.initializeSolver(this->time_integration_, this->solver_.error_finout_,
                                          this->solver_.error_output_interval_, this->view_.output_directory_);
     for (int i = this->time_integration_.iteration_start_ + 1; i <= this->time_integration_.iteration_end_; i++) {
+      const bool store_residual = (i % this->solver_.error_output_interval_ == 0);
 #ifndef SUBROSA_DG_GPU
-      this->solver_.stepSolver(this->mesh_, this->source_term_, this->time_integration_);
+      this->solver_.stepSolver(this->mesh_, this->source_term_, this->time_integration_, store_residual);
 #else   // SUBROSA_DG_GPU
-      this->solver_device_.stepSolver(this->mesh_device_, this->source_term_device_, this->time_integration_);
+      this->solver_device_.stepSolver(this->mesh_device_, this->source_term_device_, this->time_integration_,
+                                      store_residual);
 #endif  // SUBROSA_DG_GPU
       this->time_integration_.iteration_ = i;
       if (i % this->solver_.error_output_interval_ == 0) {

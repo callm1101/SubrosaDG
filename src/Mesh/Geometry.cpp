@@ -18,16 +18,128 @@
 #include <Eigen/Core>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <format>
+#include <limits>
+#include <magic_enum/magic_enum.hpp>
+#include <stdexcept>
 #include <sycl/sycl.hpp>
 
 #include "Mesh/ReadControl.cpp"
 #include "Utils/BasicDataType.cpp"
 #include "Utils/Concept.cpp"
 #include "Utils/Constant.cpp"
+#include "Utils/MassOperator.cpp"
+#include "Utils/TensorOperator.cpp"
 #include "Utils/WorkGroup.cpp"
 
 namespace SubrosaDG {
+
+// Translation-invariant double-precision evaluation of Jacobian variation (Stage 1) and discrete GCL residual
+// (Stage 2) for affine-capable tensor-product elements via 1D sum-factorization.
+template <typename VolumeElementTrait>
+  requires SupportsAffineGeometry<VolumeElementTrait>
+inline AffineGeometryMetrics<VolumeElementTrait::kDimension>
+VolumeElementAffineGeometryData<VolumeElementTrait>::evaluateAffineGeometryMetrics(
+    const Eigen::Matrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kBasisFunctionNumber>&
+        gmsh_node_coordinate,
+    const Eigen::Matrix<double, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
+        basis_1d_double,
+    const Eigen::Matrix<double, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
+        gradient_basis_1d_double,
+    const Eigen::Vector<double, VolumeElementTrait::kQuadratureNumber1d>& quadrature_weight_1d_double,
+    const bool compute_gcl_error, const double variation_tolerance) {
+  const Eigen::Vector<double, VolumeElementTrait::kDimension> origin =
+      gmsh_node_coordinate.col(0).template cast<double>();
+  const Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kBasisFunctionNumber>
+      shifted_gmsh_coordinate = gmsh_node_coordinate.template cast<double>().colwise() - origin;
+  std::array<Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kQuadratureNumber>,
+             VolumeElementTrait::kDimension>
+      jacobian_axis;
+  TensorOperator<VolumeElementTrait>::evaluateReferenceGradientFromGmsh(shifted_gmsh_coordinate, basis_1d_double,
+                                                                        gradient_basis_1d_double, jacobian_axis);
+  Eigen::Array<Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>,
+               VolumeElementTrait::kQuadratureNumber, 1>
+      jacobian_list;
+  Eigen::Array<Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>,
+               VolumeElementTrait::kQuadratureNumber, 1>
+      cofactor_list;
+  Eigen::Array<double, VolumeElementTrait::kQuadratureNumber, 1> weight_list;
+  Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> jacobian_sum =
+      Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>::Zero();
+  Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> weighted_cofactor_sum =
+      Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>::Zero();
+  double weighted_determinant_sum = 0.0;
+  double weight_sum = 0.0;
+  double min_determinant = std::numeric_limits<double>::max();
+  for (Isize quadrature_index = 0; quadrature_index < VolumeElementTrait::kQuadratureNumber; quadrature_index++) {
+    Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> jacobian;
+    for (Isize reference_axis = 0; reference_axis < VolumeElementTrait::kDimension; reference_axis++) {
+      jacobian.col(reference_axis) = jacobian_axis[static_cast<Usize>(reference_axis)].col(quadrature_index);
+    }
+    Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> cofactor;
+    double determinant = 0.0;
+    const Isize quadrature_i = quadrature_index % VolumeElementTrait::kQuadratureNumber1d;
+    const Isize quadrature_j =
+        (quadrature_index / VolumeElementTrait::kQuadratureNumber1d) % VolumeElementTrait::kQuadratureNumber1d;
+    double quadrature_weight = quadrature_weight_1d_double(quadrature_i) * quadrature_weight_1d_double(quadrature_j);
+    if constexpr (VolumeElementTrait::kDimension == 2) {
+      determinant = jacobian(0, 0) * jacobian(1, 1) - jacobian(0, 1) * jacobian(1, 0);
+      cofactor(0, 0) = jacobian(1, 1);
+      cofactor(0, 1) = -jacobian(1, 0);
+      cofactor(1, 0) = -jacobian(0, 1);
+      cofactor(1, 1) = jacobian(0, 0);
+    } else if constexpr (VolumeElementTrait::kDimension == 3) {
+      const Isize quadrature_k =
+          quadrature_index / (VolumeElementTrait::kQuadratureNumber1d * VolumeElementTrait::kQuadratureNumber1d);
+      quadrature_weight *= quadrature_weight_1d_double(quadrature_k);
+      cofactor.col(0) = jacobian.col(1).cross(jacobian.col(2));
+      cofactor.col(1) = jacobian.col(2).cross(jacobian.col(0));
+      cofactor.col(2) = jacobian.col(0).cross(jacobian.col(1));
+      determinant = cofactor.col(0).dot(jacobian.col(0));
+    }
+    jacobian_list(quadrature_index) = jacobian;
+    cofactor_list(quadrature_index) = cofactor;
+    weight_list(quadrature_index) = quadrature_weight;
+    jacobian_sum += jacobian;
+    weighted_cofactor_sum += quadrature_weight * cofactor;
+    weighted_determinant_sum += quadrature_weight * determinant;
+    weight_sum += quadrature_weight;
+    min_determinant = std::min(min_determinant, determinant);
+  }
+  AffineGeometryMetrics<VolumeElementTrait::kDimension> metrics;
+  const Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> jacobian_mean =
+      jacobian_sum / static_cast<double>(VolumeElementTrait::kQuadratureNumber);
+  metrics.mean_cofactor_ = weighted_cofactor_sum / weight_sum;
+  metrics.mean_determinant_ = weighted_determinant_sum / weight_sum;
+  metrics.min_determinant_ = min_determinant;
+  double max_jacobian_diff = 0.0;
+  for (Isize quadrature_index = 0; quadrature_index < VolumeElementTrait::kQuadratureNumber; quadrature_index++) {
+    max_jacobian_diff = std::max(max_jacobian_diff, (jacobian_list(quadrature_index) - jacobian_mean).norm());
+  }
+  const double jacobian_norm = jacobian_mean.norm();
+  metrics.jacobian_variation_ = (jacobian_norm > 0.0) ? (max_jacobian_diff / jacobian_norm) : 1.0;
+  if (compute_gcl_error && metrics.min_determinant_ > 0.0 && metrics.jacobian_variation_ <= variation_tolerance) {
+    std::array<Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kQuadratureNumber>,
+               VolumeElementTrait::kDimension>
+        weighted_cofactor_error;
+    for (Isize quadrature_index = 0; quadrature_index < VolumeElementTrait::kQuadratureNumber; quadrature_index++) {
+      const Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> cofactor_diff =
+          weight_list(quadrature_index) * (cofactor_list(quadrature_index) - metrics.mean_cofactor_);
+      for (Isize reference_axis = 0; reference_axis < VolumeElementTrait::kDimension; reference_axis++) {
+        weighted_cofactor_error[static_cast<Usize>(reference_axis)].col(quadrature_index) =
+            cofactor_diff.col(reference_axis);
+      }
+    }
+    Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kBasisFunctionNumber> gcl_residual;
+    TensorOperator<VolumeElementTrait>::projectFluxToTensor(weighted_cofactor_error, basis_1d_double,
+                                                            gradient_basis_1d_double, gcl_residual);
+    const double cofactor_norm = metrics.mean_cofactor_.norm();
+    metrics.discrete_gcl_error_ = (cofactor_norm > 0.0) ? (gcl_residual.cwiseAbs().maxCoeff() / cofactor_norm) : 1.0;
+  }
+  return metrics;
+}
 
 template <typename VolumeElementTrait>
 inline void VolumeElementMesh<VolumeElementTrait>::computeVolumeElementQuadratureNodeCoordinate() {
@@ -45,6 +157,25 @@ template <typename VolumeElementTrait>
 inline void VolumeElementMesh<VolumeElementTrait>::computeVolumeElementJacobian() {
   tbb::parallel_for(tbb::blocked_range<Isize>(0, this->number_), [&](const tbb::blocked_range<Isize>& range) -> void {
     for (Isize i = range.begin(); i != range.end(); i++) {
+      if constexpr (SupportsAffineGeometry<VolumeElementTrait>) {
+        if (this->isAffineElement(i)) {
+          const AffineGeometryMetrics<VolumeElementTrait::kDimension> metrics =
+              VolumeElementMesh<VolumeElementTrait>::evaluateAffineGeometryMetrics(
+                  this->node_coordinate_(i), this->basis_1d_double_, this->gradient_basis_1d_double_,
+                  this->quadrature_weight_1d_double_, false);
+          const Isize affine_index = this->getAffineIndex(i);
+          this->affine_jacobian_cofactor_(affine_index) = metrics.mean_cofactor_.template cast<Real>();
+          this->affine_jacobian_determinant_(affine_index) = static_cast<Real>(metrics.mean_determinant_);
+          this->affine_inverse_jacobian_determinant_(affine_index) = static_cast<Real>(1.0 / metrics.mean_determinant_);
+          if (i >= this->static_number_) {
+            const Isize rotate_affine_index = affine_index - this->static_affine_number_;
+            this->affine_jacobian_cofactor_initial_(rotate_affine_index) =
+                this->affine_jacobian_cofactor_(affine_index);
+          }
+          continue;
+        }
+      }
+      const Isize non_affine_index = SupportsAffineGeometry<VolumeElementTrait> ? this->getNonAffineIndex(i) : i;
       Eigen::Matrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> jacobian;
       Real jacobian_determinant;
       Eigen::Matrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>
@@ -73,15 +204,16 @@ inline void VolumeElementMesh<VolumeElementTrait>::computeVolumeElementJacobian(
           jacobian_inverse_multiply_determinant.row(2) = jacobian.col(0).cross(jacobian.col(1));
           jacobian_determinant = jacobian_inverse_multiply_determinant.row(0) * jacobian.col(0);
         }
-        this->jacobian_determinant_multiply_weight_(i)(j) = jacobian_determinant * this->quadrature_weight_(j);
-        this->jacobian_transpose_inverse_multiply_determinant_and_weight_(i)(
+        this->jacobian_determinant_multiply_weight_(non_affine_index)(j) =
+            jacobian_determinant * this->quadrature_weight_(j);
+        this->jacobian_transpose_inverse_multiply_determinant_and_weight_(non_affine_index)(
                 Eigen::placeholders::all,
                 Eigen::seqN(j * VolumeElementTrait::kDimension, Eigen::fix<VolumeElementTrait::kDimension>))
             .noalias() = jacobian_inverse_multiply_determinant.transpose() * this->quadrature_weight_(j);
       }
       if (i >= this->static_number_) {
         this->jacobian_transpose_inverse_multiply_determinant_and_weight_initial_(i - this->static_number_) =
-            this->jacobian_transpose_inverse_multiply_determinant_and_weight_(i);
+            this->jacobian_transpose_inverse_multiply_determinant_and_weight_(non_affine_index);
       }
     }
   });
@@ -94,18 +226,107 @@ inline void VolumeElementMesh<VolumeElementTrait>::rotateVolumeElementGeometry(
   if (this->rotate_number_ == 0) {
     return;
   }
-  tbb::parallel_for(
-      tbb::blocked_range<Isize>(0, this->rotate_number_), [&](const tbb::blocked_range<Isize>& range) -> void {
-        for (Isize i = range.begin(); i != range.end(); i++) {
-          const Isize element_index = i + this->static_number_;
-          this->jacobian_transpose_inverse_multiply_determinant_and_weight_(element_index).noalias() =
-              rotation_matrix * this->jacobian_transpose_inverse_multiply_determinant_and_weight_initial_(i);
-          if constexpr (HasAdjacencyNormal) {
-            this->adjacency_normal_vector_(element_index).noalias() =
-                rotation_matrix * this->adjacency_normal_vector_initial_(i);
+  if constexpr (SupportsAffineGeometry<VolumeElementTrait>) {
+    if (this->rotate_non_affine_number_ > 0) {
+      tbb::parallel_for(
+          tbb::blocked_range<Isize>(0, this->rotate_non_affine_number_),
+          [&](const tbb::blocked_range<Isize>& range) -> void {
+            for (Isize i = range.begin(); i != range.end(); i++) {
+              const Isize non_affine_index = this->static_non_affine_number_ + i;
+              this->jacobian_transpose_inverse_multiply_determinant_and_weight_(non_affine_index).noalias() =
+                  rotation_matrix * this->jacobian_transpose_inverse_multiply_determinant_and_weight_initial_(i);
+            }
+          });
+    }
+    if (this->rotate_affine_number_ > 0) {
+      tbb::parallel_for(tbb::blocked_range<Isize>(0, this->rotate_affine_number_),
+                        [&](const tbb::blocked_range<Isize>& range) -> void {
+                          for (Isize i = range.begin(); i != range.end(); i++) {
+                            const Isize affine_index = this->static_affine_number_ + i;
+                            this->affine_jacobian_cofactor_(affine_index).noalias() =
+                                rotation_matrix * this->affine_jacobian_cofactor_initial_(i);
+                          }
+                        });
+    }
+    if constexpr (HasAdjacencyNormal) {
+      tbb::parallel_for(tbb::blocked_range<Isize>(0, this->rotate_number_),
+                        [&](const tbb::blocked_range<Isize>& range) -> void {
+                          for (Isize i = range.begin(); i != range.end(); i++) {
+                            const Isize element_index = i + this->static_number_;
+                            this->adjacency_normal_vector_(element_index).noalias() =
+                                rotation_matrix * this->adjacency_normal_vector_initial_(i);
+                          }
+                        });
+    }
+  } else {
+    tbb::parallel_for(
+        tbb::blocked_range<Isize>(0, this->rotate_number_), [&](const tbb::blocked_range<Isize>& range) -> void {
+          for (Isize i = range.begin(); i != range.end(); i++) {
+            const Isize element_index = i + this->static_number_;
+            this->jacobian_transpose_inverse_multiply_determinant_and_weight_(element_index).noalias() =
+                rotation_matrix * this->jacobian_transpose_inverse_multiply_determinant_and_weight_initial_(i);
+            if constexpr (HasAdjacencyNormal) {
+              this->adjacency_normal_vector_(element_index).noalias() =
+                  rotation_matrix * this->adjacency_normal_vector_initial_(i);
+            }
           }
-        }
-      });
+        });
+  }
+}
+
+template <typename VolumeElementTrait>
+[[nodiscard]]
+[[gnu::always_inline]] inline Device::StaticMatrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>
+VolumeElementMeshDevice<VolumeElementTrait>::loadRotationMatrix(
+    const Device::DenseMatrixView<const Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>
+        rotation_matrix_view) {
+  Device::StaticMatrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> rotation;
+  for (Isize row = 0; row < VolumeElementTrait::kDimension; row++) {
+    for (Isize col = 0; col < VolumeElementTrait::kDimension; col++) {
+      rotation(row, col) = rotation_matrix_view(row, col);
+    }
+  }
+  return rotation;
+}
+
+template <typename VolumeElementTrait>
+template <typename SourceMatrixView, typename DestinationMatrixView>
+[[gnu::always_inline]] inline void VolumeElementMeshDevice<VolumeElementTrait>::rotateMatrixColumns(
+    const Device::StaticMatrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>& rotation,
+    const SourceMatrixView source, const DestinationMatrixView destination, const Isize column_begin,
+    const Isize column_end, const Isize column_stride) {
+  for (Isize col = column_begin; col < column_end; col += column_stride) {
+    Device::StaticVector<Real, VolumeElementTrait::kDimension> initial_column;
+    for (Isize n = 0; n < VolumeElementTrait::kDimension; n++) {
+      initial_column(n) = source(n, col);
+    }
+    for (Isize m = 0; m < VolumeElementTrait::kDimension; m++) {
+      Real sum = 0.0_r;
+      for (Isize n = 0; n < VolumeElementTrait::kDimension; n++) {
+        sum += rotation(m, n) * initial_column(n);
+      }
+      destination(m, col) = sum;
+    }
+  }
+}
+
+template <typename VolumeElementTrait>
+template <int ThreadPerElement>
+[[gnu::always_inline]] inline void VolumeElementMeshDevice<VolumeElementTrait>::rotateAdjacencyNormals(
+    const Device::StaticMatrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>& rotation,
+    const Device::FaceContiguousArrayView<const Real, VolumeElementTrait, VolumeElementTrait::kDimension>
+        adjacency_normal_initial_array,
+    const Device::FaceContiguousArrayView<Real, VolumeElementTrait, VolumeElementTrait::kDimension>
+        adjacency_normal_current_array,
+    const Isize rotate_index, const Isize element_index, const Isize local_thread) {
+  for (Usize face = 0; face < VolumeElementTrait::kAdjacencyNumber; face++) {
+    const Isize face_index = static_cast<Isize>(face);
+    const Isize quadrature_number = VolumeElementTrait::kPerAdjacencyQuadratureNumber[face];
+    VolumeElementMeshDevice::rotateMatrixColumns(rotation,
+                                                 adjacency_normal_initial_array.face(rotate_index, face_index),
+                                                 adjacency_normal_current_array.face(element_index, face_index),
+                                                 local_thread, quadrature_number, ThreadPerElement);
+  }
 }
 
 template <typename VolumeElementTrait>
@@ -115,90 +336,142 @@ inline void VolumeElementMeshDevice<VolumeElementTrait>::rotateVolumeElementGeom
   if (this->rotate_number_ == 0) {
     return;
   }
-  using WorkGroup = Device::VolumeWorkGroup<VolumeElementTrait::kQuadratureNumber>;
-  constexpr Isize kSpaceDimension = VolumeElementTrait::kDimension;
-  constexpr Isize kMetricColumnNumber = kSpaceDimension * VolumeElementTrait::kQuadratureNumber;
-  const Isize rotate_number = this->rotate_number_;
+  constexpr Isize kMetricColumnNumber = VolumeElementTrait::kDimension * VolumeElementTrait::kQuadratureNumber;
   const Isize static_number = this->static_number_;
-  const Device::DenseMatrixView<const Real, kSpaceDimension, kSpaceDimension> rotation_matrix_view =
-      rotation_matrix.view();
-  const Device::ArrayView<const Real, kSpaceDimension, kMetricColumnNumber> jacobian_initial_array =
-      this->jacobian_transpose_inverse_multiply_determinant_and_weight_initial_.view();
-  const Device::ArrayView<Real, kSpaceDimension, kMetricColumnNumber> jacobian_current_array =
-      this->jacobian_transpose_inverse_multiply_determinant_and_weight_.view();
-  [[maybe_unused]] const Device::FaceContiguousArrayView<const Real, VolumeElementTrait, kSpaceDimension>
+  const Device::DenseMatrixView<const Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>
+      rotation_matrix_view = rotation_matrix.view();
+  [[maybe_unused]] const Device::FaceContiguousArrayView<const Real, VolumeElementTrait, VolumeElementTrait::kDimension>
       adjacency_normal_initial_array = this->adjacency_normal_vector_initial_.view();
-  [[maybe_unused]] const Device::FaceContiguousArrayView<Real, VolumeElementTrait, kSpaceDimension>
+  [[maybe_unused]] const Device::FaceContiguousArrayView<Real, VolumeElementTrait, VolumeElementTrait::kDimension>
       adjacency_normal_current_array = this->adjacency_normal_vector_.view();
-  queue.submit([&](sycl::handler& cgh) -> void {
-    cgh.parallel_for(WorkGroup::getNdRange(rotate_number), [=](sycl::nd_item<1> index) -> void {
-      const typename WorkGroup::WorkItem work_item{index, rotate_number};
-      if (!work_item.isValid()) {
-        return;
-      }
-      const Isize rotate_index = work_item.element_index_;
-      const Isize element_index = rotate_index + static_number;
-      Device::StaticMatrix<Real, kSpaceDimension, kSpaceDimension> rotation;
-      for (Isize m = 0; m < kSpaceDimension; m++) {
-        for (Isize n = 0; n < kSpaceDimension; n++) {
-          rotation(m, n) = rotation_matrix_view(m, n);
+  const Isize rotate_non_affine_number =
+      SupportsAffineGeometry<VolumeElementTrait> ? this->rotate_non_affine_number_ : this->rotate_number_;
+  const Isize non_affine_offset =
+      SupportsAffineGeometry<VolumeElementTrait> ? this->static_non_affine_number_ : this->static_number_;
+  if (rotate_non_affine_number > 0) {
+    using WorkGroup = Device::VolumeWorkGroup<VolumeElementTrait::kQuadratureNumber>;
+    const Device::ArrayView<const Real, VolumeElementTrait::kDimension, kMetricColumnNumber> jacobian_initial_array =
+        this->jacobian_transpose_inverse_multiply_determinant_and_weight_initial_.view();
+    const Device::ArrayView<Real, VolumeElementTrait::kDimension, kMetricColumnNumber> jacobian_current_array =
+        this->jacobian_transpose_inverse_multiply_determinant_and_weight_.view();
+    queue.submit([&](sycl::handler& cgh) -> void {
+      cgh.parallel_for(WorkGroup::getNdRange(rotate_non_affine_number), [=](sycl::nd_item<1> index) -> void {
+        const typename WorkGroup::WorkItem work_item{index, rotate_non_affine_number};
+        if (!work_item.isValid()) {
+          return;
         }
-      }
-      const Device::MatrixView<const Real, kSpaceDimension, kMetricColumnNumber> jacobian_initial =
-          jacobian_initial_array.view(rotate_index);
-      const Device::MatrixView<Real, kSpaceDimension, kMetricColumnNumber> jacobian_current =
-          jacobian_current_array.view(element_index);
-      for (Isize col = work_item.local_thread_; col < kMetricColumnNumber; col += WorkGroup::kThreadPerElement) {
-        Device::StaticVector<Real, kSpaceDimension> initial_column;
-        for (Isize n = 0; n < kSpaceDimension; n++) {
-          initial_column(n) = jacobian_initial(n, col);
+        const Isize rotate_index = work_item.element_index_;
+        const Device::StaticMatrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> rotation =
+            VolumeElementMeshDevice::loadRotationMatrix(rotation_matrix_view);
+        VolumeElementMeshDevice::rotateMatrixColumns(rotation, jacobian_initial_array.view(rotate_index),
+                                                     jacobian_current_array.view(non_affine_offset + rotate_index),
+                                                     work_item.local_thread_, kMetricColumnNumber,
+                                                     WorkGroup::kThreadPerElement);
+        if constexpr (HasAdjacencyNormal) {
+          VolumeElementMeshDevice::template rotateAdjacencyNormals<WorkGroup::kThreadPerElement>(
+              rotation, adjacency_normal_initial_array, adjacency_normal_current_array, rotate_index,
+              static_number + rotate_index, work_item.local_thread_);
         }
-        for (Isize m = 0; m < kSpaceDimension; m++) {
-          Real sum = 0.0_r;
-          for (Isize n = 0; n < kSpaceDimension; n++) {
-            sum += rotation(m, n) * initial_column(n);
-          }
-          jacobian_current(m, col) = sum;
-        }
-      }
-      if constexpr (HasAdjacencyNormal) {
-        for (Usize face = 0; face < VolumeElementTrait::kAdjacencyNumber; face++) {
-          const Isize face_index = static_cast<Isize>(face);
-          const Isize quadrature_number = VolumeElementTrait::kPerAdjacencyQuadratureNumber[face];
-          const Device::FaceMatrixView<const Real, kSpaceDimension> normal_initial =
-              adjacency_normal_initial_array.face(rotate_index, face_index);
-          const Device::FaceMatrixView<Real, kSpaceDimension> normal_current =
-              adjacency_normal_current_array.face(element_index, face_index);
-          for (Isize q = work_item.local_thread_; q < quadrature_number; q += WorkGroup::kThreadPerElement) {
-            Device::StaticVector<Real, kSpaceDimension> initial_normal;
-            for (Isize n = 0; n < kSpaceDimension; n++) {
-              initial_normal(n) = normal_initial(n, q);
-            }
-            for (Isize m = 0; m < kSpaceDimension; m++) {
-              Real sum = 0.0_r;
-              for (Isize n = 0; n < kSpaceDimension; n++) {
-                sum += rotation(m, n) * initial_normal(n);
-              }
-              normal_current(m, q) = sum;
-            }
-          }
-        }
-      }
+      });
     });
-  });
+  }
+  if constexpr (SupportsAffineGeometry<VolumeElementTrait>) {
+    if (this->rotate_affine_number_ > 0) {
+      using AffineWorkGroup = Device::VolumeWorkGroup<1>;
+      const Isize rotate_affine_number = this->rotate_affine_number_;
+      const Isize static_affine_number = this->static_affine_number_;
+      const Isize rotate_normal_offset = this->rotate_non_affine_number_;
+      const Device::ArrayView<const Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>
+          affine_cofactor_initial_array = this->affine_jacobian_cofactor_initial_.view();
+      const Device::ArrayView<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>
+          affine_cofactor_current_array = this->affine_jacobian_cofactor_.view();
+      queue.submit([&](sycl::handler& cgh) -> void {
+        cgh.parallel_for(AffineWorkGroup::getNdRange(rotate_affine_number), [=](sycl::nd_item<1> index) -> void {
+          const typename AffineWorkGroup::WorkItem work_item{index, rotate_affine_number};
+          if (!work_item.isValid()) {
+            return;
+          }
+          const Isize rotate_affine_index = work_item.element_index_;
+          const Device::StaticMatrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> rotation =
+              VolumeElementMeshDevice::loadRotationMatrix(rotation_matrix_view);
+          if (work_item.local_thread_ == 0) {
+            VolumeElementMeshDevice::rotateMatrixColumns(
+                rotation, affine_cofactor_initial_array.view(rotate_affine_index),
+                affine_cofactor_current_array.view(static_affine_number + rotate_affine_index), 0,
+                VolumeElementTrait::kDimension, 1);
+          }
+          if constexpr (HasAdjacencyNormal) {
+            const Isize rotate_index = rotate_normal_offset + rotate_affine_index;
+            VolumeElementMeshDevice::template rotateAdjacencyNormals<AffineWorkGroup::kThreadPerElement>(
+                rotation, adjacency_normal_initial_array, adjacency_normal_current_array, rotate_index,
+                static_number + rotate_index, work_item.local_thread_);
+          }
+        });
+      });
+    }
+  }
 }
 
 template <typename VolumeElementTrait>
 inline void VolumeElementMesh<VolumeElementTrait>::computeVolumeElementLocalMassMatrixInverse() {
+  [[maybe_unused]] Eigen::Matrix<Real, VolumeElementTrait::kBasisFunctionNumber,
+                                 VolumeElementTrait::kBasisFunctionNumber> reference_mass_matrix_inverse;
+  if constexpr (SupportsAffineGeometry<VolumeElementTrait>) {
+    if (this->affine_number_ > 0) {
+      MassOperator<VolumeElementTrait>::buildReferenceMassMatrixInverseGmsh(this->mass_matrix_inverse_1d_double_,
+                                                                            reference_mass_matrix_inverse);
+    }
+  }
   tbb::parallel_for(tbb::blocked_range<Isize>(0, this->number_), [&](const tbb::blocked_range<Isize>& range) -> void {
     for (Isize i = range.begin(); i != range.end(); i++) {
+      if constexpr (SupportsAffineGeometry<VolumeElementTrait>) {
+        if (this->isAffineElement(i)) {
+          this->local_mass_matrix_inverse_(i).noalias() =
+              this->affine_inverse_jacobian_determinant_(this->getAffineIndex(i)) * reference_mass_matrix_inverse;
+          continue;
+        }
+      }
+      const Isize non_affine_index = SupportsAffineGeometry<VolumeElementTrait> ? this->getNonAffineIndex(i) : i;
       this->local_mass_matrix_inverse_(i).noalias() =
           (this->nodal_basis_function_.transpose() *
-           (this->nodal_basis_function_.array().colwise() * this->jacobian_determinant_multiply_weight_(i).array())
+           (this->nodal_basis_function_.array().colwise() *
+            this->jacobian_determinant_multiply_weight_(non_affine_index).array())
                .matrix())
               .inverse();
     }
   });
+  if constexpr (UsesRecursiveWoodburyMassInverse<VolumeElementTrait>) {
+    this->recursive_woodbury_factor_.resize(this->non_affine_number_);
+    if (this->non_affine_number_ == 0) {
+      return;
+    }
+    std::atomic<Isize> first_failed_non_affine_index{-1};
+    tbb::parallel_for(
+        tbb::blocked_range<Isize>(0, this->non_affine_number_), [&](const tbb::blocked_range<Isize>& range) -> void {
+          for (Isize i = range.begin(); i != range.end(); i++) {
+            const Eigen::Vector<double, VolumeElementTrait::kQuadratureNumber>
+                jacobian_determinant_multiply_weight_double =
+                    this->jacobian_determinant_multiply_weight_(i).template cast<double>();
+            const bool cholesky_succeeded = MassOperator<VolumeElementTrait>::setupRecursiveWoodburyBase(
+                jacobian_determinant_multiply_weight_double, this->basis_1d_double_,
+                this->recursive_woodbury_keep_quadrature_index_, this->recursive_woodbury_extra_interpolation_weight_,
+                this->recursive_woodbury_factor_(i));
+            if (!cholesky_succeeded) [[unlikely]] {
+              Isize expected = -1;
+              first_failed_non_affine_index.compare_exchange_strong(expected, i);
+            }
+          }
+        });
+    const Isize failed_non_affine_index = first_failed_non_affine_index.load();
+    if (failed_non_affine_index >= 0) [[unlikely]] {
+      const Isize element_index = this->static_affine_number_ + failed_non_affine_index;
+      const double min_weight =
+          static_cast<double>(this->jacobian_determinant_multiply_weight_(failed_non_affine_index).minCoeff());
+      throw std::runtime_error(std::format(
+          "Recursive Woodbury Cholesky factorization failed for {} element {} (non-affine index {}, min weight {}).",
+          magic_enum::enum_name(VolumeElementTrait::kElementType), element_index, failed_non_affine_index, min_weight));
+    }
+  }
 }
 
 template <typename AdjacencyElementTrait>

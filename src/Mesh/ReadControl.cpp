@@ -35,7 +35,9 @@
 #include "Utils/BasicDataType.cpp"
 #include "Utils/Concept.cpp"
 #include "Utils/Enum.cpp"
+#include "Utils/MassOperator.cpp"
 #include "Utils/Transformation.cpp"
+#include "Utils/WorkGroup.cpp"
 
 namespace SubrosaDG {
 
@@ -254,10 +256,162 @@ struct ElementMeshDevice {
   }
 };
 
+template <int Dimension>
+struct AffineGeometryMetrics {
+  Eigen::Matrix<double, Dimension, Dimension> mean_cofactor_{Eigen::Matrix<double, Dimension, Dimension>::Zero()};
+  double mean_determinant_{0.0};
+  double min_determinant_{0.0};
+  double jacobian_variation_{1.0};
+  double discrete_gcl_error_{1.0};
+};
+
+template <typename VolumeElementTrait>
+struct VolumeElementAffineGeometryData {};
+
+template <typename VolumeElementTrait>
+  requires SupportsAffineGeometry<VolumeElementTrait>
+struct VolumeElementAffineGeometryData<VolumeElementTrait> {
+  // Constant cofactor C_E = |J_E| J_E^{-T} (d x d), determinant |J_E|, and inverse |J_E|^{-1}, sized by
+  // affine_number_.
+  Eigen::Array<Eigen::Matrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>, Eigen::Dynamic, 1>
+      affine_jacobian_cofactor_;
+  Eigen::Array<Real, Eigen::Dynamic, 1> affine_jacobian_determinant_;
+  Eigen::Array<Real, Eigen::Dynamic, 1> affine_inverse_jacobian_determinant_;
+  // Initial constant cofactor for rotating affine elements, sized by rotate_affine_number_.
+  Eigen::Array<Eigen::Matrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>, Eigen::Dynamic, 1>
+      affine_jacobian_cofactor_initial_;
+
+  [[nodiscard]] static inline AffineGeometryMetrics<VolumeElementTrait::kDimension> evaluateAffineGeometryMetrics(
+      const Eigen::Matrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kBasisFunctionNumber>&
+          gmsh_node_coordinate,
+      const Eigen::Matrix<double, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
+          basis_1d_double,
+      const Eigen::Matrix<double, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
+          gradient_basis_1d_double,
+      const Eigen::Vector<double, VolumeElementTrait::kQuadratureNumber1d>& quadrature_weight_1d_double,
+      bool compute_gcl_error = false, double variation_tolerance = 0.0);
+};
+
+template <typename VolumeElementTrait>
+struct VolumeElementAffineGeometryDataDevice {
+  void transferAffineGeometryDataToDevice(
+      [[maybe_unused]] const VolumeElementAffineGeometryData<VolumeElementTrait>& affine_geometry_data) {}
+};
+
+template <typename VolumeElementTrait>
+  requires SupportsAffineGeometry<VolumeElementTrait>
+struct VolumeElementAffineGeometryDataDevice<VolumeElementTrait> {
+  Device::Array<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> affine_jacobian_cofactor_;
+  Device::Array<Real> affine_jacobian_determinant_;
+  Device::Array<Real> affine_inverse_jacobian_determinant_;
+  Device::Array<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> affine_jacobian_cofactor_initial_;
+
+  void transferAffineGeometryDataToDevice(
+      const VolumeElementAffineGeometryData<VolumeElementTrait>& affine_geometry_data) {
+    Utils::transferToDevice(affine_geometry_data.affine_jacobian_cofactor_, this->affine_jacobian_cofactor_);
+    Utils::transferToDevice(affine_geometry_data.affine_jacobian_determinant_, this->affine_jacobian_determinant_);
+    Utils::transferToDevice(affine_geometry_data.affine_inverse_jacobian_determinant_,
+                            this->affine_inverse_jacobian_determinant_);
+    Utils::transferToDevice(affine_geometry_data.affine_jacobian_cofactor_initial_,
+                            this->affine_jacobian_cofactor_initial_);
+  }
+};
+
+// 4-segment symmetric layout: [Static-Affine | Static-NonAffine | Rotate-NonAffine | Rotate-Affine].
+struct VolumeElementBucketLayout {
+  Isize static_affine_number_{0};
+  Isize static_non_affine_number_{0};
+  Isize rotate_non_affine_number_{0};
+  Isize rotate_affine_number_{0};
+  Isize non_affine_number_{0};
+  Isize affine_number_{0};
+
+  [[nodiscard]] constexpr VolumeElementBucketLayout bucketLayout() const { return *this; }
+
+  [[nodiscard]] constexpr bool isAffineElement(const Isize element_index) const {
+    return (element_index < this->static_affine_number_) ||
+           (element_index >= this->static_affine_number_ + this->non_affine_number_);
+  }
+
+  [[nodiscard]] constexpr Isize getAffineIndex(const Isize element_index) const {
+    return (element_index < this->static_affine_number_) ? element_index : (element_index - this->non_affine_number_);
+  }
+
+  [[nodiscard]] constexpr Isize getNonAffineIndex(const Isize element_index) const {
+    return element_index - this->static_affine_number_;
+  }
+
+  [[nodiscard]] constexpr ElementBucketRange nonAffineBucket() const {
+    return ElementBucketRange{
+        .global_offset_ = this->static_affine_number_,
+        .bucket_offset_ = 0,
+        .count_ = this->non_affine_number_,
+    };
+  }
+
+  template <typename Callback>
+  void forEachAffineBucket(Callback&& callback) const {
+    if (this->affine_number_ == 0) {
+      return;
+    }
+    if (this->non_affine_number_ == 0) {
+      callback(ElementBucketRange{
+          .global_offset_ = 0,
+          .bucket_offset_ = 0,
+          .count_ = this->affine_number_,
+      });
+      return;
+    }
+    if (this->static_affine_number_ > 0) {
+      callback(ElementBucketRange{
+          .global_offset_ = 0,
+          .bucket_offset_ = 0,
+          .count_ = this->static_affine_number_,
+      });
+    }
+    if (this->rotate_affine_number_ > 0) {
+      callback(ElementBucketRange{
+          .global_offset_ = this->static_affine_number_ + this->non_affine_number_,
+          .bucket_offset_ = this->static_affine_number_,
+          .count_ = this->rotate_affine_number_,
+      });
+    }
+  }
+};
+
+template <typename VolumeElementTrait>
+struct VolumeElementMassData {};
+
+template <typename VolumeElementTrait>
+  requires UsesRecursiveWoodburyMassInverse<VolumeElementTrait>
+struct VolumeElementMassData<VolumeElementTrait> {
+  // Packed lower-triangular Recursive Woodbury factors for non-affine elements, sized by non_affine_number_.
+  Eigen::Array<Eigen::Vector<Real, RecursiveWoodburyLayout<VolumeElementTrait>::kBaseScalars>, Eigen::Dynamic, 1>
+      recursive_woodbury_factor_;
+};
+
+template <typename VolumeElementTrait>
+struct VolumeElementMassDataDevice {
+  void transferMassDataToDevice([[maybe_unused]] const VolumeElementMassData<VolumeElementTrait>& mass_data) {}
+};
+
+template <typename VolumeElementTrait>
+  requires UsesRecursiveWoodburyMassInverse<VolumeElementTrait>
+struct VolumeElementMassDataDevice<VolumeElementTrait> {
+  Device::Array<Real, RecursiveWoodburyLayout<VolumeElementTrait>::kBaseScalars> recursive_woodbury_factor_;
+
+  void transferMassDataToDevice(const VolumeElementMassData<VolumeElementTrait>& mass_data) {
+    Utils::transferToDevice(mass_data.recursive_woodbury_factor_, this->recursive_woodbury_factor_);
+  }
+};
+
 template <typename VolumeElementTrait>
 struct VolumeElementMesh : ElementMesh<VolumeElementTrait>,
                            ElementQuadrature<VolumeElementTrait>,
-                           VolumeElementBasisFunction<VolumeElementTrait> {
+                           VolumeElementBasisFunction<VolumeElementTrait>,
+                           VolumeElementBucketLayout,
+                           VolumeElementAffineGeometryData<VolumeElementTrait>,
+                           VolumeElementMassData<VolumeElementTrait> {
   Isize static_number_{0};
   Isize rotate_number_{0};
 
@@ -267,9 +421,11 @@ struct VolumeElementMesh : ElementMesh<VolumeElementTrait>,
   Eigen::Array<Eigen::Matrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kQuadratureNumber>,
                Eigen::Dynamic, 1>
       quadrature_node_coordinate_;
+  // Transitionally retained at full number_ in F2.1 for BR1/BR2, ViewSolver, and MeanAbsoluteResidual until F2.2/F2.3.
   Eigen::Array<Eigen::Matrix<Real, VolumeElementTrait::kBasisFunctionNumber, VolumeElementTrait::kBasisFunctionNumber>,
                Eigen::Dynamic, 1>
       local_mass_matrix_inverse_;
+  // Sized by non_affine_number_ when SupportsAffineGeometry, otherwise number_.
   Eigen::Array<Eigen::Matrix<Real, VolumeElementTrait::kDimension,
                              VolumeElementTrait::kDimension * VolumeElementTrait::kQuadratureNumber>,
                Eigen::Dynamic, 1>
@@ -283,7 +439,9 @@ struct VolumeElementMesh : ElementMesh<VolumeElementTrait>,
   Eigen::Array<Eigen::Vector<std::uint8_t, VolumeElementTrait::kAdjacencyNumber>, Eigen::Dynamic, 1>
       br2_face_multiplier_;
 
-  // Sized by rotate_number_ (indexed by element_index - static_number_).
+  // node_coordinate_initial_ and adjacency_normal_vector_initial_ are sized by rotate_number_
+  // (indexed by element_index - static_number_); jacobian_transpose_inverse_..._initial_ is sized by
+  // rotate_non_affine_number_ (indexed by element_index - static_number_ for rotating non-affine elements).
   Eigen::Array<Eigen::Matrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kAllNodeNumber>, Eigen::Dynamic,
                1>
       node_coordinate_initial_;
@@ -298,6 +456,22 @@ struct VolumeElementMesh : ElementMesh<VolumeElementTrait>,
   static inline void reorderVolumeElementIndicesByHilbert(
       std::vector<std::size_t>& source_indices, std::span<const std::size_t> element_tags,
       std::span<const std::size_t> node_tags,
+      const Eigen::Matrix<Real, VolumeElementTrait::kDimension, Eigen::Dynamic>& node_coordinate);
+
+  [[nodiscard]] inline std::vector<std::uint8_t> classifyAffineVolumeElements(
+      std::span<const std::size_t> node_tags,
+      const Eigen::Matrix<Real, VolumeElementTrait::kDimension, Eigen::Dynamic>& node_coordinate) const
+    requires SupportsAffineGeometry<VolumeElementTrait>;
+
+  static inline void demoteSmallAffineBuckets(std::vector<std::size_t>& static_affine_index,
+                                              std::vector<std::size_t>& static_non_affine_index,
+                                              std::vector<std::size_t>& rotate_non_affine_index,
+                                              std::vector<std::size_t>& rotate_affine_index);
+
+  static inline void alignBucketsToAoSoA(
+      std::vector<std::size_t>& static_affine_index, std::vector<std::size_t>& static_non_affine_index,
+      std::vector<std::size_t>& rotate_non_affine_index, std::vector<std::size_t>& rotate_affine_index,
+      std::span<const std::size_t> element_tags, std::span<const std::size_t> node_tags,
       const Eigen::Matrix<Real, VolumeElementTrait::kDimension, Eigen::Dynamic>& node_coordinate);
 
   inline void getVolumeElementMesh(
@@ -317,7 +491,10 @@ struct VolumeElementMesh : ElementMesh<VolumeElementTrait>,
 
 template <typename VolumeElementTrait>
 struct VolumeElementMeshDevice : ElementMeshDevice<VolumeElementTrait>,
-                                 VolumeElementBasisFunctionDevice<VolumeElementTrait> {
+                                 VolumeElementBasisFunctionDevice<VolumeElementTrait>,
+                                 VolumeElementBucketLayout,
+                                 VolumeElementAffineGeometryDataDevice<VolumeElementTrait>,
+                                 VolumeElementMassDataDevice<VolumeElementTrait> {
   Isize static_number_{0};
   Isize rotate_number_{0};
 
@@ -329,13 +506,37 @@ struct VolumeElementMeshDevice : ElementMeshDevice<VolumeElementTrait>,
   Device::FaceContiguousArray<Real, VolumeElementTrait, VolumeElementTrait::kDimension> adjacency_normal_vector_;
   Device::Array<std::uint8_t, VolumeElementTrait::kAdjacencyNumber> br2_face_multiplier_;
 
-  // Sized by rotate_number_ (indexed by element_index - static_number_).
+  // Sized by rotate_number_ (node_coordinate_initial_, adjacency_normal_vector_initial_) or rotate_non_affine_number_
+  // (jacobian_transpose_inverse_..._initial_).
   Device::Array<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kAllNodeNumber> node_coordinate_initial_;
   Device::Array<Real, VolumeElementTrait::kDimension,
                 VolumeElementTrait::kDimension * VolumeElementTrait::kQuadratureNumber>
       jacobian_transpose_inverse_multiply_determinant_and_weight_initial_;
   Device::FaceContiguousArray<Real, VolumeElementTrait, VolumeElementTrait::kDimension>
       adjacency_normal_vector_initial_;
+
+  [[nodiscard]] [[gnu::always_inline]] static inline Device::StaticMatrix<Real, VolumeElementTrait::kDimension,
+                                                                          VolumeElementTrait::kDimension>
+  loadRotationMatrix(
+      /*const*/ Device::DenseMatrixView<const Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>
+          rotation_matrix_view);
+
+  template <typename SourceMatrixView, typename DestinationMatrixView>
+  [[gnu::always_inline]] static inline void rotateMatrixColumns(
+      const Device::StaticMatrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>& rotation,
+      /*const*/ SourceMatrixView source, /*const*/ DestinationMatrixView destination, /*const*/ Isize column_begin,
+      /*const*/ Isize column_end, /*const*/ Isize column_stride);
+
+  template <int ThreadPerElement>
+  [[gnu::always_inline]] static inline void rotateAdjacencyNormals(
+      const Device::StaticMatrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>& rotation,
+      /*const*/
+      Device::FaceContiguousArrayView<const Real, VolumeElementTrait, VolumeElementTrait::kDimension>
+          adjacency_normal_initial_array,
+      /*const*/
+      Device::FaceContiguousArrayView<Real, VolumeElementTrait, VolumeElementTrait::kDimension>
+          adjacency_normal_current_array,
+      /*const*/ Isize rotate_index, /*const*/ Isize element_index, /*const*/ Isize local_thread);
 
   template <bool HasAdjacencyNormal>
   inline void rotateVolumeElementGeometry(
@@ -344,10 +545,15 @@ struct VolumeElementMeshDevice : ElementMeshDevice<VolumeElementTrait>,
   void transferVolumeElementMeshToDevice(const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh) {
     this->static_number_ = volume_element_mesh.static_number_;
     this->rotate_number_ = volume_element_mesh.rotate_number_;
+    static_cast<VolumeElementBucketLayout&>(*this) = volume_element_mesh.bucketLayout();
     this->ElementMeshDevice<VolumeElementTrait>::transferElementMeshToDevice(
         static_cast<const ElementMesh<VolumeElementTrait>&>(volume_element_mesh));
     this->VolumeElementBasisFunctionDevice<VolumeElementTrait>::transferVolumeElementBasisFunctionToDevice(
         static_cast<const VolumeElementBasisFunction<VolumeElementTrait>&>(volume_element_mesh));
+    this->VolumeElementAffineGeometryDataDevice<VolumeElementTrait>::transferAffineGeometryDataToDevice(
+        static_cast<const VolumeElementAffineGeometryData<VolumeElementTrait>&>(volume_element_mesh));
+    this->VolumeElementMassDataDevice<VolumeElementTrait>::transferMassDataToDevice(
+        static_cast<const VolumeElementMassData<VolumeElementTrait>&>(volume_element_mesh));
     Utils::transferToDevice(volume_element_mesh.local_mass_matrix_inverse_, this->local_mass_matrix_inverse_);
     Utils::transferToDevice(volume_element_mesh.jacobian_transpose_inverse_multiply_determinant_and_weight_,
                             this->jacobian_transpose_inverse_multiply_determinant_and_weight_);

@@ -1342,6 +1342,42 @@ consteval std::array<int, getElementNodeNumber<ElementType, PolynomialOrder>()> 
 }
 
 template <ElementEnum ElementType, int PolynomialOrder>
+consteval std::array<int, getElementNodeNumber<ElementType, PolynomialOrder>()> getElementGmshToTensorNodeIndex() {
+  constexpr int kNodeNumber{getElementNodeNumber<ElementType, PolynomialOrder>()};
+  constexpr std::array<int, kNodeNumber> kTensorToGmsh{getElementTensorToGmshNodeIndex<ElementType, PolynomialOrder>()};
+  std::array<int, kNodeNumber> inverse_index{};
+  inverse_index.fill(-1);
+  for (int tensor_node = 0; tensor_node < kNodeNumber; tensor_node++) {
+    inverse_index[static_cast<Usize>(kTensorToGmsh[static_cast<Usize>(tensor_node)])] = tensor_node;
+  }
+  return inverse_index;
+}
+
+template <ElementEnum ElementType, int PolynomialOrder>
+consteval std::array<int, getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()>
+getVolumeElementFaceNodeToTensorNodeIndex() {
+  constexpr int kAdjacencyNumber{getVolumeElementAdjacencyNumber<ElementType>()};
+  constexpr std::array<int, kAdjacencyNumber> kPerNodeNumber{
+      getVolumeElementPerAdjacencyNodeNumber<ElementType, PolynomialOrder>()};
+  constexpr std::array<int, kAdjacencyNumber + 1> kNodeSequence{
+      getVolumeElementAdjacencyNodeSequence<ElementType, PolynomialOrder>()};
+  constexpr std::array<Isize, getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()> kPerNodeIndex{
+      getVolumeElementPerAdjacencyNodeIndex<ElementType, PolynomialOrder>()};
+  constexpr std::array<int, getElementNodeNumber<ElementType, PolynomialOrder>()> kGmshToTensor{
+      getElementGmshToTensorNodeIndex<ElementType, PolynomialOrder>()};
+  std::array<int, getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()> face_to_tensor{};
+  for (int face = 0; face < kAdjacencyNumber; face++) {
+    const int start = kNodeSequence[static_cast<Usize>(face)];
+    const int node_number = kPerNodeNumber[static_cast<Usize>(face)];
+    for (int face_node = 0; face_node < node_number; face_node++) {
+      const int gmsh_node = kPerNodeIndex[static_cast<Usize>(start + face_node)];
+      face_to_tensor[static_cast<Usize>(start + face_node)] = kGmshToTensor[static_cast<Usize>(gmsh_node)];
+    }
+  }
+  return face_to_tensor;
+}
+
+template <ElementEnum ElementType, int PolynomialOrder>
 struct ElementTrait {
   static constexpr int kDimension{getElementDimension<ElementType>()};
   static constexpr ElementEnum kElementType{ElementType};
@@ -1364,6 +1400,10 @@ struct VolumeElementTensorTrait<ElementType, PolynomialOrder> {
   static constexpr int kQuadratureNumber1d{getVolumeElementQuadratureNumber1d<ElementType, PolynomialOrder>()};
   static constexpr std::array<int, getElementNodeNumber<ElementType, PolynomialOrder>()> kTensorToGmshNodeIndex{
       getElementTensorToGmshNodeIndex<ElementType, PolynomialOrder>()};
+  static constexpr std::array<int, getElementNodeNumber<ElementType, PolynomialOrder>()> kGmshToTensorNodeIndex{
+      getElementGmshToTensorNodeIndex<ElementType, PolynomialOrder>()};
+  static constexpr std::array<int, getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()>
+      kFaceNodeToTensorNodeIndex{getVolumeElementFaceNodeToTensorNodeIndex<ElementType, PolynomialOrder>()};
 };
 
 template <ElementEnum ElementType, int PolynomialOrder>

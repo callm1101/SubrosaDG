@@ -37,9 +37,10 @@ template <typename VolumeElementTrait>
   requires IsTensorProductElement<VolumeElementTrait>
 struct TensorOperator {
   // Tensor order is column-major lexicographic: i + n1 * j (2D) or i + n1 * (j + n1 * k) (3D).
-  template <int Rows>
-  static void gatherGmshToTensor(const Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& gmsh_values,
-                                 Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& tensor_values) {
+  template <typename Scalar, int Rows>
+  static void gatherGmshToTensor(
+      const Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kBasisFunctionNumber>& gmsh_values,
+      Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kBasisFunctionNumber>& tensor_values) {
     for (Isize tensor_node = 0; tensor_node < VolumeElementTrait::kBasisFunctionNumber; tensor_node++) {
       const Isize gmsh_node =
           static_cast<Isize>(VolumeElementTrait::kTensorToGmshNodeIndex[static_cast<Usize>(tensor_node)]);
@@ -47,10 +48,10 @@ struct TensorOperator {
     }
   }
 
-  template <int Rows>
+  template <typename Scalar, int Rows>
   static void scatterTensorToGmsh(
-      const Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& tensor_values,
-      Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& gmsh_values) {
+      const Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kBasisFunctionNumber>& tensor_values,
+      Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kBasisFunctionNumber>& gmsh_values) {
     for (Isize tensor_node = 0; tensor_node < VolumeElementTrait::kBasisFunctionNumber; tensor_node++) {
       const Isize gmsh_node =
           static_cast<Isize>(VolumeElementTrait::kTensorToGmshNodeIndex[static_cast<Usize>(tensor_node)]);
@@ -62,11 +63,11 @@ struct TensorOperator {
   // (OutputSize x InputSize) along Axis in {0, 1, 2}. Because Rows is innermost, every mode contraction maps to
   // kShape.outer_count_ contiguous Eigen matrix products of shape (kShape.inner_rows_ x InputSize) *
   // operator_matrix.transpose().
-  template <int Axis, int Extent0, int Extent1, int Extent2, bool Accumulate = false, int Rows, int OutputColumns,
-            typename MatrixDerived>
-  static void contractAxis(const Eigen::Matrix<Real, Rows, Extent0 * Extent1 * Extent2>& input,
+  template <int Axis, int Extent0, int Extent1, int Extent2, bool Accumulate = false, typename Scalar, int Rows,
+            int OutputColumns, typename MatrixDerived>
+  static void contractAxis(const Eigen::Matrix<Scalar, Rows, Extent0 * Extent1 * Extent2>& input,
                            const Eigen::MatrixBase<MatrixDerived>& operator_matrix,
-                           Eigen::Matrix<Real, Rows, OutputColumns>& output) {
+                           Eigen::Matrix<Scalar, Rows, OutputColumns>& output) {
     constexpr TensorContractionShape kShape = []() consteval -> TensorContractionShape {
       if constexpr (Axis == 0) {
         return {.input_size_ = Extent0,
@@ -87,12 +88,14 @@ struct TensorOperator {
         static_assert(false, "Unsupported contraction axis.");
       }
     }();
+    static_assert(std::same_as<typename MatrixDerived::Scalar, Scalar>,
+                  "contractAxis operator scalar type must match input tensor scalar type.");
     static_assert(MatrixDerived::ColsAtCompileTime == kShape.input_size_ && OutputColumns == kShape.output_columns_,
                   "contractAxis dimensions must match contracted tensor shape.");
     for (Isize outer = 0; outer < kShape.outer_count_; outer++) {
-      const Eigen::Map<const Eigen::Matrix<Real, kShape.inner_rows_, MatrixDerived::ColsAtCompileTime>> source(
+      const Eigen::Map<const Eigen::Matrix<Scalar, kShape.inner_rows_, MatrixDerived::ColsAtCompileTime>> source(
           input.data() + outer * kShape.inner_rows_ * MatrixDerived::ColsAtCompileTime);
-      Eigen::Map<Eigen::Matrix<Real, kShape.inner_rows_, MatrixDerived::RowsAtCompileTime>> destination(
+      Eigen::Map<Eigen::Matrix<Scalar, kShape.inner_rows_, MatrixDerived::RowsAtCompileTime>> destination(
           output.data() + outer * kShape.inner_rows_ * MatrixDerived::RowsAtCompileTime);
       if constexpr (Accumulate) {
         destination.noalias() += source * operator_matrix.transpose();
@@ -102,23 +105,23 @@ struct TensorOperator {
     }
   }
 
-  template <int Rows>
+  template <typename Scalar, int Rows>
   static void evaluateFromTensor(
-      const Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& tensor_values,
-      const Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
-      Eigen::Matrix<Real, Rows, VolumeElementTrait::kQuadratureNumber>& quadrature_values) {
+      const Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kBasisFunctionNumber>& tensor_values,
+      const Eigen::Matrix<Scalar, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
+      Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kQuadratureNumber>& quadrature_values) {
     if constexpr (VolumeElementTrait::kDimension == 2) {
-      Eigen::Matrix<Real, Rows, VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kQuadratureNumber1d> stage_1;
+      Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kQuadratureNumber1d> stage_1;
       contractAxis<1, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d, 1>(tensor_values, basis_1d,
                                                                                                stage_1);
       contractAxis<0, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kQuadratureNumber1d, 1>(stage_1, basis_1d,
                                                                                                      quadrature_values);
-    } else {
-      Eigen::Matrix<Real, Rows,
+    } else if constexpr (VolumeElementTrait::kDimension == 3) {
+      Eigen::Matrix<Scalar, Rows,
                     VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kNodeNumber1d *
                         VolumeElementTrait::kQuadratureNumber1d>
           stage_1;
-      Eigen::Matrix<Real, Rows,
+      Eigen::Matrix<Scalar, Rows,
                     VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kQuadratureNumber1d *
                         VolumeElementTrait::kQuadratureNumber1d>
           stage_2;
@@ -131,28 +134,28 @@ struct TensorOperator {
     }
   }
 
-  template <int Rows>
+  template <typename Scalar, int Rows>
   static void evaluateFromGmsh(
-      const Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& gmsh_values,
-      const Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
-      Eigen::Matrix<Real, Rows, VolumeElementTrait::kQuadratureNumber>& quadrature_values) {
-    Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber> tensor_values;
+      const Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kBasisFunctionNumber>& gmsh_values,
+      const Eigen::Matrix<Scalar, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
+      Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kQuadratureNumber>& quadrature_values) {
+    Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kBasisFunctionNumber> tensor_values;
     gatherGmshToTensor(gmsh_values, tensor_values);
     evaluateFromTensor(tensor_values, basis_1d, quadrature_values);
   }
 
-  template <int Rows>
+  template <typename Scalar, int Rows>
   static void evaluateReferenceGradientFromTensor(
-      const Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& tensor_values,
-      const Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
-      const Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
+      const Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kBasisFunctionNumber>& tensor_values,
+      const Eigen::Matrix<Scalar, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
+      const Eigen::Matrix<Scalar, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
           gradient_basis_1d,
-      std::array<Eigen::Matrix<Real, Rows, VolumeElementTrait::kQuadratureNumber>, VolumeElementTrait::kDimension>&
+      std::array<Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kQuadratureNumber>, VolumeElementTrait::kDimension>&
           reference_gradient) {
     if constexpr (VolumeElementTrait::kDimension == 2) {
-      Eigen::Matrix<Real, Rows, VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kQuadratureNumber1d>
+      Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kQuadratureNumber1d>
           stage_1_basis;
-      Eigen::Matrix<Real, Rows, VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kQuadratureNumber1d>
+      Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kQuadratureNumber1d>
           stage_1_gradient;
       contractAxis<1, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d, 1>(tensor_values, basis_1d,
                                                                                                stage_1_basis);
@@ -162,12 +165,12 @@ struct TensorOperator {
           stage_1_basis, gradient_basis_1d, reference_gradient[0]);
       contractAxis<0, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kQuadratureNumber1d, 1>(
           stage_1_gradient, basis_1d, reference_gradient[1]);
-    } else {
-      Eigen::Matrix<Real, Rows,
+    } else if constexpr (VolumeElementTrait::kDimension == 3) {
+      Eigen::Matrix<Scalar, Rows,
                     VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kNodeNumber1d *
                         VolumeElementTrait::kQuadratureNumber1d>
           stage_1_basis;
-      Eigen::Matrix<Real, Rows,
+      Eigen::Matrix<Scalar, Rows,
                     VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kNodeNumber1d *
                         VolumeElementTrait::kQuadratureNumber1d>
           stage_1_gradient;
@@ -175,15 +178,15 @@ struct TensorOperator {
                    VolumeElementTrait::kNodeNumber1d>(tensor_values, basis_1d, stage_1_basis);
       contractAxis<2, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d,
                    VolumeElementTrait::kNodeNumber1d>(tensor_values, gradient_basis_1d, stage_1_gradient);
-      Eigen::Matrix<Real, Rows,
+      Eigen::Matrix<Scalar, Rows,
                     VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kQuadratureNumber1d *
                         VolumeElementTrait::kQuadratureNumber1d>
           stage_2_basis_basis;
-      Eigen::Matrix<Real, Rows,
+      Eigen::Matrix<Scalar, Rows,
                     VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kQuadratureNumber1d *
                         VolumeElementTrait::kQuadratureNumber1d>
           stage_2_basis_gradient;
-      Eigen::Matrix<Real, Rows,
+      Eigen::Matrix<Scalar, Rows,
                     VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kQuadratureNumber1d *
                         VolumeElementTrait::kQuadratureNumber1d>
           stage_2_gradient_basis;
@@ -203,36 +206,36 @@ struct TensorOperator {
     }
   }
 
-  template <int Rows>
+  template <typename Scalar, int Rows>
   static void evaluateReferenceGradientFromGmsh(
-      const Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& gmsh_values,
-      const Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
-      const Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
+      const Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kBasisFunctionNumber>& gmsh_values,
+      const Eigen::Matrix<Scalar, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
+      const Eigen::Matrix<Scalar, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
           gradient_basis_1d,
-      std::array<Eigen::Matrix<Real, Rows, VolumeElementTrait::kQuadratureNumber>, VolumeElementTrait::kDimension>&
+      std::array<Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kQuadratureNumber>, VolumeElementTrait::kDimension>&
           reference_gradient) {
-    Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber> tensor_values;
+    Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kBasisFunctionNumber> tensor_values;
     gatherGmshToTensor(gmsh_values, tensor_values);
     evaluateReferenceGradientFromTensor(tensor_values, basis_1d, gradient_basis_1d, reference_gradient);
   }
 
-  template <int Rows>
+  template <typename Scalar, int Rows>
   static void projectValueToTensor(
-      const Eigen::Matrix<Real, Rows, VolumeElementTrait::kQuadratureNumber>& quadrature_values,
-      const Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
-      Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& tensor_residual) {
+      const Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kQuadratureNumber>& quadrature_values,
+      const Eigen::Matrix<Scalar, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
+      Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kBasisFunctionNumber>& tensor_residual) {
     if constexpr (VolumeElementTrait::kDimension == 2) {
-      Eigen::Matrix<Real, Rows, VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kQuadratureNumber1d> stage_1;
+      Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kQuadratureNumber1d> stage_1;
       contractAxis<0, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kQuadratureNumber1d, 1>(
           quadrature_values, basis_1d.transpose(), stage_1);
       contractAxis<1, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kQuadratureNumber1d, 1>(
           stage_1, basis_1d.transpose(), tensor_residual);
-    } else {
-      Eigen::Matrix<Real, Rows,
+    } else if constexpr (VolumeElementTrait::kDimension == 3) {
+      Eigen::Matrix<Scalar, Rows,
                     VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kQuadratureNumber1d *
                         VolumeElementTrait::kQuadratureNumber1d>
           stage_1;
-      Eigen::Matrix<Real, Rows,
+      Eigen::Matrix<Scalar, Rows,
                     VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kNodeNumber1d *
                         VolumeElementTrait::kQuadratureNumber1d>
           stage_2;
@@ -245,39 +248,39 @@ struct TensorOperator {
     }
   }
 
-  template <int Rows>
+  template <typename Scalar, int Rows>
   static void projectValueToGmsh(
-      const Eigen::Matrix<Real, Rows, VolumeElementTrait::kQuadratureNumber>& quadrature_values,
-      const Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
-      Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& gmsh_residual) {
-    Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber> tensor_residual;
+      const Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kQuadratureNumber>& quadrature_values,
+      const Eigen::Matrix<Scalar, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
+      Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kBasisFunctionNumber>& gmsh_residual) {
+    Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kBasisFunctionNumber> tensor_residual;
     projectValueToTensor(quadrature_values, basis_1d, tensor_residual);
     scatterTensorToGmsh(tensor_residual, gmsh_residual);
   }
 
-  template <int Rows, int Axis0Columns>
+  template <typename Scalar, int Rows, int Axis0Columns>
   static void finishProjectFluxToTensor(
-      const Eigen::Matrix<Real, Rows, Axis0Columns>& axis_x,
-      const std::array<Eigen::Matrix<Real, Rows, VolumeElementTrait::kQuadratureNumber>,
+      const Eigen::Matrix<Scalar, Rows, Axis0Columns>& axis_x,
+      const std::array<Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kQuadratureNumber>,
                        VolumeElementTrait::kDimension>& flux_quadrature,
-      const Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
-      const Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
+      const Eigen::Matrix<Scalar, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
+      const Eigen::Matrix<Scalar, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
           gradient_basis_1d,
-      Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& tensor_residual) {
+      Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kBasisFunctionNumber>& tensor_residual) {
     if constexpr (VolumeElementTrait::kDimension == 2) {
-      Eigen::Matrix<Real, Rows, VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kQuadratureNumber1d> axis_y;
+      Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kQuadratureNumber1d> axis_y;
       contractAxis<0, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kQuadratureNumber1d, 1>(
           flux_quadrature[1], basis_1d.transpose(), axis_y);
       contractAxis<1, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kQuadratureNumber1d, 1>(
           axis_x, basis_1d.transpose(), tensor_residual);
       contractAxis<1, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kQuadratureNumber1d, 1, true>(
           axis_y, gradient_basis_1d.transpose(), tensor_residual);
-    } else {
-      Eigen::Matrix<Real, Rows,
+    } else if constexpr (VolumeElementTrait::kDimension == 3) {
+      Eigen::Matrix<Scalar, Rows,
                     VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kQuadratureNumber1d *
                         VolumeElementTrait::kQuadratureNumber1d>
           axis_y;
-      Eigen::Matrix<Real, Rows,
+      Eigen::Matrix<Scalar, Rows,
                     VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kQuadratureNumber1d *
                         VolumeElementTrait::kQuadratureNumber1d>
           axis_z;
@@ -285,11 +288,11 @@ struct TensorOperator {
                    VolumeElementTrait::kQuadratureNumber1d>(flux_quadrature[1], basis_1d.transpose(), axis_y);
       contractAxis<0, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kQuadratureNumber1d,
                    VolumeElementTrait::kQuadratureNumber1d>(flux_quadrature[2], basis_1d.transpose(), axis_z);
-      Eigen::Matrix<Real, Rows,
+      Eigen::Matrix<Scalar, Rows,
                     VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kNodeNumber1d *
                         VolumeElementTrait::kQuadratureNumber1d>
           plane_xy;
-      Eigen::Matrix<Real, Rows,
+      Eigen::Matrix<Scalar, Rows,
                     VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kNodeNumber1d *
                         VolumeElementTrait::kQuadratureNumber1d>
           plane_z;
@@ -308,37 +311,37 @@ struct TensorOperator {
   }
 
   // Project reference-frame fluxes to tensor-ordered nodes.
-  template <int Rows>
+  template <typename Scalar, int Rows>
   static void projectFluxToTensor(
-      const std::array<Eigen::Matrix<Real, Rows, VolumeElementTrait::kQuadratureNumber>,
+      const std::array<Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kQuadratureNumber>,
                        VolumeElementTrait::kDimension>& flux_quadrature,
-      const Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
-      const Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
+      const Eigen::Matrix<Scalar, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
+      const Eigen::Matrix<Scalar, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
           gradient_basis_1d,
-      Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& tensor_residual) {
+      Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kBasisFunctionNumber>& tensor_residual) {
     constexpr int kAxis2Extent{(VolumeElementTrait::kDimension == 3) ? VolumeElementTrait::kQuadratureNumber1d : 1};
     constexpr int kAxis0Columns{VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kQuadratureNumber1d *
                                 kAxis2Extent};
-    Eigen::Matrix<Real, Rows, kAxis0Columns> axis_x;
+    Eigen::Matrix<Scalar, Rows, kAxis0Columns> axis_x;
     contractAxis<0, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kQuadratureNumber1d, kAxis2Extent>(
         flux_quadrature[0], gradient_basis_1d.transpose(), axis_x);
     finishProjectFluxToTensor(axis_x, flux_quadrature, basis_1d, gradient_basis_1d, tensor_residual);
   }
 
   // Project reference-frame fluxes with a volume source term folded into the first axis contraction.
-  template <int Rows>
+  template <typename Scalar, int Rows>
   static void projectFluxToTensor(
-      const std::array<Eigen::Matrix<Real, Rows, VolumeElementTrait::kQuadratureNumber>,
+      const std::array<Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kQuadratureNumber>,
                        VolumeElementTrait::kDimension>& flux_quadrature,
-      const Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
-      const Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
+      const Eigen::Matrix<Scalar, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
+      const Eigen::Matrix<Scalar, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
           gradient_basis_1d,
-      Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& tensor_residual,
-      const Eigen::Matrix<Real, Rows, VolumeElementTrait::kQuadratureNumber>& source_quadrature) {
+      Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kBasisFunctionNumber>& tensor_residual,
+      const Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kQuadratureNumber>& source_quadrature) {
     constexpr int kAxis2Extent{(VolumeElementTrait::kDimension == 3) ? VolumeElementTrait::kQuadratureNumber1d : 1};
     constexpr int kAxis0Columns{VolumeElementTrait::kNodeNumber1d * VolumeElementTrait::kQuadratureNumber1d *
                                 kAxis2Extent};
-    Eigen::Matrix<Real, Rows, kAxis0Columns> axis_x;
+    Eigen::Matrix<Scalar, Rows, kAxis0Columns> axis_x;
     contractAxis<0, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kQuadratureNumber1d, kAxis2Extent>(
         flux_quadrature[0], gradient_basis_1d.transpose(), axis_x);
     contractAxis<0, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kQuadratureNumber1d, kAxis2Extent,
@@ -346,29 +349,29 @@ struct TensorOperator {
     finishProjectFluxToTensor(axis_x, flux_quadrature, basis_1d, gradient_basis_1d, tensor_residual);
   }
 
-  template <int Rows>
+  template <typename Scalar, int Rows>
   static void projectFluxToGmsh(
-      const std::array<Eigen::Matrix<Real, Rows, VolumeElementTrait::kQuadratureNumber>,
+      const std::array<Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kQuadratureNumber>,
                        VolumeElementTrait::kDimension>& flux_quadrature,
-      const Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
-      const Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
+      const Eigen::Matrix<Scalar, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
+      const Eigen::Matrix<Scalar, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
           gradient_basis_1d,
-      Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& gmsh_residual) {
-    Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber> tensor_residual;
+      Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kBasisFunctionNumber>& gmsh_residual) {
+    Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kBasisFunctionNumber> tensor_residual;
     projectFluxToTensor(flux_quadrature, basis_1d, gradient_basis_1d, tensor_residual);
     scatterTensorToGmsh(tensor_residual, gmsh_residual);
   }
 
-  template <int Rows>
+  template <typename Scalar, int Rows>
   static void projectFluxToGmsh(
-      const std::array<Eigen::Matrix<Real, Rows, VolumeElementTrait::kQuadratureNumber>,
+      const std::array<Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kQuadratureNumber>,
                        VolumeElementTrait::kDimension>& flux_quadrature,
-      const Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
-      const Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
+      const Eigen::Matrix<Scalar, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>& basis_1d,
+      const Eigen::Matrix<Scalar, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
           gradient_basis_1d,
-      Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& gmsh_residual,
-      const Eigen::Matrix<Real, Rows, VolumeElementTrait::kQuadratureNumber>& source_quadrature) {
-    Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber> tensor_residual;
+      Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kBasisFunctionNumber>& gmsh_residual,
+      const Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kQuadratureNumber>& source_quadrature) {
+    Eigen::Matrix<Scalar, Rows, VolumeElementTrait::kBasisFunctionNumber> tensor_residual;
     projectFluxToTensor(flux_quadrature, basis_1d, gradient_basis_1d, tensor_residual, source_quadrature);
     scatterTensorToGmsh(tensor_residual, gmsh_residual);
   }
@@ -482,7 +485,7 @@ struct TensorOperatorDevice {
   }
 
   template <int Rows, LayoutEnum Layout, int ElementBlock, int ThreadPerElement>
-  static void loadGmshToSharedTensor(
+  [[gnu::always_inline]] static void loadGmshToSharedTensor(
       const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item,
       const Device::MatrixView<const Real, Rows, VolumeElementTrait::kBasisFunctionNumber, Layout> global_gmsh,
       Device::SharedMatrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber, ElementBlock>& shared_tensor) {
@@ -501,7 +504,7 @@ struct TensorOperatorDevice {
   }
 
   template <int Rows, int NodesPerThread, LayoutEnum Layout, int ElementBlock, int ThreadPerElement>
-  static void storeRegisterTensorToGmsh(
+  [[gnu::always_inline]] static void storeRegisterTensorToGmsh(
       const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item,
       const Device::StaticMatrix<Real, Rows, NodesPerThread>& register_tensor,
       const Device::MatrixView<Real, Rows, VolumeElementTrait::kBasisFunctionNumber, Layout> global_gmsh) {
@@ -525,10 +528,11 @@ struct TensorOperatorDevice {
   // Extract a 2D node slice (and optional 3D z-derivative slice) at quadrature_k from either staged shared_tensor
   // (3D only, tensor node-fastest) or global Gmsh-ordered AoSoA MatrixView (row-fastest for 32-byte coalescing).
   template <int BatchRows, bool ComputeZDerivative, typename SourceMatrix, int ElementBlock, int ThreadPerElement>
-  static void extractSlice(const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item,
-                           [[maybe_unused]] const SharedBasis1d& shared_basis_1d, const SourceMatrix& source,
-                           const TensorSliceWorkspace<VolumeElementTrait, ElementBlock>& workspace,
-                           [[maybe_unused]] const Isize quadrature_k, const Isize row_offset = 0) {
+  [[gnu::always_inline]] static void extractSlice(
+      const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item,
+      [[maybe_unused]] const SharedBasis1d& shared_basis_1d, const SourceMatrix& source,
+      const TensorSliceWorkspace<VolumeElementTrait, ElementBlock>& workspace,
+      [[maybe_unused]] const Isize quadrature_k, const Isize row_offset = 0) {
     constexpr bool kFromShared{requires { SourceMatrix::kElementBlock; }};
     if (!work_item.isValid()) {
       return;
@@ -545,7 +549,7 @@ struct TensorOperatorDevice {
         const Isize gmsh_node =
             static_cast<Isize>(VolumeElementTrait::kTensorToGmshNodeIndex[static_cast<Usize>(task.local_index_)]);
         slice_node(task.batch_row_, task.local_index_) = source(source_row, gmsh_node);
-      } else {
+      } else if constexpr (VolumeElementTrait::kDimension == 3) {
         Real value_sum = 0.0_r;
         [[maybe_unused]] Real derivative_sum = 0.0_r;
 #pragma unroll
@@ -575,7 +579,7 @@ struct TensorOperatorDevice {
   // Forward 2D (i, j) interpolation from slice_input -> thread registers quadrature_values.
   // Internal barrier separates Stage J (slice_mixed write) and Stage I (slice_mixed read); no trailing barrier.
   template <int BatchRows, int InputRows, int TotalRows, int ElementBlock, int ThreadPerElement>
-  static void interpolateSlice2d(
+  [[gnu::always_inline]] static void interpolateSlice2d(
       const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const SharedBasis1d& shared_basis_1d,
       const Device::SharedMatrix<Real, InputRows, kSliceNodeNumber, ElementBlock>& slice_input,
       const Isize input_row_offset, Device::SharedMatrix<Real, BatchRows, kSliceMixedNumber, ElementBlock>& slice_mixed,
@@ -618,7 +622,7 @@ struct TensorOperatorDevice {
   // Forward 2D (i, j) reference gradient from slice_input -> thread registers reference_gradient.
   // Single internal barrier; no trailing barrier.
   template <int BatchRows, int InputRows, int TotalRows, int ElementBlock, int ThreadPerElement>
-  static void evaluateSliceReferenceGradient2d(
+  [[gnu::always_inline]] static void evaluateSliceReferenceGradient2d(
       const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const SharedBasis1d& shared_basis_1d,
       const Device::SharedMatrix<Real, InputRows, kSliceNodeNumber, ElementBlock>& slice_input,
       const Isize input_row_offset,
@@ -691,10 +695,10 @@ struct TensorOperatorDevice {
 
   template <int BatchRows, bool ComputeGradient, int TotalRows, int ElementBlock, int ThreadPerElement,
             typename SourceType, typename OutputContainer>
-  static void evaluateSlice(const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item,
-                            const SharedBasis1d& shared_basis_1d, const SourceType& source,
-                            const TensorSliceWorkspace<VolumeElementTrait, ElementBlock>& workspace,
-                            [[maybe_unused]] const Isize quadrature_k, OutputContainer& output) {
+  [[gnu::always_inline]] static void evaluateSlice(
+      const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const SharedBasis1d& shared_basis_1d,
+      const SourceType& source, const TensorSliceWorkspace<VolumeElementTrait, ElementBlock>& workspace,
+      [[maybe_unused]] const Isize quadrature_k, OutputContainer& output) {
     constexpr bool kFromShared{requires { SourceType::kElementBlock; }};
     static_assert(TotalRows % BatchRows == 0, "TotalRows must be divisible by BatchRows.");
     constexpr int kNodeRows{(ComputeGradient && VolumeElementTrait::kDimension == 3) ? (2 * BatchRows) : BatchRows};
@@ -703,8 +707,10 @@ struct TensorOperatorDevice {
         return BatchRows;
       } else if constexpr (VolumeElementTrait::kDimension == 2) {
         return 2 * BatchRows;
-      } else {
+      } else if constexpr (VolumeElementTrait::kDimension == 3) {
         return 3 * BatchRows;
+      } else {
+        static_assert(false, "Unsupported dimension.");
       }
     }();
     using NodeSlice = Device::SharedMatrix<Real, kNodeRows, kSliceNodeNumber, ElementBlock>;
@@ -748,7 +754,7 @@ struct TensorOperatorDevice {
   // High-level forward slice evaluation across all TotalRows in BatchRows chunks (with inter-batch barriers, no
   // trailing barrier). 2D shared sources read directly without extraction; 3D and global sources extract first.
   template <int BatchRows, int TotalRows, int ElementBlock, int ThreadPerElement>
-  static void evaluateSliceFromShared(
+  [[gnu::always_inline]] static void evaluateSliceFromShared(
       const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const SharedBasis1d& shared_basis_1d,
       const Device::SharedMatrix<Real, TotalRows, VolumeElementTrait::kBasisFunctionNumber, ElementBlock>&
           shared_tensor,
@@ -759,7 +765,7 @@ struct TensorOperatorDevice {
   }
 
   template <int BatchRows, int TotalRows, int ElementBlock, int ThreadPerElement>
-  static void evaluateSliceFromGlobal(
+  [[gnu::always_inline]] static void evaluateSliceFromGlobal(
       const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const SharedBasis1d& shared_basis_1d,
       const Device::ArrayView<const Real, TotalRows, VolumeElementTrait::kBasisFunctionNumber> global_gmsh_array,
       const TensorSliceWorkspace<VolumeElementTrait, ElementBlock>& workspace, const Isize quadrature_k,
@@ -769,7 +775,7 @@ struct TensorOperatorDevice {
   }
 
   template <int BatchRows, int TotalRows, int ElementBlock, int ThreadPerElement>
-  static void evaluateSliceReferenceGradientFromShared(
+  [[gnu::always_inline]] static void evaluateSliceReferenceGradientFromShared(
       const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const SharedBasis1d& shared_basis_1d,
       const Device::SharedMatrix<Real, TotalRows, VolumeElementTrait::kBasisFunctionNumber, ElementBlock>&
           shared_tensor,
@@ -780,7 +786,7 @@ struct TensorOperatorDevice {
   }
 
   template <int BatchRows, int TotalRows, int ElementBlock, int ThreadPerElement>
-  static void evaluateSliceReferenceGradientFromGlobal(
+  [[gnu::always_inline]] static void evaluateSliceReferenceGradientFromGlobal(
       const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const SharedBasis1d& shared_basis_1d,
       const Device::ArrayView<const Real, TotalRows, VolumeElementTrait::kBasisFunctionNumber> global_gmsh_array,
       const TensorSliceWorkspace<VolumeElementTrait, ElementBlock>& workspace, const Isize quadrature_k,
@@ -791,10 +797,10 @@ struct TensorOperatorDevice {
 
   // Stage register slice quadrature values into BackwardValueQuadratureSlice and synchronize before projection.
   template <int BatchRows, int TotalRows, int ElementBlock, int ThreadPerElement>
-  static void stageSliceValue(const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item,
-                              const TensorSliceWorkspace<VolumeElementTrait, ElementBlock>& workspace,
-                              const Isize row_offset,
-                              const Device::StaticVector<Real, TotalRows>& slice_quadrature_values) {
+  [[gnu::always_inline]] static void stageSliceValue(
+      const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item,
+      const TensorSliceWorkspace<VolumeElementTrait, ElementBlock>& workspace, const Isize row_offset,
+      const Device::StaticVector<Real, TotalRows>& slice_quadrature_values) {
     using QuadratureSlice =
         TensorSliceWorkspace<VolumeElementTrait, ElementBlock>::template BackwardValueQuadratureSlice<BatchRows>;
     QuadratureSlice slice_quadrature = workspace.template backwardValueQuadratureSlice<BatchRows>();
@@ -810,7 +816,7 @@ struct TensorOperatorDevice {
   // Backward value projection from pre-populated and synchronized BackwardValueQuadratureSlice into registers.
   // Only internal write-to-read barriers are placed; caller owns barrier before overwriting workspace.
   template <int BatchRows, int TotalRows, int NodesPerThread, int ElementBlock, int ThreadPerElement>
-  static void projectSliceValueAndAccumulate(
+  [[gnu::always_inline]] static void projectSliceValueAndAccumulate(
       const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const SharedBasis1d& shared_basis_1d,
       const TensorSliceWorkspace<VolumeElementTrait, ElementBlock>& workspace,
       [[maybe_unused]] const Isize quadrature_k, const Isize row_offset,
@@ -820,7 +826,6 @@ struct TensorOperatorDevice {
     const QuadratureSlice slice_quadrature = workspace.template backwardValueQuadratureSlice<BatchRows>();
     Device::SharedMatrix<Real, BatchRows, kSliceMixedNumber, ElementBlock> slice_mixed =
         workspace.template slice<BatchRows, kSliceMixedNumber>(QuadratureSlice::kBufferSize);
-
     if (work_item.isValid()) {
       constexpr Isize kStage1Tasks{BatchRows * kSliceMixedNumber};
       for (Isize task_index = work_item.local_thread_; task_index < kStage1Tasks; task_index += ThreadPerElement) {
@@ -838,7 +843,6 @@ struct TensorOperatorDevice {
       }
     }
     work_item.barrier();
-
     if constexpr (VolumeElementTrait::kDimension == 2) {
       if (work_item.isValid()) {
 #pragma unroll
@@ -860,7 +864,7 @@ struct TensorOperatorDevice {
           }
         }
       }
-    } else {
+    } else if constexpr (VolumeElementTrait::kDimension == 3) {
       Device::SharedMatrix<Real, BatchRows, kSliceNodeNumber, ElementBlock> slice_output =
           workspace.template reuse<BatchRows, kSliceNodeNumber>(slice_quadrature);
       if (work_item.isValid()) {
@@ -879,7 +883,6 @@ struct TensorOperatorDevice {
         }
       }
       work_item.barrier();
-
       if (work_item.isValid()) {
 #pragma unroll
         for (Isize local_column = 0; local_column < NodesPerThread; local_column++) {
@@ -902,10 +905,10 @@ struct TensorOperatorDevice {
   // Stage register slice flux (and optional source) into BackwardFluxQuadratureSlice and synchronize before
   // projectSliceFluxAndAccumulate.
   template <int BatchRows, int TotalRows, int ElementBlock, int ThreadPerElement>
-  static void stageSliceFlux(const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item,
-                             const TensorSliceWorkspace<VolumeElementTrait, ElementBlock>& workspace,
-                             const Isize row_offset,
-                             const Device::StaticMatrix<Real, TotalRows, VolumeElementTrait::kDimension>& local_flux) {
+  [[gnu::always_inline]] static void stageSliceFlux(
+      const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item,
+      const TensorSliceWorkspace<VolumeElementTrait, ElementBlock>& workspace, const Isize row_offset,
+      const Device::StaticMatrix<Real, TotalRows, VolumeElementTrait::kDimension>& local_flux) {
     using QuadratureSlice =
         TensorSliceWorkspace<VolumeElementTrait, ElementBlock>::template BackwardFluxQuadratureSlice<BatchRows, false>;
     QuadratureSlice slice_quadrature = workspace.template backwardFluxQuadratureSlice<BatchRows, false>();
@@ -923,11 +926,11 @@ struct TensorOperatorDevice {
   }
 
   template <int BatchRows, int TotalRows, int ElementBlock, int ThreadPerElement>
-  static void stageSliceFlux(const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item,
-                             const TensorSliceWorkspace<VolumeElementTrait, ElementBlock>& workspace,
-                             const Isize row_offset,
-                             const Device::StaticMatrix<Real, TotalRows, VolumeElementTrait::kDimension>& local_flux,
-                             const Device::StaticVector<Real, TotalRows>& local_source) {
+  [[gnu::always_inline]] static void stageSliceFlux(
+      const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item,
+      const TensorSliceWorkspace<VolumeElementTrait, ElementBlock>& workspace, const Isize row_offset,
+      const Device::StaticMatrix<Real, TotalRows, VolumeElementTrait::kDimension>& local_flux,
+      const Device::StaticVector<Real, TotalRows>& local_source) {
     using QuadratureSlice =
         TensorSliceWorkspace<VolumeElementTrait, ElementBlock>::template BackwardFluxQuadratureSlice<BatchRows, true>;
     QuadratureSlice slice_quadrature = workspace.template backwardFluxQuadratureSlice<BatchRows, true>();
@@ -953,7 +956,7 @@ struct TensorOperatorDevice {
   // registers. Only internal write-to-read barriers are placed; caller owns barrier before overwriting workspace.
   template <int BatchRows, bool HasSourceTerm, int TotalRows, int NodesPerThread, int ElementBlock,
             int ThreadPerElement>
-  static void projectSliceFluxAndAccumulate(
+  [[gnu::always_inline]] static void projectSliceFluxAndAccumulate(
       const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const SharedBasis1d& shared_basis_1d,
       const TensorSliceWorkspace<VolumeElementTrait, ElementBlock>& workspace,
       [[maybe_unused]] const Isize quadrature_k, const Isize row_offset,
@@ -965,7 +968,6 @@ struct TensorOperatorDevice {
     Device::SharedMatrix<Real, VolumeElementTrait::kDimension * BatchRows, kSliceMixedNumber, ElementBlock>
         slice_mixed = workspace.template slice<VolumeElementTrait::kDimension * BatchRows, kSliceMixedNumber>(
             QuadratureSlice::kBufferSize);
-
     if (work_item.isValid()) {
       constexpr Isize kStage1Tasks{BatchRows * kSliceMixedNumber};
       for (Isize task_index = work_item.local_thread_; task_index < kStage1Tasks; task_index += ThreadPerElement) {
@@ -998,7 +1000,6 @@ struct TensorOperatorDevice {
       }
     }
     work_item.barrier();
-
     if constexpr (VolumeElementTrait::kDimension == 2) {
       if (work_item.isValid()) {
 #pragma unroll
@@ -1022,7 +1023,7 @@ struct TensorOperatorDevice {
           }
         }
       }
-    } else {
+    } else if constexpr (VolumeElementTrait::kDimension == 3) {
       Device::SharedMatrix<Real, 2 * BatchRows, kSliceNodeNumber, ElementBlock> slice_output =
           workspace.template reuse<2 * BatchRows, kSliceNodeNumber>(slice_quadrature);
       if (work_item.isValid()) {
@@ -1047,7 +1048,6 @@ struct TensorOperatorDevice {
         }
       }
       work_item.barrier();
-
       if (work_item.isValid()) {
 #pragma unroll
         for (Isize local_column = 0; local_column < NodesPerThread; local_column++) {
@@ -1070,7 +1070,8 @@ struct TensorOperatorDevice {
   }
 };
 
-template <typename VolumeElementTrait, int ConservedVariableNumber, bool HasGradient, bool HasSourceTerm>
+template <typename VolumeElementTrait, int ConservedVariableNumber, bool HasGradient, bool HasSourceTerm,
+          bool IsAffine = false>
   requires IsTensorProductElement<VolumeElementTrait>
 struct TensorVolumeQuadraturePlan {
   using TensorOperator = TensorOperatorDevice<VolumeElementTrait>;
@@ -1080,6 +1081,10 @@ struct TensorVolumeQuadraturePlan {
       Device::SharedMatrix<Real, ConservedVariableNumber, VolumeElementTrait::kBasisFunctionNumber,
                            WorkGroup::kElementBlock>;
   static constexpr int kNodesPerThread{WorkGroup::getColumnsPerThread(VolumeElementTrait::kBasisFunctionNumber)};
+  static constexpr Usize kWeightOffset{SharedBasis1d::kBufferSize};
+  static constexpr Usize kWeightSize{IsAffine ? static_cast<Usize>(VolumeElementTrait::kQuadratureNumber1d) : Usize{0}};
+  static constexpr Usize kFixedHeaderSize{SharedBasis1d::kBufferSize + kWeightSize};
+  static constexpr Usize kFixedHeaderBytes{kFixedHeaderSize * sizeof(Real)};
 
   static constexpr Usize kFullForwardConservedScratchSize{
       TensorOperator::template forwardValueScratchSize<ConservedVariableNumber, WorkGroup::kElementBlock>()};
@@ -1096,9 +1101,10 @@ struct TensorVolumeQuadraturePlan {
   static constexpr Usize kFullSliceBytes{std::max({kFullForwardConservedScratchSize, kFullForwardRotationScratchSize,
                                                    kFullForwardGradientScratchSize, kFullBackwardFluxScratchSize}) *
                                          sizeof(Real)};
-  static constexpr bool kCanStageConservedVariable{Device::canStageTensorFieldInShared(
-      SharedBasis1d::kBufferBytes, SharedConservedVariable::kBufferBytes, kFullSliceBytes)};
-  static constexpr Usize kScratchOffset{SharedBasis1d::kBufferSize +
+  static constexpr bool kCanStageConservedVariable{
+      Device::canStageTensorFieldInShared(kFixedHeaderBytes, SharedConservedVariable::kBufferBytes, kFullSliceBytes)};
+  static constexpr Usize kConservedVariableOffset{kFixedHeaderSize};
+  static constexpr Usize kScratchOffset{kFixedHeaderSize +
                                         (kCanStageConservedVariable ? SharedConservedVariable::kBufferSize : 0)};
   static constexpr Usize kAvailableSliceBytes{Device::kTensorSharedMemoryBudget - kScratchOffset * sizeof(Real)};
   static constexpr int kConservedForwardBatch{

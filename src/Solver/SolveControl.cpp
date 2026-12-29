@@ -263,9 +263,16 @@ struct VolumeElementSolver : VolumeElementSolverData<VolumeElementTrait, Simulat
       Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
                     VolumeElementTrait::kPerAdjacencyNodeNumber[FaceIndex]>& projection) const;
 
+  template <int Rows>
+  static inline void applyVolumeElementMassInverse(
+      const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh, /*const*/ Isize element_index,
+      const Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& rhs,
+      Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& solution);
+
   inline void updateVolumeElementBasisFunctionCoefficient(
       const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh,
-      const TimeIntegration<SimulationControl>& time_integration, /*const*/ int rk_step);
+      const TimeIntegration<SimulationControl>& time_integration, /*const*/ int rk_step,
+      /*const*/ bool store_residual = true);
 
   inline void updateVolumeElementGradientBasisFunctionCoefficient(
       const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh);
@@ -297,15 +304,22 @@ struct VolumeElementSolverDevice : VolumeElementSolverDataDevice<VolumeElementTr
       [[maybe_unused]] const Device::Vector<Real, 3>& rotation_axis, /*const*/ Real rotation_angular_velocity,
       const Device::Matrix<Real, SimulationControl::kDimension, SimulationControl::kDimension>& rotation_matrix);
 
-  template <bool Accumulate, bool Negate, int QuadratureRows, int SliceQuadratureNumber, int ElementBlock>
-  static inline void projectRawFluxToSliceQuadrature(
+  template <bool Accumulate, bool Negate, bool ScaleWeight = false, int QuadratureRows, int SliceQuadratureNumber,
+            int ElementBlock>
+  [[gnu::always_inline]] static inline void projectRawFluxToSliceQuadrature(
       const Device::StaticMatrix<Real, SimulationControl::kDimension, SimulationControl::kConservedVariableNumber>&
           raw_flux,
-      Device::MatrixView<const Real, SimulationControl::kDimension, SimulationControl::kDimension>
-          jacobian_transpose_inverse_multiply_determinant_and_weight,
+      Device::MatrixView<const Real, SimulationControl::kDimension, SimulationControl::kDimension> jacobian_matrix,
       /*const*/ Isize slice_quadrature_index,
-      Device::SharedMatrix<Real, QuadratureRows, SliceQuadratureNumber, ElementBlock>& slice_quadrature)
+      Device::SharedMatrix<Real, QuadratureRows, SliceQuadratureNumber, ElementBlock>& slice_quadrature,
+      /*const*/ Real quadrature_weight = 1.0_r)
     requires IsTensorProductElement<VolumeElementTrait>;
+
+  template <bool IsAffine>
+  inline void computeTensorVolumeElementQuadratureBucket(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
+      [[maybe_unused]] const SourceTermDevice<SimulationControl>& source_term, ElementBucketRange bucket)
+    requires(IsTensorProductElement<VolumeElementTrait> && (!IsAffine || SupportsAffineGeometry<VolumeElementTrait>));
 
   inline void computeTensorVolumeElementQuadrature(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
@@ -321,12 +335,20 @@ struct VolumeElementSolverDevice : VolumeElementSolverDataDevice<VolumeElementTr
                                              [[maybe_unused]] const SourceTermDevice<SimulationControl>& source_term);
 
   template <typename StoreCallback>
-  static inline void applyWeightedJacobianToReferenceGradient(
+  [[gnu::always_inline]] static inline void applyWeightedJacobianToReferenceGradient(
       const Device::StaticMatrix<Real, SimulationControl::kConservedVariableNumber, SimulationControl::kDimension>&
           reference_gradient,
       Device::MatrixView<const Real, SimulationControl::kDimension, SimulationControl::kDimension>
           jacobian_transpose_inverse_multiply_determinant_and_weight,
       StoreCallback&& store_weighted_gradient)
+    requires IsTensorProductElement<VolumeElementTrait>;
+
+  inline void computeAffineTensorVolumeElementGradientQuadrature(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
+    requires(IsTensorProductElement<VolumeElementTrait> && SupportsAffineGeometry<VolumeElementTrait>);
+
+  inline void computeNonAffineTensorVolumeElementGradientQuadrature(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
     requires IsTensorProductElement<VolumeElementTrait>;
 
   inline void computeTensorVolumeElementGradientQuadrature(
@@ -340,9 +362,9 @@ struct VolumeElementSolverDevice : VolumeElementSolverDataDevice<VolumeElementTr
   inline void computeVolumeElementGradientQuadrature(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh);
 
-  template <bool StageFace, int ElementBlock, int ThreadPerElement>
-  static inline void subtractAdjacencyQuadratureProjectionFromShared(
-      const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, /*const*/ Isize element_number,
+  template <bool StageFace, bool ToTensorLex = false, int BatchSize, int ElementBlock, int ThreadPerElement>
+  [[gnu::always_inline]] static inline void subtractAdjacencyQuadratureProjectionFromShared(
+      const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, ElementBucketRange bucket,
       Device::DenseVectorView<const Real, VolumeElementTrait::kAllAdjacencyBasisValueNumber>
           nodal_adjacency_basis_function,
       Device::FaceContiguousArrayView<const Real, VolumeElementTrait, SimulationControl::kConservedVariableNumber>
@@ -350,8 +372,8 @@ struct VolumeElementSolverDevice : VolumeElementSolverDataDevice<VolumeElementTr
       const Device::SharedFaceStaging<Real, ElementBlock,
                                       SimulationControl::kConservedVariableNumber *
                                           VolumeElementTrait::kMaxAdjacencyQuadratureNumber>& shared_face,
-      Device::SharedMatrix<Real, SimulationControl::kConservedVariableNumber, VolumeElementTrait::kBasisFunctionNumber,
-                           ElementBlock>& shared_residual);
+      Device::SharedMatrix<Real, BatchSize, VolumeElementTrait::kBasisFunctionNumber, ElementBlock>& shared_residual,
+      /*const*/ Isize component_offset = 0);
 
   template <bool AccumulateToVolume, bool StageFace, int BatchSize, int SharedCols, int ElementBlock,
             int ThreadPerElement>
@@ -369,9 +391,33 @@ struct VolumeElementSolverDevice : VolumeElementSolverDataDevice<VolumeElementTr
                                           VolumeElementTrait::kMaxAdjacencyQuadratureNumber>& shared_face,
       Device::SharedMatrix<Real, BatchSize, SharedCols, ElementBlock>& shared_target);
 
+  template <bool StoreResidual>
+  inline void updateAffineVolumeElementBasisFunctionCoefficient(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
+      const TimeIntegration<SimulationControl>& time_integration, /*const*/ int rk_step, ElementBucketRange bucket)
+    requires SupportsAffineGeometry<VolumeElementTrait>;
+
+  template <bool StoreResidual>
+  inline void updateRecursiveWoodburyVolumeElementBasisFunctionCoefficient(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
+      const TimeIntegration<SimulationControl>& time_integration, /*const*/ int rk_step, ElementBucketRange bucket)
+    requires UsesRecursiveWoodburyMassInverse<VolumeElementTrait>;
+
+  template <bool StoreResidual>
+  inline void updateDenseVolumeElementBasisFunctionCoefficient(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
+      const TimeIntegration<SimulationControl>& time_integration, /*const*/ int rk_step, ElementBucketRange bucket);
+
+  template <int Rows>
+  static inline void applyVolumeElementMassInverse(
+      const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh, /*const*/ Isize element_index,
+      const Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& rhs,
+      Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& solution);
+
   inline void updateVolumeElementBasisFunctionCoefficient(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
-      const TimeIntegration<SimulationControl>& time_integration, /*const*/ int rk_step);
+      const TimeIntegration<SimulationControl>& time_integration, /*const*/ int rk_step,
+      /*const*/ bool store_residual = true);
 
   inline void updateVolumeElementBR1Gradient(const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh);
 
@@ -946,12 +992,13 @@ struct Solver : SolverData<SimulationControl> {
 
   inline void updateBasisFunctionCoefficient(const Mesh<SimulationControl>& mesh,
                                              const TimeIntegration<SimulationControl>& time_integration,
-                                             /*const*/ int rk_step);
+                                             /*const*/ int rk_step, /*const*/ bool store_residual = true);
 
   inline void updateGradientBasisFunctionCoefficient(const Mesh<SimulationControl>& mesh);
 
   inline void stepSolver(Mesh<SimulationControl>& mesh, const SourceTerm<SimulationControl>& source_term,
-                         const TimeIntegration<SimulationControl>& time_integration);
+                         const TimeIntegration<SimulationControl>& time_integration,
+                         /*const*/ bool store_residual = true);
 
   inline void stepView(Mesh<SimulationControl>& mesh, ViewSolver<SimulationControl>& view_solver,
                        const std::filesystem::path& raw_binary_path);
@@ -1025,12 +1072,13 @@ struct SolverDevice : SolverDataDevice<SimulationControl> {
 
   inline void updateBasisFunctionCoefficient(const MeshDevice<SimulationControl>& mesh,
                                              const TimeIntegration<SimulationControl>& time_integration,
-                                             /*const*/ int rk_step);
+                                             /*const*/ int rk_step, /*const*/ bool store_residual = true);
 
   inline void updateGradientBasisFunctionCoefficient(const MeshDevice<SimulationControl>& mesh);
 
   inline void stepSolver(MeshDevice<SimulationControl>& mesh, const SourceTermDevice<SimulationControl>& source_term,
-                         const TimeIntegration<SimulationControl>& time_integration);
+                         const TimeIntegration<SimulationControl>& time_integration,
+                         /*const*/ bool store_residual = true);
 
   inline void computeMeanAbsoluteResidual(const MeshDevice<SimulationControl>& mesh, Solver<SimulationControl>& solver);
 

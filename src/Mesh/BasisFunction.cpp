@@ -28,6 +28,7 @@
 #include "Utils/BasicDataType.cpp"
 #include "Utils/Concept.cpp"
 #include "Utils/Enum.cpp"
+#include "Utils/MassOperator.cpp"
 #include "Utils/Transformation.cpp"
 
 namespace SubrosaDG {
@@ -84,6 +85,20 @@ struct VolumeElementBasisFunctionData<VolumeElementTrait> {
   Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d> basis_1d_;
   Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d> gradient_basis_1d_;
   Eigen::Vector<Real, VolumeElementTrait::kQuadratureNumber1d> quadrature_weight_1d_;
+  Eigen::Matrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d> mass_matrix_1d_;
+  Eigen::Matrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d> mass_matrix_inverse_1d_;
+  Eigen::Matrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d> stiffness_matrix_1d_;
+  Eigen::Matrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d>
+      recursive_woodbury_transform_1d_;
+  // Retained in double precision so FP32 builds still run affine geometry/GCL and RW preprocessing in FP64.
+  Eigen::Matrix<double, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d> basis_1d_double_;
+  Eigen::Matrix<double, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>
+      gradient_basis_1d_double_;
+  Eigen::Vector<double, VolumeElementTrait::kQuadratureNumber1d> quadrature_weight_1d_double_;
+  Eigen::Matrix<double, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d>
+      mass_matrix_inverse_1d_double_;
+  Eigen::Vector<int, VolumeElementTrait::kNodeNumber1d> recursive_woodbury_keep_quadrature_index_;
+  Eigen::Vector<double, VolumeElementTrait::kNodeNumber1d> recursive_woodbury_extra_interpolation_weight_;
 
   void initializeBasisFunctionData() {
     const auto [nodes_1d, weights_1d] = getGaussQuadrature1d<VolumeElementTrait::kQuadratureOrder>();
@@ -93,14 +108,31 @@ struct VolumeElementBasisFunctionData<VolumeElementTrait> {
       // Evaluate 1D equispaced lexicographic Lagrange tables in double precision before casting to Real.
       Lagrange<VolumeElementTrait::kPolynomialOrder, double>::valueAndDerivative(
           nodes_1d[static_cast<Usize>(quadrature_index)], basis_values, gradient_basis_values);
+      this->quadrature_weight_1d_double_(quadrature_index) = weights_1d[static_cast<Usize>(quadrature_index)];
       this->quadrature_weight_1d_(quadrature_index) =
           static_cast<Real>(weights_1d[static_cast<Usize>(quadrature_index)]);
       for (Isize node_index = 0; node_index < VolumeElementTrait::kNodeNumber1d; node_index++) {
+        this->basis_1d_double_(quadrature_index, node_index) = basis_values[static_cast<Usize>(node_index)];
+        this->gradient_basis_1d_double_(quadrature_index, node_index) =
+            gradient_basis_values[static_cast<Usize>(node_index)];
         this->basis_1d_(quadrature_index, node_index) = static_cast<Real>(basis_values[static_cast<Usize>(node_index)]);
         this->gradient_basis_1d_(quadrature_index, node_index) =
             static_cast<Real>(gradient_basis_values[static_cast<Usize>(node_index)]);
       }
     }
+    Eigen::Matrix<double, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d> mass_matrix_1d_double;
+    Eigen::Matrix<double, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d>
+        stiffness_matrix_1d_double;
+    Eigen::Matrix<double, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d> transform_1d_double;
+    MassOperator<VolumeElementTrait>::computeReference1dOperators(
+        this->basis_1d_double_, this->gradient_basis_1d_double_, this->quadrature_weight_1d_double_,
+        mass_matrix_1d_double, this->mass_matrix_inverse_1d_double_, stiffness_matrix_1d_double,
+        this->recursive_woodbury_keep_quadrature_index_, this->recursive_woodbury_extra_interpolation_weight_,
+        transform_1d_double);
+    this->mass_matrix_1d_ = mass_matrix_1d_double.template cast<Real>();
+    this->mass_matrix_inverse_1d_ = this->mass_matrix_inverse_1d_double_.template cast<Real>();
+    this->stiffness_matrix_1d_ = stiffness_matrix_1d_double.template cast<Real>();
+    this->recursive_woodbury_transform_1d_ = transform_1d_double.template cast<Real>();
   }
 };
 
@@ -224,19 +256,32 @@ struct VolumeElementBasisFunctionDataDevice {
   }
 };
 
-// Tensor-product volume elements (Quadrangle/Hexahedron) use compact 1D Lagrange tables in sum-factorization volume
-// kernels, omitting the three dense volume basis tables; nodal_basis_function_ remains on
-// VolumeElementBasisFunctionDevice solely for computeVolumeElementMeanAbsoluteResidual until F2.
+// Tensor-product volume elements (Quadrangle/Hexahedron) use compact 1D Lagrange and reference mass/stiffness tables
+// in sum-factorization and Affine/Recursive-Woodbury kernels, omitting the three dense volume basis tables;
+// nodal_basis_function_ remains on VolumeElementBasisFunctionDevice solely for computeVolumeElementMeanAbsoluteResidual
+// until F2.3.
 template <typename VolumeElementTrait>
   requires IsTensorProductElement<VolumeElementTrait>
 struct VolumeElementBasisFunctionDataDevice<VolumeElementTrait> {
   Device::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d> basis_1d_;
   Device::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d> gradient_basis_1d_;
+  Device::Vector<Real, VolumeElementTrait::kQuadratureNumber1d> quadrature_weight_1d_;
+  Device::Matrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d> mass_matrix_1d_;
+  Device::Matrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d> mass_matrix_inverse_1d_;
+  Device::Matrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d> stiffness_matrix_1d_;
+  Device::Matrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d>
+      recursive_woodbury_transform_1d_;
 
   void transferBasisFunctionDataToDevice(
       const VolumeElementBasisFunction<VolumeElementTrait>& volume_element_basis_function) {
     Utils::transferToDevice(volume_element_basis_function.basis_1d_, this->basis_1d_);
     Utils::transferToDevice(volume_element_basis_function.gradient_basis_1d_, this->gradient_basis_1d_);
+    Utils::transferToDevice(volume_element_basis_function.quadrature_weight_1d_, this->quadrature_weight_1d_);
+    Utils::transferToDevice(volume_element_basis_function.mass_matrix_1d_, this->mass_matrix_1d_);
+    Utils::transferToDevice(volume_element_basis_function.mass_matrix_inverse_1d_, this->mass_matrix_inverse_1d_);
+    Utils::transferToDevice(volume_element_basis_function.stiffness_matrix_1d_, this->stiffness_matrix_1d_);
+    Utils::transferToDevice(volume_element_basis_function.recursive_woodbury_transform_1d_,
+                            this->recursive_woodbury_transform_1d_);
   }
 };
 

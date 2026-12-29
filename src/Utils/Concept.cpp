@@ -41,6 +41,13 @@ template <typename ElementTrait>
 concept IsTensorProductElement =
     ElementTrait::kElementType == ElementEnum::Quadrangle || ElementTrait::kElementType == ElementEnum::Hexahedron;
 
+template <typename ElementTrait>
+concept SupportsAffineGeometry = IsTensorProductElement<ElementTrait>;
+
+template <typename ElementTrait>
+concept UsesRecursiveWoodburyMassInverse =
+    IsTensorProductElement<ElementTrait> && (ElementTrait::kPolynomialOrder >= 3);
+
 template <MeshModelEnum MeshModelType>
 concept HasTriangle = MeshModelType == MeshModelEnum::Triangle || MeshModelType == MeshModelEnum::TriangleQuadrangle;
 
