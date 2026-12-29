@@ -29,7 +29,9 @@
 #include "Utils/Concept.cpp"
 #include "Utils/Enum.cpp"
 #include "Utils/MassOperator.cpp"
+#ifdef SUBROSA_DG_GPU
 #include "Utils/Transformation.cpp"
+#endif  // SUBROSA_DG_GPU
 
 namespace SubrosaDG {
 
@@ -64,6 +66,7 @@ struct ElementBasisFunction {
   Eigen::Matrix<Real, ElementTrait::kDimension, ElementTrait::kAllNodeNumber> lagrange_node_coordinate_;
 
   ElementBasisFunction() {
+#ifndef __SYCL_DEVICE_ONLY__
     const std::vector<double> points{getLagrangePoints<ElementTrait::kElementType, ElementTrait::kPolynomialOrder>()};
     for (Isize i = 0; i < ElementTrait::kAllNodeNumber; i++) {
       for (Isize j = 0; j < ElementTrait::kDimension; j++) {
@@ -71,6 +74,7 @@ struct ElementBasisFunction {
             static_cast<Real>(points[static_cast<Usize>(i * ElementTrait::kDimension + j)]);
       }
     }
+#endif  // __SYCL_DEVICE_ONLY__
   }
 };
 
@@ -101,6 +105,7 @@ struct VolumeElementBasisFunctionData<VolumeElementTrait> {
   Eigen::Vector<double, VolumeElementTrait::kNodeNumber1d> recursive_woodbury_extra_interpolation_weight_;
 
   void initializeBasisFunctionData() {
+#ifndef __SYCL_DEVICE_ONLY__
     const auto [nodes_1d, weights_1d] = getGaussQuadrature1d<VolumeElementTrait::kQuadratureOrder>();
     for (Isize quadrature_index = 0; quadrature_index < VolumeElementTrait::kQuadratureNumber1d; quadrature_index++) {
       std::array<double, VolumeElementTrait::kNodeNumber1d> basis_values{};
@@ -133,6 +138,7 @@ struct VolumeElementBasisFunctionData<VolumeElementTrait> {
     this->mass_matrix_inverse_1d_ = this->mass_matrix_inverse_1d_double_.template cast<Real>();
     this->stiffness_matrix_1d_ = stiffness_matrix_1d_double.template cast<Real>();
     this->recursive_woodbury_transform_1d_ = transform_1d_double.template cast<Real>();
+#endif  // __SYCL_DEVICE_ONLY__
   }
 };
 
@@ -174,7 +180,7 @@ struct VolumeElementBasisFunction : ElementBasisFunction<VolumeElementTrait>,
     volume_local_coordinate(Eigen::seqN(Eigen::fix<0>, Eigen::fix<VolumeElementTrait::kDimension>),
                             Eigen::placeholders::all) =
         adjacency_basic_node_coordinate * adjacency_basis_function_value.transpose();
-    Eigen::Matrix<double, 3, AdjacencyElementTrait::kQuadratureNumber> adjacency_local_coord_double =
+    const Eigen::Matrix<double, 3, AdjacencyElementTrait::kQuadratureNumber> adjacency_local_coord_double =
         volume_local_coordinate.template cast<double>();
     return getLagrangeBasisFunction<VolumeElementTrait::kElementType, VolumeElementTrait::kPolynomialOrder>(
         {adjacency_local_coord_double.data(),
@@ -183,6 +189,7 @@ struct VolumeElementBasisFunction : ElementBasisFunction<VolumeElementTrait>,
   }
 
   VolumeElementBasisFunction() {
+#ifndef __SYCL_DEVICE_ONLY__
     this->initializeBasisFunctionData();
     const auto& [local_coordinate, _] = getElementGaussQuadrature<VolumeElementTrait>();
     std::vector<double> nodal_basis_functions{
@@ -230,9 +237,11 @@ struct VolumeElementBasisFunction : ElementBasisFunction<VolumeElementTrait>,
         }
       }
     });
+#endif  // __SYCL_DEVICE_ONLY__
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 // Non-tensor-product volume elements retain dense transpose/gradient basis tables for volume quadrature kernels.
 template <typename VolumeElementTrait>
 struct VolumeElementBasisFunctionDataDevice {
@@ -299,6 +308,7 @@ struct VolumeElementBasisFunctionDevice : VolumeElementBasisFunctionDataDevice<V
                             this->nodal_adjacency_basis_function_);
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename AdjacencyElementTrait>
 struct AdjacencyElementBasisFunction : ElementBasisFunction<AdjacencyElementTrait> {
@@ -311,6 +321,7 @@ struct AdjacencyElementBasisFunction : ElementBasisFunction<AdjacencyElementTrai
       lagrange_tensor_index_;
 
   AdjacencyElementBasisFunction() {
+#ifndef __SYCL_DEVICE_ONLY__
     if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Line ||
                   AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
       for (Isize i = 0; i < AdjacencyElementTrait::kBasisFunctionNumber; i++) {
@@ -344,9 +355,11 @@ struct AdjacencyElementBasisFunction : ElementBasisFunction<AdjacencyElementTrai
         }
       }
     }
+#endif  // __SYCL_DEVICE_ONLY__
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename AdjacencyElementTrait>
 struct AdjacencyElementBasisFunctionDevice {
   Device::Matrix<Isize, AdjacencyElementTrait::kDimension, AdjacencyElementTrait::kBasisFunctionNumber>
@@ -360,6 +373,7 @@ struct AdjacencyElementBasisFunctionDevice {
     }
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG
 

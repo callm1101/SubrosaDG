@@ -16,13 +16,18 @@
 #include <Eigen/Core>
 #include <algorithm>
 #include <array>
+#include <concepts>
+
+#ifdef SUBROSA_DG_GPU
 #include <sycl/sycl.hpp>
+
+#include "Utils/MatrixDevice.cpp"
+#include "Utils/WorkGroup.cpp"
+#endif  // SUBROSA_DG_GPU
 
 #include "Utils/BasicDataType.cpp"
 #include "Utils/Concept.cpp"
 #include "Utils/Enum.cpp"
-#include "Utils/MatrixDevice.cpp"
-#include "Utils/WorkGroup.cpp"
 
 namespace SubrosaDG {
 
@@ -376,6 +381,8 @@ struct TensorOperator {
     scatterTensorToGmsh(tensor_residual, gmsh_residual);
   }
 };
+
+#ifdef SUBROSA_DG_GPU
 
 struct TensorBatchTaskIndex {
   Isize batch_row_;
@@ -1180,6 +1187,8 @@ struct TensorVolumeGradientPlan {
                                         kSharedBufferSize * sizeof(Real), " bytes) exceeds kTensorSharedMemoryBudget (",
                                         Device::kTensorSharedMemoryBudget, " bytes)."));
 };
+
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG
 

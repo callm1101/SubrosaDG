@@ -17,7 +17,9 @@
 
 #include <Eigen/Core>
 #include <array>
+#ifdef SUBROSA_DG_GPU
 #include <sycl/sycl.hpp>
+#endif  // SUBROSA_DG_GPU
 
 #include "Mesh/InterfaceGeometry.cpp"
 #include "Mesh/Polynomial.cpp"
@@ -59,6 +61,7 @@ inline void VolumeElementSolver<VolumeElementTrait, SimulationControl>::rotateVo
       });
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait, typename SimulationControl>
 inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::rotateVolumeElementMesh(
     const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
@@ -124,6 +127,7 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::ro
     });
   });
 }
+#endif  // SUBROSA_DG_GPU
 
 template <typename AdjacencyElementTrait, typename SimulationControl>
 inline void AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl>::rotateAdjacencyElementMesh(
@@ -147,6 +151,7 @@ inline void AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl>::ro
       });
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename AdjacencyElementTrait, typename SimulationControl>
 inline void AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::rotateAdjacencyElementMesh(
     AdjacencyElementMeshDevice<AdjacencyElementTrait>& adjacency_element_mesh,
@@ -192,6 +197,7 @@ inline void AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationContro
     });
   });
 }
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 inline void Solver<SimulationControl>::rotateMesh(Mesh<SimulationControl>& mesh, const Real time) {
@@ -227,6 +233,7 @@ inline void Solver<SimulationControl>::rotateMesh(Mesh<SimulationControl>& mesh,
   }
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 inline void SolverDevice<SimulationControl>::rotateMesh(MeshDevice<SimulationControl>& mesh, const Real time) {
   if constexpr (SimulationControl::kDimension >= 2) {
@@ -268,6 +275,7 @@ inline void SolverDevice<SimulationControl>::rotateMesh(MeshDevice<SimulationCon
     });
   }
 }
+#endif  // SUBROSA_DG_GPU
 
 template <typename AdjacencyElementTrait, typename SimulationControl>
 inline void AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl>::updateAdjacencyElementInterfaceVariable(
@@ -368,6 +376,7 @@ inline void Solver<SimulationControl>::updateInterfaceVariableGradient(const Mes
   }
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename AdjacencyElementTrait, typename SimulationControl>
 inline void
 AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::updateAdjacencyElementInterfaceVariable(
@@ -575,6 +584,7 @@ inline void SolverDevice<SimulationControl>::updateInterfaceVariableGradient(
     this->quadrangle_.updateAdjacencyElementInterfaceVariableGradient(mesh, *this);
   }
 }
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG
 

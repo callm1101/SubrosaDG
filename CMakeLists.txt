@@ -40,6 +40,7 @@ include(Utils)
 option(SUBROSA_DG_DEVELOP "Build SubrosaDG in Develop mode" OFF)
 option(SUBROSA_DG_SINGLE_PRECISION "Use single precision for SubrosaDG" OFF)
 option(SUBROSA_DG_GPU_FAST_MATH "Enable fast math for GPU kernels in Release builds" OFF)
+option(SUBROSA_DG_FULL_DEBUG_INFO "Emit full DWARF variable/type debug info in Debug builds" OFF)
 option(SUBROSA_DG_EMBED_GIT_INFO "Embed Git revision info in generated headers" ON)
 
 # Unified mutually exclusive execution backend.
@@ -122,12 +123,52 @@ if(PROJECT_IS_TOP_LEVEL)
         message(WARNING "ccache not found. Please install ccache.")
     endif()
 
+    # Limit concurrent Ninja compile jobs from physical RAM (~4 GiB per heavy template TU) to avoid swap thrashing.
+    set(SUBROSA_DG_MAX_COMPILE_JOBS "0" CACHE STRING
+        "Maximum concurrent compile jobs for Ninja (0 = auto from host RAM)")
+    if(CMAKE_GENERATOR MATCHES "Ninja")
+        if(SUBROSA_DG_MAX_COMPILE_JOBS MATCHES "^[1-9][0-9]*$")
+            set(_subrosa_dg_compile_jobs "${SUBROSA_DG_MAX_COMPILE_JOBS}")
+        elseif(SUBROSA_DG_MAX_COMPILE_JOBS STREQUAL "0")
+            cmake_host_system_information(RESULT _subrosa_dg_total_memory_mb QUERY TOTAL_PHYSICAL_MEMORY)
+            math(EXPR _subrosa_dg_mem_jobs "${_subrosa_dg_total_memory_mb} / 4096")
+            if(_subrosa_dg_mem_jobs LESS 1)
+                set(_subrosa_dg_mem_jobs 1)
+            endif()
+            if(_subrosa_dg_mem_jobs GREATER NUMBER_OF_PHYSICAL_CORES)
+                set(_subrosa_dg_compile_jobs "${NUMBER_OF_PHYSICAL_CORES}")
+            else()
+                set(_subrosa_dg_compile_jobs "${_subrosa_dg_mem_jobs}")
+            endif()
+        else()
+            message(FATAL_ERROR
+                "SUBROSA_DG_MAX_COMPILE_JOBS must be 0 or a positive integer, got: ${SUBROSA_DG_MAX_COMPILE_JOBS}")
+        endif()
+        set_property(GLOBAL PROPERTY JOB_POOLS "compile=${_subrosa_dg_compile_jobs}")
+        set(CMAKE_JOB_POOL_COMPILE compile)
+        message(STATUS "Ninja max compile jobs: ${_subrosa_dg_compile_jobs}")
+    endif()
+
     set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/libs")
     set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/libs")
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 endif()
 
-# Core header-only INTERFACE library target.
+# Non-SYCL static library for SimulationControl-independent host I/O and TUI runtime.
+add_library(subrosa_dg_runtime STATIC ${SUBROSA_DG_RUNTIME_SOURCES})
+add_library(SubrosaDG::Runtime ALIAS subrosa_dg_runtime)
+target_compile_features(subrosa_dg_runtime PRIVATE cxx_std_26)
+# Cold host I/O and TUI paths do not benefit from whole-program LTO; keep them as native objects to speed up Release linking.
+set_target_properties(subrosa_dg_runtime PROPERTIES
+    INTERPROCEDURAL_OPTIMIZATION OFF
+    INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF
+)
+if(SUBROSA_DG_DEVELOP AND NOT SUBROSA_DG_BUILD_EXAMPLES)
+    # Keep develop-only compilation databases focused on utils/develop.cpp for clangd.
+    set_target_properties(subrosa_dg_runtime PROPERTIES EXPORT_COMPILE_COMMANDS OFF)
+endif()
+
+# Core header-only INTERFACE library target (transitively links subrosa_dg_runtime).
 add_library(subrosa_dg INTERFACE)
 add_library(SubrosaDG::SubrosaDG ALIAS subrosa_dg)
 set_target_properties(subrosa_dg PROPERTIES EXPORT_NAME SubrosaDG)
@@ -151,13 +192,24 @@ elseif(SUBROSA_DG_BACKEND STREQUAL "ROCM")
     if(SUBROSA_DG_ROCM_DEVICE_LIB_PATH)
         list(APPEND SUBROSA_DG_DEVICE_FLAGS "--rocm-device-lib-path=${SUBROSA_DG_ROCM_DEVICE_LIB_PATH}")
     endif()
-else()
+elseif(SUBROSA_DG_BACKEND STREQUAL "SYCL_CPU")
     set(SUBROSA_DG_DEVICE_FLAGS "-fsycl-targets=spir64_x86_64")
 endif()
 
 # Resolve per-work-group shared memory limit in bytes.
 resolve_device_max_shared_memory(DEVICE_MAX_SHARED_MEMORY_BYTES)
 message(STATUS "Device max shared memory bytes: ${DEVICE_MAX_SHARED_MEMORY_BYTES}")
+
+target_compile_options(subrosa_dg_runtime PRIVATE
+    $<$<CONFIG:Debug>:-Wall>
+    $<$<CONFIG:Debug>:-Wshadow>
+    $<$<CONFIG:Debug>:-Wextra>
+    $<$<CONFIG:Debug>:-Wconversion>
+    $<$<CONFIG:Debug>:-Wdocumentation>
+    $<$<CONFIG:Debug>:-Wno-narrowing>
+    $<$<CONFIG:Release>:-O2>
+    $<$<CONFIG:Release,RelWithDebInfo>:-march=native>
+)
 
 target_compile_options(subrosa_dg INTERFACE
     $<$<CONFIG:Debug>:-Wall>
@@ -170,6 +222,15 @@ target_compile_options(subrosa_dg INTERFACE
     ${SUBROSA_DG_DEVICE_FLAGS}
 )
 
+if(NOT SUBROSA_DG_FULL_DEBUG_INFO)
+    target_compile_options(subrosa_dg_runtime PRIVATE $<$<CONFIG:Debug>:-gline-tables-only>)
+    target_compile_options(subrosa_dg INTERFACE $<$<CONFIG:Debug>:-gline-tables-only>)
+    if(NOT SUBROSA_DG_BACKEND STREQUAL "CPU")
+        # icpx applies -gline-tables-only to host compilation and emits -Woption-ignored for the SYCL device target.
+        target_compile_options(subrosa_dg INTERFACE $<$<CONFIG:Debug>:-Wno-option-ignored>)
+    endif()
+endif()
+
 set(_subrosa_dg_gpu_backends SYCL CUDA ROCM)
 if(SUBROSA_DG_GPU_FAST_MATH AND SUBROSA_DG_BACKEND IN_LIST _subrosa_dg_gpu_backends)
     # Keep NaN and infinity checks valid when enabling device-side fast math.
@@ -177,9 +238,11 @@ if(SUBROSA_DG_GPU_FAST_MATH AND SUBROSA_DG_BACKEND IN_LIST _subrosa_dg_gpu_backe
         "$<$<CONFIG:Release>:SHELL:-Xsycl-target-frontend -ffast-math -Xsycl-target-frontend -fno-finite-math-only>")
 endif()
 
-target_link_options(subrosa_dg INTERFACE ${SUBROSA_DG_DEVICE_FLAGS})
-list(GET SUBROSA_DG_DEVICE_FLAGS 0 SUBROSA_DG_SYCL_TARGET_FLAG)
-message(STATUS "SYCL Target: ${SUBROSA_DG_SYCL_TARGET_FLAG}")
+if(SUBROSA_DG_DEVICE_FLAGS)
+    target_link_options(subrosa_dg INTERFACE ${SUBROSA_DG_DEVICE_FLAGS})
+    list(GET SUBROSA_DG_DEVICE_FLAGS 0 SUBROSA_DG_SYCL_TARGET_FLAG)
+    message(STATUS "SYCL Target: ${SUBROSA_DG_SYCL_TARGET_FLAG}")
+endif()
 
 # Generate headers strictly out-of-source under ${CMAKE_BINARY_DIR}/generated/include.
 set(SUBROSA_DG_GENERATED_INCLUDE_DIR "${CMAKE_BINARY_DIR}/generated/include")
@@ -205,6 +268,11 @@ set(SUBROSA_DG_GENERATED_HEADERS
     "${SUBROSA_DG_GENERATED_INCLUDE_DIR}/SubrosaDG.cpp"
 )
 
+target_include_directories(subrosa_dg_runtime PRIVATE
+    "${SUBROSA_DG_GENERATED_INCLUDE_DIR}"
+    "${PROJECT_SOURCE_DIR}/src"
+)
+
 target_sources(subrosa_dg
     INTERFACE
         FILE_SET HEADERS
@@ -217,7 +285,11 @@ target_sources(subrosa_dg
 )
 
 # Find and link external dependencies.
-find_package(IntelSYCL CONFIG REQUIRED HINTS "$ENV{ONEAPI_ROOT}/compiler/latest" PATHS /opt/intel/oneapi/compiler/latest)
+set(_subrosa_dg_sycl_libs)
+if(NOT SUBROSA_DG_BACKEND STREQUAL "CPU")
+    find_package(IntelSYCL CONFIG REQUIRED HINTS "$ENV{ONEAPI_ROOT}/compiler/latest" PATHS /opt/intel/oneapi/compiler/latest)
+    list(APPEND _subrosa_dg_sycl_libs IntelSYCL::SYCL_CXX)
+endif()
 find_package(TBB CONFIG REQUIRED HINTS "$ENV{ONEAPI_ROOT}/tbb/latest" PATHS /opt/intel/oneapi/tbb/latest)
 find_package(Eigen3 CONFIG REQUIRED)
 find_package(gmsh CONFIG REQUIRED)
@@ -225,15 +297,20 @@ find_package(lz4 CONFIG REQUIRED)
 find_package(magic_enum CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(zstd CONFIG REQUIRED)
+target_link_libraries(subrosa_dg_runtime PRIVATE
+    TBB::tbb
+    gmsh::lib
+    lz4::lz4
+    nlohmann_json::nlohmann_json
+    zstd::libzstd
+)
 target_link_libraries(subrosa_dg INTERFACE
-    IntelSYCL::SYCL_CXX
+    subrosa_dg_runtime
+    ${_subrosa_dg_sycl_libs}
     TBB::tbb
     Eigen3::Eigen
     gmsh::lib
-    lz4::lz4
     magic_enum::magic_enum
-    nlohmann_json::nlohmann_json
-    zstd::libzstd
 )
 
 # Inject C++ compile definitions while preserving macro semantics.
@@ -252,6 +329,7 @@ else()
 endif()
 
 if(SUBROSA_DG_SINGLE_PRECISION)
+    target_compile_definitions(subrosa_dg_runtime PRIVATE SUBROSA_DG_SINGLE_PRECISION)
     target_compile_definitions(subrosa_dg INTERFACE SUBROSA_DG_SINGLE_PRECISION)
     list(APPEND SUBROSA_DG_DOXYGEN_PREDEFINED SUBROSA_DG_SINGLE_PRECISION)
     message(STATUS "Option: SUBROSA_DG_SINGLE_PRECISION: ON")

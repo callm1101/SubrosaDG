@@ -88,6 +88,7 @@ inline void SubrosaDG::BoundaryCondition<SimulationControl>::computePrimitiveFro
   }
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 inline void SubrosaDG::BoundaryConditionDevice<SimulationControl>::computePrimitiveFromCoordinate(
     const SubrosaDG::Device::StaticVector<SubrosaDG::Real, SimulationControl::kDimension>& coordinate,
@@ -113,6 +114,7 @@ inline void SubrosaDG::BoundaryConditionDevice<SimulationControl>::computePrimit
     boundary_primitive_variable(4) = kVortexReferenceTemperature * temperature_ratio;
   }
 }
+#endif  // SUBROSA_DG_GPU
 
 int main(int argc, char* argv[]) {
   static_cast<void>(argc);

@@ -24,7 +24,9 @@
 #include <limits>
 #include <magic_enum/magic_enum.hpp>
 #include <stdexcept>
+#ifdef SUBROSA_DG_GPU
 #include <sycl/sycl.hpp>
+#endif  // SUBROSA_DG_GPU
 
 #include "Mesh/ReadControl.cpp"
 #include "Utils/BasicDataType.cpp"
@@ -274,6 +276,7 @@ inline void VolumeElementMesh<VolumeElementTrait>::rotateVolumeElementGeometry(
   }
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait>
 [[nodiscard]]
 [[gnu::always_inline]] inline Device::StaticMatrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>
@@ -411,6 +414,7 @@ inline void VolumeElementMeshDevice<VolumeElementTrait>::rotateVolumeElementGeom
     }
   }
 }
+#endif  // SUBROSA_DG_GPU
 
 template <typename VolumeElementTrait>
 inline void VolumeElementMesh<VolumeElementTrait>::computeVolumeElementLocalMassMatrixInverse() {
@@ -584,6 +588,7 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::rotateAdjacencyElementG
       });
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename AdjacencyElementTrait>
 inline void AdjacencyElementMeshDevice<AdjacencyElementTrait>::rotateAdjacencyElementGeometry(
     const Device::Vector<Real, AdjacencyElementTrait::kDimension + 1>& rotation_center,
@@ -651,6 +656,7 @@ inline void AdjacencyElementMeshDevice<AdjacencyElementTrait>::rotateAdjacencyEl
     });
   });
 }
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 inline void Mesh<SimulationControl>::computeVolumeElementAdjacencyNormalVector() {

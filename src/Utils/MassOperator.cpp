@@ -15,17 +15,22 @@
 
 #include <Eigen/Cholesky>
 #include <Eigen/Core>
-#include <Eigen/LU>
 #include <array>
 #include <cassert>
 #include <cstdint>
+#include <sycl/group_algorithm.hpp>
+#include <sycl/sub_group.hpp>
+
+#ifdef SUBROSA_DG_GPU
 #include <sycl/sycl.hpp>
+
+#include "Utils/MatrixDevice.cpp"
+#include "Utils/WorkGroup.cpp"
+#endif  // SUBROSA_DG_GPU
 
 #include "Utils/BasicDataType.cpp"
 #include "Utils/Concept.cpp"
-#include "Utils/MatrixDevice.cpp"
 #include "Utils/TensorOperator.cpp"
-#include "Utils/WorkGroup.cpp"
 
 namespace SubrosaDG {
 
@@ -374,7 +379,7 @@ struct MassOperator<VolumeElementTrait> : MassOperatorBase<VolumeElementTrait> {
                                              VolumeElementTrait::kQuadratureNumber1d};
       Eigen::Matrix<double, Layout::kPlaneNodeNumber, Layout::kPlaneNodeNumber> s3_matrix =
           Eigen::Matrix<double, Layout::kPlaneNodeNumber, Layout::kPlaneNodeNumber>::Zero();
-      // Plane-by-plane O(n^6) accumulation (Eq. 8 & Eq. 13) keeps working memory at O(n^4).
+      // Plane-by-plane O(n^6) accumulation keeps working memory at O(n^4).
       for (Isize plane_slot = 0; plane_slot < VolumeElementTrait::kQuadratureNumber1d; plane_slot++) {
         const bool is_extra_plane = (plane_slot == VolumeElementTrait::kNodeNumber1d);
         const int plane_raw = is_extra_plane ? Layout::kExtraQuadratureIndex : keep_quadrature_index(plane_slot);
@@ -530,6 +535,8 @@ struct MassOperator<VolumeElementTrait> : MassOperatorBase<VolumeElementTrait> {
     TensorOperator<VolumeElementTrait>::scatterTensorToGmsh(tensor_solution, gmsh_solution);
   }
 };
+
+#ifdef SUBROSA_DG_GPU
 
 // Compile-time single-buffer shared-memory plan for Affine 1D mass update.
 template <typename VolumeElementTrait, int ConservedVariableNumber>
@@ -1449,6 +1456,8 @@ struct MassOperatorDevice<VolumeElementTrait> : MassOperatorDeviceBase<VolumeEle
     }
   }
 };
+
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG
 

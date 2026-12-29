@@ -13,9 +13,11 @@
 #ifndef SUBROSA_DG_MATRIX_DEVICE_CPP_
 #define SUBROSA_DG_MATRIX_DEVICE_CPP_
 
+#include <bit>
+
+#ifdef SUBROSA_DG_GPU
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cassert>
 #include <concepts>
 #include <cstddef>
@@ -25,11 +27,19 @@
 #include <utility>
 
 #include "Cmake.cpp"
-#include "Utils/BasicDataType.cpp"
 #include "Utils/Constant.cpp"
 #include "Utils/Enum.cpp"
+#endif  // SUBROSA_DG_GPU
+
+#include "Utils/BasicDataType.cpp"
 
 namespace SubrosaDG::Device {
+
+inline constexpr int kAoSoABlockSize{4};
+static_assert(kAoSoABlockSize > 0 && std::has_single_bit(static_cast<Usize>(kAoSoABlockSize)),
+              makeStaticAssertMessage("kAoSoABlockSize (", kAoSoABlockSize, ") must be a power of two."));
+
+#ifdef SUBROSA_DG_GPU
 
 template <typename Self, typename ScalarType>
 using CopyConst = std::conditional_t<std::is_const_v<std::remove_reference_t<Self>>, const ScalarType, ScalarType>;
@@ -42,10 +52,6 @@ struct Slice {
 
   [[nodiscard]] static constexpr Slice seqN(const Isize start) { return Slice{.start_ = start}; }
 };
-
-inline constexpr int kAoSoABlockSize{4};
-static_assert(kAoSoABlockSize > 0 && std::has_single_bit(static_cast<Usize>(kAoSoABlockSize)),
-              makeStaticAssertMessage("kAoSoABlockSize (", kAoSoABlockSize, ") must be a power of two."));
 
 template <typename ScalarType, int RowCount, int ColCount = 1, LayoutEnum Layout = LayoutEnum::BlockedSoA>
 struct MatrixView;
@@ -845,6 +851,8 @@ struct FaceContiguousArray {
         self.buffer_.data()};
   }
 };
+
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG::Device
 

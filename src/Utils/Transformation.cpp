@@ -13,15 +13,19 @@
 #ifndef SUBROSA_DG_TRANSFORMATION_CPP_
 #define SUBROSA_DG_TRANSFORMATION_CPP_
 
-#include <oneapi/tbb.h>
-
 #include <Eigen/Core>
 #include <cmath>
+
+#ifdef SUBROSA_DG_GPU
+#include <oneapi/tbb.h>
+
 #include <cstddef>
 #include <sycl/sycl.hpp>
 
-#include "Utils/BasicDataType.cpp"
 #include "Utils/MatrixDevice.cpp"
+#endif  // SUBROSA_DG_GPU
+
+#include "Utils/BasicDataType.cpp"
 
 namespace SubrosaDG::Transformation {
 
@@ -36,6 +40,7 @@ struct Rotation {
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 struct RotationDevice {
   static void getMatrix(const Real angle, const Device::DenseMatrixView<Real, 2, 2> rotation_matrix) {
     const Real cos_angle = sycl::cos(angle);
@@ -46,6 +51,7 @@ struct RotationDevice {
     rotation_matrix(1, 1) = cos_angle;
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 struct AngleAxis {
   static void getMatrix(const Eigen::Vector<Real, 3>& axis, const Real angle,
@@ -67,6 +73,7 @@ struct AngleAxis {
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 struct AngleAxisDevice {
   static void getMatrix(const Device::DenseVectorView<const Real, 3> axis, const Real angle,
                         const Device::DenseMatrixView<Real, 3, 3> rotation_matrix) {
@@ -93,8 +100,11 @@ struct AngleAxisDevice {
     }
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG::Transformation
+
+#ifdef SUBROSA_DG_GPU
 
 namespace SubrosaDG::Utils {
 
@@ -228,6 +238,41 @@ inline void transferToHost(const Device::Array<Scalar, Rows, Cols>& array_device
   sycl::free(array_span_host, queue);
 }
 
+template <typename Scalar, typename VolumeElementTrait, int ComponentCount>
+inline void transferToHost(
+    const Device::FaceContiguousArray<Scalar, VolumeElementTrait, ComponentCount>& array_device,
+    Eigen::Array<Eigen::Matrix<Scalar, ComponentCount, VolumeElementTrait::kAllAdjacencyQuadratureNumber>,
+                 Eigen::Dynamic, 1>& array_host) {
+  using Layout = Device::FaceContiguousLayout<Scalar, VolumeElementTrait, ComponentCount>;
+  if (array_device.empty()) {
+    return;
+  }
+  const Isize size = static_cast<Isize>(array_host.size());
+  Scalar* array_span_host = sycl::aligned_alloc_host<Scalar>(
+      Device::kFaceSectorAlignment<Scalar>,
+      static_cast<std::size_t>(size) * static_cast<std::size_t>(Layout::kElementStride), queue);
+  queue.memcpy(array_span_host, array_device.data(), array_device.byteSize()).wait();
+  const Device::FaceContiguousArrayView<const Scalar, VolumeElementTrait, ComponentCount> array_view{array_span_host};
+  tbb::parallel_for(tbb::blocked_range<Isize>(0, size), [&](const tbb::blocked_range<Isize>& range) -> void {
+    for (Isize i = range.begin(); i != range.end(); i++) {
+      for (Usize face = 0; face < VolumeElementTrait::kAdjacencyNumber; face++) {
+        const Isize quadrature_start = VolumeElementTrait::kAdjacencyQuadratureSequence[face];
+        const Isize quadrature_number = VolumeElementTrait::kPerAdjacencyQuadratureNumber[face];
+        const Device::FaceMatrixView<const Scalar, ComponentCount> face_src =
+            array_view.face(i, static_cast<Isize>(face));
+        for (Isize quadrature_index = 0; quadrature_index < quadrature_number; quadrature_index++) {
+          for (Isize component = 0; component < ComponentCount; component++) {
+            array_host(i)(component, quadrature_start + quadrature_index) = face_src(component, quadrature_index);
+          }
+        }
+      }
+    }
+  });
+  sycl::free(array_span_host, queue);
+}
+
 }  // namespace SubrosaDG::Utils
+
+#endif  // SUBROSA_DG_GPU
 
 #endif  // SUBROSA_DG_TRANSFORMATION_CPP_

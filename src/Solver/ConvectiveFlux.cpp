@@ -16,7 +16,9 @@
 #include <Eigen/Core>
 #include <algorithm>
 #include <cmath>
+#ifdef SUBROSA_DG_GPU
 #include <sycl/sycl.hpp>
+#endif  // SUBROSA_DG_GPU
 
 #include "Solver/BoundaryCondition.cpp"
 #include "Solver/PhysicalModel.cpp"
@@ -562,6 +564,7 @@ struct ConvectiveFlux {
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct ConvectiveFluxDevice {
   static void computeRawFlux(const Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>&
@@ -1233,6 +1236,7 @@ struct ConvectiveFluxDevice {
     }
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG
 

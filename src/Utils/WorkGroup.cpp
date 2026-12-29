@@ -13,15 +13,20 @@
 #ifndef SUBROSA_DG_WORK_GROUP_CPP_
 #define SUBROSA_DG_WORK_GROUP_CPP_
 
+#ifdef SUBROSA_DG_GPU
 #include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <sycl/sycl.hpp>
 
 #include "Cmake.cpp"
-#include "Utils/BasicDataType.cpp"
 #include "Utils/Concept.cpp"
 #include "Utils/MatrixDevice.cpp"
+#endif  // SUBROSA_DG_GPU
+
+#include <sycl/sub_group.hpp>
+
+#include "Utils/BasicDataType.cpp"
 
 namespace SubrosaDG {
 
@@ -34,6 +39,8 @@ struct ElementBucketRange {
 };
 
 }  // namespace SubrosaDG
+
+#ifdef SUBROSA_DG_GPU
 
 namespace SubrosaDG::Device {
 
@@ -554,5 +561,7 @@ using AdjacencyWorkGroup =
     ElementWorkGroup<getAdjacencyElementBlock<QuadratureNumber>(), getAdjacencyThreadPerElement<QuadratureNumber>()>;
 
 }  // namespace SubrosaDG::Device
+
+#endif  // SUBROSA_DG_GPU
 
 #endif  // SUBROSA_DG_WORK_GROUP_CPP_

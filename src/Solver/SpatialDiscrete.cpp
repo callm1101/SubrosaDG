@@ -19,7 +19,9 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#ifdef SUBROSA_DG_GPU
 #include <sycl/sycl.hpp>
+#endif  // SUBROSA_DG_GPU
 
 #include "Cmake.cpp"
 #include "Mesh/ReadControl.cpp"
@@ -256,6 +258,7 @@ inline void Solver<SimulationControl>::computeVolumeQuadrature(
   });
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait, typename SimulationControl>
 template <bool Accumulate, bool Negate, bool ScaleWeight, int QuadratureRows, int SliceQuadratureNumber,
           int ElementBlock>
@@ -872,6 +875,7 @@ inline void SolverDevice<SimulationControl>::computeVolumeQuadrature(
     volume_element_solver.computeVolumeElementQuadrature(volume_element_mesh, source_term);
   });
 }
+#endif  // SUBROSA_DG_GPU
 
 template <typename VolumeElementTrait, typename SimulationControl>
 inline void VolumeElementSolver<VolumeElementTrait, SimulationControl>::computeVolumeElementGradientQuadrature(
@@ -965,6 +969,7 @@ inline void Solver<SimulationControl>::computeVolumeGradientQuadrature(const Mes
   });
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait, typename SimulationControl>
 template <typename StoreCallback>
 [[gnu::always_inline]] inline void
@@ -1380,6 +1385,7 @@ inline void SolverDevice<SimulationControl>::computeVolumeGradientQuadrature(
     volume_element_solver.computeVolumeElementGradientQuadrature(volume_element_mesh);
   });
 }
+#endif  // SUBROSA_DG_GPU
 
 template <typename AdjacencyElementTrait, typename SimulationControl>
 [[nodiscard]] inline Eigen::Ref<Eigen::Vector<Real, SimulationControl::kConservedVariableNumber>>
@@ -1674,6 +1680,7 @@ inline void Solver<SimulationControl>::computeAdjacencyQuadrature(const Mesh<Sim
   });
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename AdjacencyElementTrait, typename SimulationControl>
 inline void
 AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::computeInteriorAdjacencyElementQuadrature(
@@ -2128,6 +2135,7 @@ inline void SolverDevice<SimulationControl>::computeAdjacencyQuadrature(const Me
     }
   });
 }
+#endif  // SUBROSA_DG_GPU
 
 template <typename AdjacencyElementTrait, typename SimulationControl>
 [[nodiscard]] inline Eigen::Ref<Eigen::Vector<Real, SimulationControl::kConservedVariableNumber>>
@@ -2289,6 +2297,7 @@ inline void Solver<SimulationControl>::computeAdjacencyGradientQuadrature(const 
   });
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename AdjacencyElementTrait, typename SimulationControl>
 inline void AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::
     computeInteriorAdjacencyElementGradientQuadrature(const MeshDevice<SimulationControl>& mesh,
@@ -2515,6 +2524,7 @@ inline void SolverDevice<SimulationControl>::computeAdjacencyGradientQuadrature(
     }
   });
 }
+#endif  // SUBROSA_DG_GPU
 
 template <typename VolumeElementTrait, typename SimulationControl>
 template <Usize FaceIndex>
@@ -2624,6 +2634,7 @@ inline void Solver<SimulationControl>::updateGradientBasisFunctionCoefficient(co
   });
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait, typename SimulationControl>
 template <bool AccumulateToVolume, bool StageFace, int BatchSize, int SharedCols, int ElementBlock,
           int ThreadPerElement>
@@ -3045,6 +3056,7 @@ inline void SolverDevice<SimulationControl>::updateGradientBasisFunctionCoeffici
     volume_element_solver.updateVolumeElementGradientBasisFunctionCoefficient(volume_element_mesh);
   });
 }
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG
 

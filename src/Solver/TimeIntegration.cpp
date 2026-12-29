@@ -21,7 +21,9 @@
 #include <cmath>
 #include <cstddef>
 #include <ios>
+#ifdef SUBROSA_DG_GPU
 #include <sycl/sycl.hpp>
+#endif  // SUBROSA_DG_GPU
 
 #include "Mesh/ReadControl.cpp"
 #include "Solver/PhysicalModel.cpp"
@@ -33,6 +35,9 @@
 #include "Utils/Constant.cpp"
 #include "Utils/Enum.cpp"
 #include "Utils/MassOperator.cpp"
+#ifdef SUBROSA_DG_GPU
+#include "Utils/Transformation.cpp"
+#endif  // SUBROSA_DG_GPU
 #include "Utils/WorkGroup.cpp"
 
 namespace SubrosaDG {
@@ -306,6 +311,7 @@ inline void Solver<SimulationControl>::copyBasisFunctionCoefficient() {
   }
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait, typename SimulationControl>
 inline void
 VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::copyVolumeElementBasisFunctionCoefficient() {
@@ -323,6 +329,7 @@ inline void SolverDevice<SimulationControl>::copyBasisFunctionCoefficient() {
     volume_element_solver.copyVolumeElementBasisFunctionCoefficient();
   }
 }
+#endif  // SUBROSA_DG_GPU
 
 template <typename VolumeElementTrait, typename SimulationControl>
 inline void VolumeElementSolver<VolumeElementTrait, SimulationControl>::subtractAdjacencyQuadratureProjection(
@@ -415,6 +422,7 @@ inline void Solver<SimulationControl>::updateBasisFunctionCoefficient(
   }
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait, typename SimulationControl>
 template <bool StageFace, bool ToTensorLex, int BatchSize, int ElementBlock, int ThreadPerElement>
 [[gnu::always_inline]] inline void
@@ -976,6 +984,7 @@ inline void SolverDevice<SimulationControl>::updateBasisFunctionCoefficient(
                                                                       store_residual);
   }
 }
+#endif  // SUBROSA_DG_GPU
 
 template <typename VolumeElementTrait, typename SimulationControl>
 inline void VolumeElementSolver<VolumeElementTrait, SimulationControl>::computeVolumeElementMeanAbsoluteResidual(
@@ -1029,6 +1038,7 @@ inline void Solver<SimulationControl>::computeMeanAbsoluteResidual(const Mesh<Si
   this->residual_ = this->residual_ / static_cast<Real>(mesh.volume_element_number_);
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait, typename SimulationControl>
 inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::computeVolumeElementMeanAbsoluteResidual(
     const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
@@ -1218,6 +1228,25 @@ inline void SolverDevice<SimulationControl>::computeMeanAbsoluteResidual(const M
 }
 
 template <typename VolumeElementTrait, typename SimulationControl>
+inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::transferVolumeElementCoefficientToDevice(
+    const VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver) {
+  Utils::transferToDevice(volume_element_solver.variable_basis_function_coefficient_,
+                          this->variable_basis_function_coefficient_);
+}
+
+template <typename SimulationControl>
+inline void SolverDevice<SimulationControl>::transferCoefficientToDevice(const Solver<SimulationControl>& solver) {
+  template for ([[maybe_unused]] const auto element_tag : ActiveVolumeElementTuple<SimulationControl>{}) {
+    using VolumeElementTrait = decltype(element_tag)::type;
+    VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>& volume_element_solver_device =
+        this->*getVolumeElement<VolumeElementTrait>();
+    const VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver =
+        solver.*Solver<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
+    volume_element_solver_device.transferVolumeElementCoefficientToDevice(volume_element_solver);
+  }
+}
+
+template <typename VolumeElementTrait, typename SimulationControl>
 inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::transferVolumeElementCoefficientToHost(
     VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver) {
   Utils::transferToHost(this->variable_basis_function_coefficient_,
@@ -1235,6 +1264,36 @@ inline void SolverDevice<SimulationControl>::transferCoefficientToHost(Solver<Si
     volume_element_solver_device.transferVolumeElementCoefficientToHost(volume_element_solver);
   }
 }
+
+template <typename VolumeElementTrait, typename SimulationControl>
+inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::transferVolumeElementGradientToHost(
+    VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver)
+  requires IsNS<SimulationControl::kEquationModel>
+{
+  Utils::transferToHost(this->variable_gradient_basis_function_coefficient_,
+                        volume_element_solver.variable_gradient_basis_function_coefficient_);
+  if constexpr (SimulationControl::kViscousFlux == ViscousFluxEnum::BR2) {
+    Utils::transferToHost(this->variable_volume_gradient_residual_,
+                          volume_element_solver.variable_volume_gradient_residual_);
+    Utils::transferToHost(this->variable_gradient_adjacency_quadrature_,
+                          volume_element_solver.variable_gradient_adjacency_quadrature_);
+  }
+}
+
+template <typename SimulationControl>
+inline void SolverDevice<SimulationControl>::transferGradientToHost(Solver<SimulationControl>& solver)
+  requires IsNS<SimulationControl::kEquationModel>
+{
+  template for ([[maybe_unused]] const auto element_tag : ActiveVolumeElementTuple<SimulationControl>{}) {
+    using VolumeElementTrait = decltype(element_tag)::type;
+    VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>& volume_element_solver_device =
+        this->*getVolumeElement<VolumeElementTrait>();
+    VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver =
+        solver.*Solver<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
+    volume_element_solver_device.transferVolumeElementGradientToHost(volume_element_solver);
+  }
+}
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 inline void Solver<SimulationControl>::stepSolver(Mesh<SimulationControl>& mesh,
@@ -1262,6 +1321,7 @@ inline void Solver<SimulationControl>::stepSolver(Mesh<SimulationControl>& mesh,
   }
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 inline void SolverDevice<SimulationControl>::stepSolver(MeshDevice<SimulationControl>& mesh,
                                                         const SourceTermDevice<SimulationControl>& source_term,
@@ -1287,6 +1347,7 @@ inline void SolverDevice<SimulationControl>::stepSolver(MeshDevice<SimulationCon
     this->updateBasisFunctionCoefficient(mesh, time_integration, i, stage_store_residual);
   }
 }
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG
 

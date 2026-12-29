@@ -32,14 +32,18 @@ namespace SubrosaDG {
 
 template <typename SimulationControl, SourceTermEnum SourceTermType = SimulationControl::kSourceTerm>
 struct SourceTerm;
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl, SourceTermEnum SourceTermType = SimulationControl::kSourceTerm>
 struct SourceTermDevice;
+#endif  // SUBROSA_DG_GPU
 template <typename SimulationControl, TimeIntegrationEnum TimeIntegrationType = SimulationControl::kTimeIntegration>
 struct TimeIntegration;
 template <typename SimulationControl>
 struct Solver;
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct SolverDevice;
+#endif  // SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct ViewSolver;
 
@@ -82,6 +86,7 @@ struct VolumeElementSolverBase<VolumeElementTrait, SimulationControl, EquationMo
       variable_gradient_basis_function_coefficient_;
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait, typename SimulationControl,
           EquationModelEnum EquationModelType = SimulationControl::kEquationModel>
 struct VolumeElementSolverDeviceBase;
@@ -110,6 +115,7 @@ struct VolumeElementSolverDeviceBase<VolumeElementTrait, SimulationControl, Equa
                 VolumeElementTrait::kBasisFunctionNumber>
       variable_gradient_basis_function_coefficient_;
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename VolumeElementTrait, typename SimulationControl,
           ViscousFluxEnum ViscousFluxType = SimulationControl::kViscousFlux>
@@ -157,6 +163,7 @@ struct VolumeElementGradientSolver<VolumeElementTrait, SimulationControl, Viscou
       variable_interface_gradient_basis_function_coefficient_;
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait, typename SimulationControl,
           ViscousFluxEnum ViscousFluxType = SimulationControl::kViscousFlux>
 struct VolumeElementGradientSolverDevice;
@@ -191,6 +198,7 @@ struct VolumeElementGradientSolverDevice<VolumeElementTrait, SimulationControl, 
                               FaceExtentEnum::Node>
       variable_interface_gradient_basis_function_coefficient_;
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename VolumeElementTrait, typename SimulationControl>
 struct VolumeElementSolverData
@@ -201,6 +209,7 @@ struct VolumeElementSolverData
                                   IsNS<SimulationControl::kEquationModel> ? SimulationControl::kViscousFlux
                                                                           : ViscousFluxEnum::None> {};
 
+#ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait, typename SimulationControl>
 struct VolumeElementSolverDataDevice
     : VolumeElementSolverDeviceBase<VolumeElementTrait, SimulationControl,
@@ -209,6 +218,7 @@ struct VolumeElementSolverDataDevice
       VolumeElementGradientSolverDevice<VolumeElementTrait, SimulationControl,
                                         IsNS<SimulationControl::kEquationModel> ? SimulationControl::kViscousFlux
                                                                                 : ViscousFluxEnum::None> {};
+#endif  // SUBROSA_DG_GPU
 
 template <typename VolumeElementTrait, typename SimulationControl>
 struct VolumeElementSolver : VolumeElementSolverData<VolumeElementTrait, SimulationControl> {
@@ -286,6 +296,7 @@ struct VolumeElementSolver : VolumeElementSolverData<VolumeElementTrait, Simulat
   inline void writeVolumeElementRawBinary(std::stringstream& raw_binary_ss) const;
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait, typename SimulationControl>
 struct VolumeElementSolverDevice : VolumeElementSolverDataDevice<VolumeElementTrait, SimulationControl> {
   Isize number_{0};
@@ -430,9 +441,17 @@ struct VolumeElementSolverDevice : VolumeElementSolverDataDevice<VolumeElementTr
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
       Device::Vector<Real, SimulationControl::kConservedVariableNumber>& residual);
 
+  inline void transferVolumeElementCoefficientToDevice(
+      const VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver);
+
   inline void transferVolumeElementCoefficientToHost(
       VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver);
+
+  inline void transferVolumeElementGradientToHost(
+      VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver)
+    requires IsNS<SimulationControl::kEquationModel>;
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename AdjacencyElementTrait, typename SimulationControl,
           EquationModelEnum EquationModelType =
@@ -460,6 +479,7 @@ struct AdjacencyElementSolverData<AdjacencyElementTrait, SimulationControl, Equa
       interface_right_conserved_variable_gradient_;
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename AdjacencyElementTrait, typename SimulationControl,
           EquationModelEnum EquationModelType =
               IsNS<SimulationControl::kEquationModel> ? EquationModelEnum::NS : EquationModelEnum::Euler>
@@ -480,6 +500,7 @@ struct AdjacencyElementSolverDataDevice<AdjacencyElementTrait, SimulationControl
                 AdjacencyElementTrait::kQuadratureNumber>
       interface_right_conserved_variable_gradient_;
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename AdjacencyElementTrait, typename SimulationControl>
 struct AdjacencyElementSolver : AdjacencyElementSolverData<AdjacencyElementTrait, SimulationControl> {
@@ -540,6 +561,7 @@ struct AdjacencyElementSolver : AdjacencyElementSolverData<AdjacencyElementTrait
                                                                  Solver<SimulationControl>& solver);
 };
 
+#ifdef SUBROSA_DG_GPU
 template <int Tag>
 struct EmptyParentVolumeViewDevice {};
 
@@ -842,6 +864,7 @@ struct AdjacencyElementSolverDevice : AdjacencyElementSolverDataDevice<Adjacency
   inline void computeInterfaceAdjacencyElementGradientQuadrature(const MeshDevice<SimulationControl>& mesh,
                                                                  SolverDevice<SimulationControl>& solver);
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 struct SolverBase {
@@ -865,6 +888,7 @@ struct SolverBase {
   Eigen::Vector<Real, SimulationControl::kConservedVariableNumber> residual_;
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct SolverDeviceBase {
   bool has_rotate_{false};
@@ -875,6 +899,7 @@ struct SolverDeviceBase {
 
   Device::Vector<Real, SimulationControl::kConservedVariableNumber> residual_;
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl, int Dimension = SimulationControl::kDimension>
 struct SolverData;
@@ -901,6 +926,7 @@ struct SolverData<SimulationControl, 3> : SolverBase<SimulationControl> {
   AdjacencyElementSolver<AdjacencyQuadrangleTrait<SimulationControl::kPolynomialOrder>, SimulationControl> quadrangle_;
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl, int Dimension = SimulationControl::kDimension>
 struct SolverDataDevice;
 
@@ -928,6 +954,7 @@ struct SolverDataDevice<SimulationControl, 3> : SolverDeviceBase<SimulationContr
   AdjacencyElementSolverDevice<AdjacencyQuadrangleTrait<SimulationControl::kPolynomialOrder>, SimulationControl>
       quadrangle_;
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 struct Solver : SolverData<SimulationControl> {
@@ -1011,6 +1038,7 @@ struct Solver : SolverData<SimulationControl> {
                              /*const*/ Real delta_time);
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct SolverDevice : SolverDataDevice<SimulationControl> {
   template <typename VolumeElementTrait>
@@ -1080,10 +1108,19 @@ struct SolverDevice : SolverDataDevice<SimulationControl> {
                          const TimeIntegration<SimulationControl>& time_integration,
                          /*const*/ bool store_residual = true);
 
+  inline void computeViewGradient(MeshDevice<SimulationControl>& mesh, /*const*/ Real time)
+    requires IsNS<SimulationControl::kEquationModel>;
+
   inline void computeMeanAbsoluteResidual(const MeshDevice<SimulationControl>& mesh, Solver<SimulationControl>& solver);
 
+  inline void transferCoefficientToDevice(const Solver<SimulationControl>& solver);
+
   inline void transferCoefficientToHost(Solver<SimulationControl>& solver);
+
+  inline void transferGradientToHost(Solver<SimulationControl>& solver)
+    requires IsNS<SimulationControl::kEquationModel>;
 };
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG
 

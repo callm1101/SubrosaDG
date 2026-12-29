@@ -175,6 +175,7 @@ struct ViscousFlux {
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct ViscousFluxDevice {
   static void computeRawFlux(
@@ -368,6 +369,7 @@ struct ViscousFluxDevice {
     }
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 struct GradientFlux {
@@ -402,6 +404,7 @@ struct GradientFlux {
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct GradientFluxDevice {
   static void computeInteriorAdjacencyQuadratureJump(
@@ -441,6 +444,7 @@ struct GradientFluxDevice {
     }
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG
 

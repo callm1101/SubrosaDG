@@ -25,7 +25,9 @@
 #include <span>
 #include <string>
 #include <string_view>
+#ifdef SUBROSA_DG_GPU
 #include <sycl/sycl.hpp>
+#endif  // SUBROSA_DG_GPU
 #include <utility>
 
 #include "Mesh/ReadControl.cpp"
@@ -33,6 +35,7 @@
 #include "Solver/SourceTerm.cpp"
 #include "Solver/TimeIntegration.cpp"
 #include "Utils/BasicDataType.cpp"
+#include "Utils/Concept.cpp"
 #include "Utils/Enum.cpp"
 #include "Utils/Environment.cpp"
 #include "View/CommandLine.cpp"
@@ -58,8 +61,12 @@ struct System {
 #endif  // SUBROSA_DG_GPU
 
   void setMesh(const std::filesystem::path& mesh_file_path) {
+#ifndef __SYCL_DEVICE_ONLY__
     this->command_line_.initializeMesh(mesh_file_path);
     this->mesh_.initializeMesh(mesh_file_path);
+#else   // __SYCL_DEVICE_ONLY__
+    static_cast<void>(mesh_file_path);
+#endif  // __SYCL_DEVICE_ONLY__
   }
 
   void setMesh(const std::filesystem::path& mesh_file_path,
@@ -67,6 +74,7 @@ struct System {
     requires(SimulationControl::kInitialCondition == InitialConditionEnum::Function ||
              SimulationControl::kInitialCondition == InitialConditionEnum::LastStep)
   {
+#ifndef __SYCL_DEVICE_ONLY__
     this->command_line_.initializeMesh(mesh_file_path);
     if constexpr (SimulationControl::kInitialCondition == InitialConditionEnum::Function) {
       if (mesh_file_path.has_parent_path()) {
@@ -75,6 +83,10 @@ struct System {
       generate_mesh_function(mesh_file_path);
     }
     this->mesh_.initializeMesh(mesh_file_path);
+#else   // __SYCL_DEVICE_ONLY__
+    static_cast<void>(mesh_file_path);
+    static_cast<void>(generate_mesh_function);
+#endif  // __SYCL_DEVICE_ONLY__
   }
 
   void setMesh(const std::filesystem::path& previous_mesh_file_path, const std::filesystem::path& mesh_file_path,
@@ -82,6 +94,7 @@ struct System {
     requires(SimulationControl::kInitialCondition == InitialConditionEnum::LowOrder &&
              SimulationControl::kPolynomialOrder > 1)
   {
+#ifndef __SYCL_DEVICE_ONLY__
     this->command_line_.initializeMesh(mesh_file_path);
     generate_geometry_function();
     // Merging the source MSH restores its physical groups on the reconstructed entities.
@@ -94,6 +107,11 @@ struct System {
     }
     gmsh::write(mesh_file_path);
     this->mesh_.initializeMesh(mesh_file_path);
+#else   // __SYCL_DEVICE_ONLY__
+    static_cast<void>(previous_mesh_file_path);
+    static_cast<void>(mesh_file_path);
+    static_cast<void>(generate_geometry_function);
+#endif  // __SYCL_DEVICE_ONLY__
   }
 
   template <SourceTermEnum SourceTermType = SimulationControl::kSourceTerm>
@@ -132,6 +150,7 @@ struct System {
 
   void setTimeIntegration(const Real courant_friedrichs_lewy_number, const std::pair<int, int> iteration_range = {0, 0},
                           const Real delta_time = 0.0_r) {
+#ifndef __SYCL_DEVICE_ONLY__
     if (iteration_range.first == 0 && iteration_range.second == 0) {
       if (this->command_line_.command_line_type_ == CommandLineEnum::Agent) {
         this->command_line_.diagnostic("error", "configuration", "missing_parameter",
@@ -156,10 +175,16 @@ struct System {
     this->time_integration_.iteration_ = this->time_integration_.iteration_start_;
     this->time_integration_.courant_friedrichs_lewy_number_ = courant_friedrichs_lewy_number;
     this->time_integration_.delta_time_ = delta_time;
+#else   // __SYCL_DEVICE_ONLY__
+    static_cast<void>(courant_friedrichs_lewy_number);
+    static_cast<void>(iteration_range);
+    static_cast<void>(delta_time);
+#endif  // __SYCL_DEVICE_ONLY__
   }
 
   void setViewConfig(const std::filesystem::path& output_directory, const std::string_view output_file_name_prefix,
                      const int io_interval = 0) {
+#ifndef __SYCL_DEVICE_ONLY__
     if (io_interval == 0) {
       if (this->command_line_.command_line_type_ == CommandLineEnum::Agent) {
         this->command_line_.diagnostic("error", "configuration", "missing_parameter",
@@ -177,10 +202,19 @@ struct System {
     this->view_.iteration_order_ = static_cast<int>(std::log10(this->time_integration_.iteration_end_) + 1);
     this->view_.output_directory_ = output_directory;
     this->view_.output_file_name_prefix_ = output_file_name_prefix;
+#else   // __SYCL_DEVICE_ONLY__
+    static_cast<void>(output_directory);
+    static_cast<void>(output_file_name_prefix);
+    static_cast<void>(io_interval);
+#endif  // __SYCL_DEVICE_ONLY__
   }
 
   void addViewVariable(const std::span<const ViewVariableEnum> view_variable) {
+#ifndef __SYCL_DEVICE_ONLY__
     this->view_.variable_type_.assign(view_variable.begin(), view_variable.end());
+#else   // __SYCL_DEVICE_ONLY__
+    static_cast<void>(view_variable);
+#endif  // __SYCL_DEVICE_ONLY__
   }
 
   // Bridge braced-init-list callers until libstdc++ implements C++26 P2447R6 span(std::initializer_list).
@@ -189,6 +223,7 @@ struct System {
   }
 
   void synchronize() {
+#ifndef __SYCL_DEVICE_ONLY__
     this->mesh_.readMeshElement(this->solver_.rotation_center_, this->solver_.rotation_axis_);
 #ifdef SUBROSA_DG_GPU
     this->mesh_device_.transferMeshToDevice(this->mesh_);
@@ -203,9 +238,11 @@ struct System {
     }
     this->command_line_.finalizeMesh(this->mesh_.node_number_, this->mesh_.volume_element_number_,
                                      this->mesh_.dof_number_);
+#endif  // __SYCL_DEVICE_ONLY__
   }
 
   void solve(const bool delete_dir = true) {
+#ifndef __SYCL_DEVICE_ONLY__
     bool diverged = false;
     this->solver_.initializeSolver(this->mesh_);
     if constexpr (SimulationControl::kInitialCondition == InitialConditionEnum::LastStep ||
@@ -234,6 +271,9 @@ struct System {
     }
     this->command_line_.initializeSolver(this->time_integration_, this->solver_.error_finout_,
                                          this->solver_.error_output_interval_, this->view_.output_directory_);
+#else   // __SYCL_DEVICE_ONLY__
+    static_cast<void>(delete_dir);
+#endif  // __SYCL_DEVICE_ONLY__
     for (int i = this->time_integration_.iteration_start_ + 1; i <= this->time_integration_.iteration_end_; i++) {
       const bool store_residual = (i % this->solver_.error_output_interval_ == 0);
 #ifndef SUBROSA_DG_GPU
@@ -249,6 +289,7 @@ struct System {
 #else   // SUBROSA_DG_GPU
         this->solver_device_.computeMeanAbsoluteResidual(this->mesh_device_, this->solver_);
 #endif  // SUBROSA_DG_GPU
+#ifndef __SYCL_DEVICE_ONLY__
         this->command_line_.updateSolver(this->solver_.residual_, this->solver_.error_finout_, i);
         // Check only a freshly computed sample; any NaN or infinity stops this run.
         if (!this->solver_.residual_.allFinite()) [[unlikely]] {
@@ -256,7 +297,9 @@ struct System {
           diverged = true;
           break;
         }
+#endif  // __SYCL_DEVICE_ONLY__
       }
+#ifndef __SYCL_DEVICE_ONLY__
       if (i % this->view_.io_interval_ == 0) [[unlikely]] {
 #ifdef SUBROSA_DG_GPU
         this->solver_device_.transferCoefficientToHost(this->solver_);
@@ -266,7 +309,9 @@ struct System {
             this->view_.output_directory_ / std::format("raw/{}_{}.zst", this->view_.output_file_name_prefix_, i), time,
             this->time_integration_.delta_time_);
       }
+#endif  // __SYCL_DEVICE_ONLY__
     }
+#ifndef __SYCL_DEVICE_ONLY__
 #ifdef SUBROSA_DG_GPU
     // Ensure queued device work finishes before reporting total solve wall time when the last step skips host reads.
     queue.wait();
@@ -279,25 +324,66 @@ struct System {
     if (diverged) {
       std::exit(EXIT_FAILURE);
     }
+#endif  // __SYCL_DEVICE_ONLY__
   }
 
   void view(const bool delete_dir = true) {
     const int start = this->time_integration_.iteration_start_;
     const int end = this->time_integration_.iteration_end_;
     const int interval = this->view_.io_interval_;
+#ifndef __SYCL_DEVICE_ONLY__
     // Count the exact multiples visited by the loop, including zero when present.
     const int snapshots = end / interval - (start == 0 ? -1 : (start - 1) / interval);
     this->command_line_.initializeView(snapshots, this->view_.output_directory_ / "vtu");
     this->view_.initializeViewFout(delete_dir);
     this->solver_.initializeSolver(this->mesh_);
+#ifdef SUBROSA_DG_GPU
+    if constexpr (IsNS<SimulationControl::kEquationModel>) {
+      if constexpr (SimulationControl::kBoundaryTime == BoundaryTimeEnum::Steady) {
+        this->solver_.updateBoundaryVariable(this->mesh_, this->time_integration_.time_start_);
+      }
+      this->solver_device_.transferSolverToDevice(this->solver_);
+    }
+#endif  // SUBROSA_DG_GPU
     ViewSolver<SimulationControl> view_solver(this->mesh_);
+#else   // __SYCL_DEVICE_ONLY__
+    static_cast<void>(delete_dir);
+#endif  // __SYCL_DEVICE_ONLY__
     for (int i = start; i <= end; i++) {
       if (i % interval == 0) {
+#ifdef SUBROSA_DG_GPU
+        if constexpr (IsNS<SimulationControl::kEquationModel>) {
+          Real view_time = 0.0_r;
+#ifndef __SYCL_DEVICE_ONLY__
+          const std::filesystem::path raw_binary_path =
+              this->view_.output_directory_ / std::format("raw/{}_{}.zst", this->view_.output_file_name_prefix_, i);
+          this->solver_.readRawBinary(raw_binary_path, view_solver.time_);
+          view_time = view_solver.time_;
+          this->solver_.rotateMesh(this->mesh_, view_time);
+          this->solver_device_.transferCoefficientToDevice(this->solver_);
+#endif  // __SYCL_DEVICE_ONLY__
+          this->solver_device_.computeViewGradient(this->mesh_device_, view_time);
+#ifndef __SYCL_DEVICE_ONLY__
+          this->solver_device_.transferGradientToHost(this->solver_);
+          view_solver.computeViewVariable(this->mesh_, this->solver_);
+          this->view_.writeView(this->mesh_, view_solver, i);
+          this->command_line_.updateView();
+#endif  // __SYCL_DEVICE_ONLY__
+        } else {
+#ifndef __SYCL_DEVICE_ONLY__
+          this->view_.stepView(this->mesh_, this->solver_, view_solver, i);
+          this->command_line_.updateView();
+#endif  // __SYCL_DEVICE_ONLY__
+        }
+#else   // SUBROSA_DG_GPU
         this->view_.stepView(this->mesh_, this->solver_, view_solver, i);
         this->command_line_.updateView();
+#endif  // SUBROSA_DG_GPU
       }
     }
+#ifndef __SYCL_DEVICE_ONLY__
     this->command_line_.finalizeView();
+#endif  // __SYCL_DEVICE_ONLY__
   }
 
   explicit System() : command_line_(CommandLineEnum::Tui) {}

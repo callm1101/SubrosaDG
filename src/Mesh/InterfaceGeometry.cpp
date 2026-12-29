@@ -26,7 +26,9 @@
 #include <ranges>
 #include <stdexcept>
 #include <string>
+#ifdef SUBROSA_DG_GPU
 #include <sycl/sycl.hpp>
+#endif  // SUBROSA_DG_GPU
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -640,6 +642,7 @@ struct InterfaceInverseMap {
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename AdjacencyElementTrait>
 struct InterfaceInverseMapDevice {
   [[nodiscard]] static Real dotProduct(const Device::StaticVector<Real, 3>& lhs,
@@ -942,6 +945,7 @@ struct InterfaceInverseMapDevice {
     return is_inside_reference_element();
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename AdjacencyElementTrait>
 [[nodiscard]] inline bool AdjacencyElementMesh<AdjacencyElementTrait>::isOutsideAngularSpan(
@@ -951,6 +955,7 @@ template <typename AdjacencyElementTrait>
          this->interface_cos_half_angle_(candidate_local_index);
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename AdjacencyElementTrait>
 [[nodiscard]] inline bool AdjacencyInterfaceLookupViewDevice<AdjacencyElementTrait>::isOutsideAngularSpan(
     const Real selection_cos_theta, const Real selection_sin_theta, const Isize candidate_local_index) const {
@@ -958,6 +963,7 @@ template <typename AdjacencyElementTrait>
              selection_sin_theta * this->interface_sin_theta_center_(candidate_local_index) <
          this->interface_cos_half_angle_(candidate_local_index);
 }
+#endif  // SUBROSA_DG_GPU
 
 template <typename AdjacencyElementTrait>
 inline bool AdjacencyElementMesh<AdjacencyElementTrait>::computeAdjacencyElementLocalCoordinateFromGlobalCoordinate(
@@ -1152,6 +1158,7 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::resolveAdjacencyOpposit
   this->evaluateAdjacencyElementBasisFunctionFromLocalCoordinate(local_coordinate, basis_function_value);
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename AdjacencyElementTrait>
 inline bool
 AdjacencyInterfaceLookupViewDevice<AdjacencyElementTrait>::computeAdjacencyElementLocalCoordinateFromGlobalCoordinate(
@@ -1376,6 +1383,7 @@ inline void AdjacencyInterfaceLookupViewDevice<AdjacencyElementTrait>::resolveAd
   }
   opposite_element_index = result_element_index;
 }
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG
 

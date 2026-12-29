@@ -17,7 +17,10 @@
 #include <ios>
 #include <limits>
 #include <numbers>
+
+#ifdef SUBROSA_DG_GPU
 #include <sycl/sycl.hpp>
+#endif  // SUBROSA_DG_GPU
 
 #include "Utils/BasicDataType.cpp"
 
@@ -44,13 +47,15 @@ inline constexpr double kAffineJacobianVariationTolerance{std::same_as<Real, flo
 // low-occupancy launch tail effects.
 inline constexpr Isize kMinAffineBucketSize{64};
 
-#if !defined(SUBROSA_DG_GPU) || defined(SUBROSA_DG_DEVELOP)
+#ifdef SUBROSA_DG_GPU
+#ifdef SUBROSA_DG_DEVELOP
 const sycl::device kDevice = sycl::device(sycl::cpu_selector_v);
-#else   // !defined(SUBROSA_DG_GPU) || defined(SUBROSA_DG_DEVELOP)
+#else   // SUBROSA_DG_DEVELOP
 const sycl::device kDevice = sycl::device(sycl::gpu_selector_v);
-#endif  // !defined(SUBROSA_DG_GPU) || defined(SUBROSA_DG_DEVELOP)
+#endif  // SUBROSA_DG_DEVELOP
 
 sycl::queue queue(kDevice, sycl::property::queue::in_order{});
+#endif  // SUBROSA_DG_GPU
 
 inline namespace Literals {
 

@@ -17,7 +17,9 @@
 
 #include <Eigen/Core>
 #include <cmath>
+#ifdef SUBROSA_DG_GPU
 #include <sycl/sycl.hpp>
+#endif  // SUBROSA_DG_GPU
 
 #include "Mesh/ReadControl.cpp"
 #include "Solver/PhysicalModel.cpp"
@@ -32,8 +34,10 @@ namespace SubrosaDG {
 
 template <typename SimulationControl, BoundaryConditionEnum BoundaryConditionType>
 struct BoundaryConditionImpl;
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl, BoundaryConditionEnum BoundaryConditionType>
 struct BoundaryConditionDeviceImpl;
+#endif  // SUBROSA_DG_GPU
 
 template <typename Functor>
 inline void dispatchBoundaryCondition(const BoundaryConditionEnum boundary_condition_type, Functor&& functor) {
@@ -89,6 +93,7 @@ struct FlowBoundaryConditionBase {
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct FlowBoundaryConditionDeviceBase {
   static void modifyBoundaryVariableForViscousFlux(
@@ -120,6 +125,7 @@ struct FlowBoundaryConditionDeviceBase {
     }
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl, BoundaryConditionEnum BoundaryConditionType, bool IsAdiabatic>
 struct WallBoundaryConditionBase {
@@ -164,6 +170,7 @@ struct WallBoundaryConditionBase {
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl, BoundaryConditionEnum BoundaryConditionType, bool IsAdiabatic>
 struct WallBoundaryConditionDeviceBase {
   static void modifyBoundaryVariableForViscousFlux(
@@ -216,6 +223,7 @@ struct WallBoundaryConditionDeviceBase {
     }
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 struct BoundaryConditionImpl<SimulationControl, BoundaryConditionEnum::RiemannFarfield>
@@ -324,6 +332,7 @@ struct BoundaryConditionImpl<SimulationControl, BoundaryConditionEnum::RiemannFa
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct BoundaryConditionDeviceImpl<SimulationControl, BoundaryConditionEnum::RiemannFarfield>
     : FlowBoundaryConditionDeviceBase<SimulationControl> {
@@ -448,6 +457,7 @@ struct BoundaryConditionDeviceImpl<SimulationControl, BoundaryConditionEnum::Rie
     }
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 struct BoundaryConditionImpl<SimulationControl, BoundaryConditionEnum::VelocityInflow>
@@ -496,6 +506,7 @@ struct BoundaryConditionImpl<SimulationControl, BoundaryConditionEnum::VelocityI
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct BoundaryConditionDeviceImpl<SimulationControl, BoundaryConditionEnum::VelocityInflow>
     : FlowBoundaryConditionDeviceBase<SimulationControl> {
@@ -548,6 +559,7 @@ struct BoundaryConditionDeviceImpl<SimulationControl, BoundaryConditionEnum::Vel
     }
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 struct BoundaryConditionImpl<SimulationControl, BoundaryConditionEnum::PressureOutflow>
@@ -596,6 +608,7 @@ struct BoundaryConditionImpl<SimulationControl, BoundaryConditionEnum::PressureO
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct BoundaryConditionDeviceImpl<SimulationControl, BoundaryConditionEnum::PressureOutflow>
     : FlowBoundaryConditionDeviceBase<SimulationControl> {
@@ -648,6 +661,7 @@ struct BoundaryConditionDeviceImpl<SimulationControl, BoundaryConditionEnum::Pre
     }
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 struct BoundaryConditionImpl<SimulationControl, BoundaryConditionEnum::AdiabaticSlipWall>
@@ -673,6 +687,7 @@ struct BoundaryConditionImpl<SimulationControl, BoundaryConditionEnum::Adiabatic
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct BoundaryConditionDeviceImpl<SimulationControl, BoundaryConditionEnum::AdiabaticSlipWall>
     : WallBoundaryConditionDeviceBase<SimulationControl, BoundaryConditionEnum::AdiabaticSlipWall, true> {
@@ -706,6 +721,7 @@ struct BoundaryConditionDeviceImpl<SimulationControl, BoundaryConditionEnum::Adi
     }
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 struct BoundaryConditionImpl<SimulationControl, BoundaryConditionEnum::IsoThermalNonSlipWall>
@@ -740,6 +756,7 @@ struct BoundaryConditionImpl<SimulationControl, BoundaryConditionEnum::IsoTherma
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct BoundaryConditionDeviceImpl<SimulationControl, BoundaryConditionEnum::IsoThermalNonSlipWall>
     : WallBoundaryConditionDeviceBase<SimulationControl, BoundaryConditionEnum::IsoThermalNonSlipWall, false> {
@@ -777,6 +794,7 @@ struct BoundaryConditionDeviceImpl<SimulationControl, BoundaryConditionEnum::Iso
             boundary_density, boundary_internal_energy);
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 struct BoundaryConditionImpl<SimulationControl, BoundaryConditionEnum::AdiabaticNonSlipWall>
@@ -799,6 +817,7 @@ struct BoundaryConditionImpl<SimulationControl, BoundaryConditionEnum::Adiabatic
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct BoundaryConditionDeviceImpl<SimulationControl, BoundaryConditionEnum::AdiabaticNonSlipWall>
     : WallBoundaryConditionDeviceBase<SimulationControl, BoundaryConditionEnum::AdiabaticNonSlipWall, true> {
@@ -825,6 +844,7 @@ struct BoundaryConditionDeviceImpl<SimulationControl, BoundaryConditionEnum::Adi
     }
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 struct BoundaryCondition {
@@ -889,6 +909,7 @@ struct BoundaryCondition {
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct BoundaryConditionDevice {
   inline static void computePrimitiveFromCoordinate(
@@ -948,6 +969,7 @@ struct BoundaryConditionDevice {
     });
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename AdjacencyElementTrait, typename SimulationControl>
 inline void AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl>::updateAdjacencyElementBoundaryVariable(
@@ -988,6 +1010,7 @@ inline void Solver<SimulationControl>::updateBoundaryVariable(const Mesh<Simulat
   });
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename AdjacencyElementTrait, typename SimulationControl>
 inline void
 AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::updateAdjacencyElementBoundaryVariable(
@@ -1048,6 +1071,7 @@ inline void SolverDevice<SimulationControl>::updateBoundaryVariable(const MeshDe
     adjacency_element_solver.updateAdjacencyElementBoundaryVariable(adjacency_element_mesh, time);
   });
 }
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG
 

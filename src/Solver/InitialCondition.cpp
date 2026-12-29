@@ -133,6 +133,7 @@ inline void VolumeElementSolver<VolumeElementTrait, SimulationControl>::initiali
   }
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait, typename SimulationControl>
 inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::transferVolumeElementSolverToDevice(
     const VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver) {
@@ -161,6 +162,7 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::tr
   Utils::transferToDevice(volume_element_solver.variable_rotation_velocity_coefficient_,
                           this->variable_rotation_velocity_coefficient_);
 }
+#endif  // SUBROSA_DG_GPU
 
 template <typename AdjacencyElementTrait, typename SimulationControl>
 inline void AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl>::initializeAdjacencyElementSolver(
@@ -182,6 +184,7 @@ inline void AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl>::in
   this->boundary_dummy_right_computational_variable_.resize(this->boundary_number_);
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename AdjacencyElementTrait, typename SimulationControl>
 inline void
 AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::transferAdjacencyElementSolverToDevice(
@@ -209,6 +212,7 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::transfer
                             this->boundary_dummy_right_computational_variable_);
   }
 }
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 inline void Solver<SimulationControl>::initializeSolver(const Mesh<SimulationControl>& mesh) {
@@ -248,6 +252,7 @@ inline void Solver<SimulationControl>::initializeBasisFunctionCoefficient(const 
   });
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 inline void SolverDevice<SimulationControl>::transferSolverToDevice(const Solver<SimulationControl>& solver) {
   forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
@@ -271,6 +276,7 @@ inline void SolverDevice<SimulationControl>::transferSolverToDevice(const Solver
   Utils::transferToDevice(solver.rotation_matrix_, this->rotation_matrix_);
   this->residual_.allocate();
 }
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG
 

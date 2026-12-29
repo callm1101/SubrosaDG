@@ -14,7 +14,9 @@
 #define SUBROSA_DG_VARIABLE_CONVERTOR_CPP_
 
 #include <Eigen/Core>
+#ifdef SUBROSA_DG_GPU
 #include <sycl/sycl.hpp>
+#endif  // SUBROSA_DG_GPU
 
 #include "Mesh/ReadControl.cpp"
 #include "Solver/PhysicalModel.cpp"
@@ -194,6 +196,7 @@ struct Variable {
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct VariableDevice {
   template <auto VariableType, typename VectorType>
@@ -296,6 +299,7 @@ struct VariableDevice {
                                                                                                       internal_energy);
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename VolumeElementTrait, typename SimulationControl>
 struct VolumeElementVariable {
@@ -319,6 +323,7 @@ struct VolumeElementVariable {
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait, typename SimulationControl>
 struct VolumeElementVariableDevice {
   static void get(
@@ -366,6 +371,7 @@ struct VolumeElementVariableDevice {
     }
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename AdjacencyElementTrait, typename VolumeElementTrait, int RowCount>
 inline void interpolateVolumeFaceNodes(
@@ -421,6 +427,7 @@ struct AdjacencyElementVariable {
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename AdjacencyElementTrait, typename VolumeElementTrait, int RowCount, int ColCount, int ElementBlock,
           int ThreadPerElement>
 inline void loadVolumeFaceNodesToShared(
@@ -577,6 +584,7 @@ struct AdjacencyElementVariableDevice {
     }
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 struct VariableGradient {
@@ -654,6 +662,7 @@ struct VariableGradient {
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct VariableGradientDevice {
   template <auto VariableType, VariableGradientEnum VariableGradientType, typename VectorType>
@@ -748,6 +757,7 @@ struct VariableGradientDevice {
     }
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename VolumeElementTrait, typename SimulationControl>
 struct VolumeElementVariableGradient {
@@ -769,6 +779,7 @@ struct VolumeElementVariableGradient {
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait, typename SimulationControl>
 struct VolumeElementVariableGradientDevice {
   static void get(
@@ -796,6 +807,7 @@ struct VolumeElementVariableGradientDevice {
     }
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename AdjacencyElementTrait, typename SimulationControl>
 struct AdjacencyElementVariableGradient {
@@ -832,6 +844,7 @@ struct AdjacencyElementVariableGradient {
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename AdjacencyElementTrait, typename SimulationControl>
 struct AdjacencyElementVariableGradientDevice {
   // Callers must insert a work-group barrier before reusing shared_buffer for another load.
@@ -889,6 +902,7 @@ struct AdjacencyElementVariableGradientDevice {
     }
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 struct NormalFlux {
@@ -905,6 +919,7 @@ struct NormalFlux {
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct NormalFluxDevice {
   template <auto VariableType, typename VectorType>
@@ -919,6 +934,7 @@ struct NormalFluxDevice {
     return normal_flux.slice(Device::Slice<SimulationControl::kDimension>::seqN(kVariableIndex));
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 struct RawFlux {
@@ -936,6 +952,7 @@ struct RawFlux {
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct RawFluxDevice {
   template <auto VariableType, typename VectorType>
@@ -951,6 +968,7 @@ struct RawFluxDevice {
                           Device::Slice<SimulationControl::kDimension>::seqN(kVariableIndex));
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG
 

@@ -13,196 +13,55 @@
 #ifndef SUBROSA_DG_PARAVIEW_CPP_
 #define SUBROSA_DG_PARAVIEW_CPP_
 
-#include <lz4.h>
 #include <oneapi/tbb.h>
 
 #include <Eigen/Core>
 #include <array>
-#include <bit>
-#include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <magic_enum/magic_enum.hpp>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
-#include <utility>
 #include <vector>
 
 #include "Mesh/ReadControl.cpp"
 #include "Solver/SimulationControl.cpp"
 #include "Utils/BasicDataType.cpp"
-#include "Utils/Concept.cpp"
 #include "Utils/Enum.cpp"
 #include "View/IOControl.cpp"
+#include "View/ViewRuntime.cpp"
 
 namespace SubrosaDG {
 
-struct VtuLz4Writer {
-  static constexpr std::size_t kLz4BlockSize = 32768;
-
-  std::string xml_body_;
-  std::vector<std::vector<char>> appended_blocks_;
-  std::uint64_t current_offset_{0};
-
-  VtuLz4Writer() {
-    constexpr std::string_view kByteOrder = std::endian::native == std::endian::little ? "LittleEndian" : "BigEndian";
-    std::format_to(std::back_inserter(this->xml_body_),
-                   "<?xml version=\"1.0\"?>\n"
-                   "<VTKFile type=\"UnstructuredGrid\" version=\"1.0\" byte_order=\"{}\" header_type=\"UInt64\" "
-                   "compressor=\"vtkLZ4DataCompressor\">\n"
-                   "  <UnstructuredGrid>\n",
-                   kByteOrder);
+template <typename SimulationControl>
+inline void writeViewPieceBuffer(VtuLz4Writer& writer, const std::int64_t point_number, const std::int64_t cell_number,
+                                 const std::span<const ViewVariableEnum> variable_type,
+                                 const ViewPieceBuffer<SimulationControl>& piece_buffer) {
+  std::vector<VtuVariableData> variables;
+  variables.reserve(variable_type.size());
+  for (const auto [i, variable] : std::views::enumerate(variable_type)) {
+    const Eigen::Vector<Real, Eigen::Dynamic>& values = piece_buffer.node_variable_(i);
+    variables.push_back(VtuVariableData{
+        .name_ = magic_enum::enum_name(variable),
+        .is_vector_ = isVectorViewVariable<SimulationControl>(variable),
+        .bytes_ = std::as_bytes(std::span<const Real>{values.data(), static_cast<Usize>(values.size())}),
+    });
   }
-
-  [[nodiscard]] std::uint64_t appendCompressedBytes(const std::span<const std::byte> data) {
-    const std::uint64_t array_offset = this->current_offset_;
-    std::vector<char> block;
-    const std::size_t total_bytes = data.size();
-    if (total_bytes == 0) {
-      block.resize(3 * sizeof(std::uint64_t), '\0');
-    } else {
-      const std::size_t block_number = (total_bytes - 1) / kLz4BlockSize + 1;
-      const std::size_t last_block_size = total_bytes - (block_number - 1) * kLz4BlockSize;
-      if (block_number == 1) {
-        constexpr std::size_t kHeaderBytes = 4 * sizeof(std::uint64_t);
-        const int source_size = static_cast<int>(total_bytes);
-        const int destination_capacity = LZ4_compressBound(source_size);
-        block.resize(kHeaderBytes + static_cast<std::size_t>(destination_capacity));
-        const int compressed_size = LZ4_compress_default(
-            reinterpret_cast<const char*>(data.data()), block.data() + kHeaderBytes, source_size, destination_capacity);
-        const std::array<std::uint64_t, 4> header{1, static_cast<std::uint64_t>(kLz4BlockSize),
-                                                  static_cast<std::uint64_t>(last_block_size),
-                                                  static_cast<std::uint64_t>(compressed_size)};
-        std::memcpy(block.data(), header.data(), kHeaderBytes);
-        block.resize(kHeaderBytes + static_cast<std::size_t>(compressed_size));
-      } else {
-        const std::size_t header_bytes = (3 + block_number) * sizeof(std::uint64_t);
-        std::vector<std::uint64_t> header(3 + block_number);
-        header[0] = static_cast<std::uint64_t>(block_number);
-        header[1] = static_cast<std::uint64_t>(kLz4BlockSize);
-        header[2] = static_cast<std::uint64_t>(last_block_size);
-        const int max_compressed_block_size = LZ4_compressBound(static_cast<int>(kLz4BlockSize));
-        const std::size_t block_stride = static_cast<std::size_t>(max_compressed_block_size);
-        std::vector<char> staging(block_number * block_stride);
-        tbb::parallel_for(tbb::blocked_range<std::size_t>(0, block_number),
-                          [&](const tbb::blocked_range<std::size_t>& range) -> void {
-                            for (std::size_t b = range.begin(); b < range.end(); b++) {
-                              const std::size_t source_offset = b * kLz4BlockSize;
-                              const int source_size =
-                                  static_cast<int>(b + 1 == block_number ? last_block_size : kLz4BlockSize);
-                              const int compressed_size = LZ4_compress_default(
-                                  reinterpret_cast<const char*>(data.data() + source_offset),
-                                  staging.data() + b * block_stride, source_size, max_compressed_block_size);
-                              header[3 + b] = static_cast<std::uint64_t>(compressed_size);
-                            }
-                          });
-        std::size_t total_compressed_bytes = 0;
-        for (std::size_t b = 0; b < block_number; b++) {
-          total_compressed_bytes += static_cast<std::size_t>(header[3 + b]);
-        }
-        block.resize(header_bytes + total_compressed_bytes);
-        std::memcpy(block.data(), header.data(), header_bytes);
-        std::size_t destination_offset = header_bytes;
-        for (std::size_t b = 0; b < block_number; b++) {
-          const std::size_t compressed_size = static_cast<std::size_t>(header[3 + b]);
-          std::memcpy(block.data() + destination_offset, staging.data() + b * block_stride, compressed_size);
-          destination_offset += compressed_size;
-        }
-      }
-    }
-    this->current_offset_ += static_cast<std::uint64_t>(block.size());
-    this->appended_blocks_.emplace_back(std::move(block));
-    return array_offset;
-  }
-
-  template <ArithmeticScalar Scalar>
-  [[nodiscard]] std::uint64_t appendArray(const Scalar& value) {
-    return this->appendCompressedBytes(std::as_bytes(std::span<const Scalar, 1>{&value, 1}));
-  }
-
-  template <typename Derived>
-    requires ArithmeticScalar<typename Derived::Scalar>
-  [[nodiscard]] std::uint64_t appendArray(const Eigen::PlainObjectBase<Derived>& array) {
-    return this->appendCompressedBytes(
-        std::as_bytes(std::span<const typename Derived::Scalar>{array.data(), static_cast<Usize>(array.size())}));
-  }
-
-  void writeFieldData(const std::int32_t step, const Real time, const Eigen::Vector<Real, 3>& force) {
-    constexpr std::string_view kRealTypeName = getVtkTypeName<Real>();
-    const std::uint64_t step_offset = this->appendArray(step);
-    const std::uint64_t time_offset = this->appendArray(time);
-    const std::uint64_t force_offset = this->appendArray(force);
-    std::format_to(
-        std::back_inserter(this->xml_body_),
-        "    <FieldData>\n"
-        "      <DataArray type=\"Int32\" Name=\"TMSTEP\" NumberOfTuples=\"1\" format=\"appended\" offset=\"{}\"/>\n"
-        "      <DataArray type=\"{}\" Name=\"TimeValue\" NumberOfTuples=\"1\" format=\"appended\" offset=\"{}\"/>\n"
-        "      <DataArray type=\"{}\" Name=\"Force\" NumberOfComponents=\"3\" NumberOfTuples=\"1\" format=\"appended\" "
-        "offset=\"{}\"/>\n"
-        "    </FieldData>\n",
-        step_offset, kRealTypeName, time_offset, kRealTypeName, force_offset);
-  }
-
-  template <typename SimulationControl>
-  void writePiece(const std::int64_t point_number, const std::int64_t cell_number,
-                  const std::span<const ViewVariableEnum> variable_type,
-                  const ViewPieceBuffer<SimulationControl>& piece_buffer) {
-    constexpr std::string_view kRealTypeName = getVtkTypeName<Real>();
-    std::format_to(std::back_inserter(this->xml_body_),
-                   "    <Piece NumberOfPoints=\"{}\" NumberOfCells=\"{}\">\n"
-                   "      <PointData>\n",
-                   point_number, cell_number);
-    for (const auto [i, variable] : std::views::enumerate(variable_type)) {
-      const std::uint64_t variable_offset = this->appendArray(piece_buffer.node_variable_(i));
-      if (isVectorViewVariable<SimulationControl>(variable)) {
-        std::format_to(
-            std::back_inserter(this->xml_body_),
-            "        <DataArray type=\"{}\" Name=\"{}\" NumberOfComponents=\"3\" format=\"appended\" offset=\"{}\"/>\n",
-            kRealTypeName, magic_enum::enum_name(variable), variable_offset);
-      } else {
-        std::format_to(std::back_inserter(this->xml_body_),
-                       "        <DataArray type=\"{}\" Name=\"{}\" format=\"appended\" offset=\"{}\"/>\n",
-                       kRealTypeName, magic_enum::enum_name(variable), variable_offset);
-      }
-    }
-    const std::uint64_t points_offset = this->appendArray(piece_buffer.node_coordinate_);
-    const std::uint64_t connectivity_offset = this->appendArray(piece_buffer.element_connectivity_);
-    const std::uint64_t offsets_offset = this->appendArray(piece_buffer.element_offset_);
-    const std::uint64_t types_offset = this->appendArray(piece_buffer.element_type_);
-    std::format_to(std::back_inserter(this->xml_body_),
-                   "      </PointData>\n"
-                   "      <Points>\n"
-                   "        <DataArray type=\"{}\" NumberOfComponents=\"3\" format=\"appended\" offset=\"{}\"/>\n"
-                   "      </Points>\n"
-                   "      <Cells>\n"
-                   "        <DataArray type=\"Int64\" Name=\"connectivity\" format=\"appended\" offset=\"{}\"/>\n"
-                   "        <DataArray type=\"Int64\" Name=\"offsets\" format=\"appended\" offset=\"{}\"/>\n"
-                   "        <DataArray type=\"UInt8\" Name=\"types\" format=\"appended\" offset=\"{}\"/>\n"
-                   "      </Cells>\n"
-                   "    </Piece>\n",
-                   kRealTypeName, points_offset, connectivity_offset, offsets_offset, types_offset);
-  }
-
-  void save(const std::filesystem::path& file_path) const {
-    std::ofstream fout(file_path, std::ios::binary | std::ios::trunc);
-    fout.exceptions(std::ios::failbit | std::ios::badbit);
-    fout.write(this->xml_body_.data(), static_cast<std::streamsize>(this->xml_body_.size()));
-    constexpr std::string_view kAppendedHeader = "  </UnstructuredGrid>\n  <AppendedData encoding=\"raw\">\n_";
-    fout.write(kAppendedHeader.data(), static_cast<std::streamsize>(kAppendedHeader.size()));
-    for (const std::vector<char>& block : this->appended_blocks_) {
-      fout.write(block.data(), static_cast<std::streamsize>(block.size()));
-    }
-    constexpr std::string_view kAppendedFooter = "\n  </AppendedData>\n</VTKFile>\n";
-    fout.write(kAppendedFooter.data(), static_cast<std::streamsize>(kAppendedFooter.size()));
-    fout.close();
-  }
-};
+  writer.writePiece(
+      point_number, cell_number, variables,
+      std::as_bytes(std::span<const Real>{piece_buffer.node_coordinate_.data(),
+                                          static_cast<Usize>(piece_buffer.node_coordinate_.size())}),
+      std::as_bytes(std::span<const std::int64_t>{piece_buffer.element_connectivity_.data(),
+                                                  static_cast<Usize>(piece_buffer.element_connectivity_.size())}),
+      std::as_bytes(std::span<const std::int64_t>{piece_buffer.element_offset_.data(),
+                                                  static_cast<Usize>(piece_buffer.element_offset_.size())}),
+      std::as_bytes(std::span<const std::uint8_t>{piece_buffer.element_type_.data(),
+                                                  static_cast<Usize>(piece_buffer.element_type_.size())}));
+}
 
 template <typename SimulationControl>
 inline std::string View<SimulationControl>::getBaseName(const std::string_view physical_name, const int step) const {
@@ -288,9 +147,10 @@ inline void View<SimulationControl>::writeVolumePiece(
           }
         }
       });
-  writer.writePiece(static_cast<std::int64_t>(volume_element_mesh.number_) * VolumeElementTrait::kAllNodeNumber,
-                    static_cast<std::int64_t>(volume_element_mesh.number_) * VolumeElementTrait::kVtkElementNumber,
-                    this->variable_type_, piece_buffer);
+  writeViewPieceBuffer(writer,
+                       static_cast<std::int64_t>(volume_element_mesh.number_) * VolumeElementTrait::kAllNodeNumber,
+                       static_cast<std::int64_t>(volume_element_mesh.number_) * VolumeElementTrait::kVtkElementNumber,
+                       this->variable_type_, piece_buffer);
 }
 
 template <typename SimulationControl>
@@ -335,9 +195,9 @@ inline void View<SimulationControl>::writeAdjacencyPiece(
       }
     }
   });
-  writer.writePiece(static_cast<std::int64_t>(element_number) * AdjacencyElementTrait::kAllNodeNumber,
-                    static_cast<std::int64_t>(element_number) * AdjacencyElementTrait::kVtkElementNumber,
-                    this->variable_type_, piece_buffer);
+  writeViewPieceBuffer(writer, static_cast<std::int64_t>(element_number) * AdjacencyElementTrait::kAllNodeNumber,
+                       static_cast<std::int64_t>(element_number) * AdjacencyElementTrait::kVtkElementNumber,
+                       this->variable_type_, piece_buffer);
 }
 
 template <typename SimulationControl>
@@ -369,7 +229,8 @@ inline void View<SimulationControl>::writeVolumeView(const Mesh<SimulationContro
                                                      const ViewSolver<SimulationControl>& view_solver,
                                                      const std::string& base_name, const int step) const {
   VtuLz4Writer writer;
-  writer.writeFieldData(static_cast<std::int32_t>(step), view_solver.time_, Eigen::Vector<Real, 3>::Zero());
+  constexpr std::array<Real, 3> kZeroForce{0.0_r, 0.0_r, 0.0_r};
+  writer.writeFieldData(static_cast<std::int32_t>(step), view_solver.time_, kZeroForce);
   forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
     const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh =
         mesh.*Mesh<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
@@ -396,8 +257,10 @@ inline void View<SimulationControl>::writeAdjacencyView(const Mesh<SimulationCon
           physical_information.template getBoundaryIndex<AdjacencyElementTrait::kElementType>());
     });
   }
-  Eigen::Vector<Real, 3> force{Eigen::Vector<Real, 3>::Zero()};
-  force(Eigen::seqN(Eigen::fix<0>, Eigen::fix<SimulationControl::kDimension>)) = local_force;
+  std::array<Real, 3> force{0.0_r, 0.0_r, 0.0_r};
+  for (Isize d = 0; d < SimulationControl::kDimension; d++) {
+    force[static_cast<Usize>(d)] = local_force(d);
+  }
   VtuLz4Writer writer;
   writer.writeFieldData(static_cast<std::int32_t>(step), view_solver.time_, force);
   if constexpr (SimulationControl::kDimension >= 2) {
@@ -415,10 +278,8 @@ inline void View<SimulationControl>::writeAdjacencyView(const Mesh<SimulationCon
 }
 
 template <typename SimulationControl>
-inline void View<SimulationControl>::stepView(Mesh<SimulationControl>& mesh, Solver<SimulationControl>& solver,
-                                              ViewSolver<SimulationControl>& view_solver, const int step) {
-  solver.stepView(mesh, view_solver,
-                  this->output_directory_ / std::format("raw/{}_{}.zst", this->output_file_name_prefix_, step));
+inline void View<SimulationControl>::writeView(const Mesh<SimulationControl>& mesh,
+                                               const ViewSolver<SimulationControl>& view_solver, const int step) const {
   this->writeVolumeView(mesh, view_solver, this->getBaseName("vc-1", step), step);
   if constexpr (SimulationControl::kDimension >= 2) {
     for (Isize i = 0; i < mesh.physical_.number_; i++) {
@@ -430,6 +291,14 @@ inline void View<SimulationControl>::stepView(Mesh<SimulationControl>& mesh, Sol
       }
     }
   }
+}
+
+template <typename SimulationControl>
+inline void View<SimulationControl>::stepView(Mesh<SimulationControl>& mesh, Solver<SimulationControl>& solver,
+                                              ViewSolver<SimulationControl>& view_solver, const int step) {
+  solver.stepView(mesh, view_solver,
+                  this->output_directory_ / std::format("raw/{}_{}.zst", this->output_file_name_prefix_, step));
+  this->writeView(mesh, view_solver, step);
 }
 
 }  // namespace SubrosaDG

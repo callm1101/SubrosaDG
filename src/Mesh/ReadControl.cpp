@@ -177,6 +177,7 @@ struct InterfaceRotationFrame {
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 struct InterfaceRotationFrameDevice {
   Device::StaticVector<Real, 3> center_;
   Device::StaticVector<Real, 3> axis_;
@@ -192,6 +193,7 @@ struct InterfaceRotationFrameDevice {
     }
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 struct InterfaceElementRange {
   InterfaceSurfaceEnum surface_type_;
@@ -241,6 +243,7 @@ struct ElementMesh {
       jacobian_determinant_multiply_weight_;
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename ElementTrait>
 struct ElementMeshDevice {
   Isize number_{0};
@@ -255,6 +258,7 @@ struct ElementMeshDevice {
                             this->jacobian_determinant_multiply_weight_);
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <int Dimension>
 struct AffineGeometryMetrics {
@@ -292,6 +296,7 @@ struct VolumeElementAffineGeometryData<VolumeElementTrait> {
       bool compute_gcl_error = false, double variation_tolerance = 0.0);
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait>
 struct VolumeElementAffineGeometryDataDevice {
   void transferAffineGeometryDataToDevice(
@@ -316,6 +321,7 @@ struct VolumeElementAffineGeometryDataDevice<VolumeElementTrait> {
                             this->affine_jacobian_cofactor_initial_);
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 // 4-segment symmetric layout: [Static-Affine | Static-NonAffine | Rotate-NonAffine | Rotate-Affine].
 struct VolumeElementBucketLayout {
@@ -390,6 +396,7 @@ struct VolumeElementMassData<VolumeElementTrait> {
       recursive_woodbury_factor_;
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait>
 struct VolumeElementMassDataDevice {
   void transferMassDataToDevice([[maybe_unused]] const VolumeElementMassData<VolumeElementTrait>& mass_data) {}
@@ -404,6 +411,7 @@ struct VolumeElementMassDataDevice<VolumeElementTrait> {
     Utils::transferToDevice(mass_data.recursive_woodbury_factor_, this->recursive_woodbury_factor_);
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename VolumeElementTrait>
 struct VolumeElementMesh : ElementMesh<VolumeElementTrait>,
@@ -489,6 +497,7 @@ struct VolumeElementMesh : ElementMesh<VolumeElementTrait>,
   inline void computeVolumeElementLocalMassMatrixInverse();
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait>
 struct VolumeElementMeshDevice : ElementMeshDevice<VolumeElementTrait>,
                                  VolumeElementBasisFunctionDevice<VolumeElementTrait>,
@@ -566,6 +575,7 @@ struct VolumeElementMeshDevice : ElementMeshDevice<VolumeElementTrait>,
                             this->adjacency_normal_vector_initial_);
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 struct AdjacencyParent {
   Isize index_{0};
@@ -706,6 +716,7 @@ struct AdjacencyElementMesh : ElementMesh<AdjacencyElementTrait>,
       Eigen::Vector<Real, AdjacencyElementTrait::kBasisFunctionNumber>& basis_function_value) const;
 };
 
+#ifdef SUBROSA_DG_GPU
 struct AdjacencyRotateIndexViewDevice {
   Isize interior_static_number_{0};
   Isize interior_rotate_number_{0};
@@ -909,6 +920,7 @@ struct AdjacencyElementMeshDevice : ElementMeshDevice<AdjacencyElementTrait>,
     Utils::transferToDevice(adjacency_element_mesh.interface_candidate_index_, this->interface_candidate_index_);
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 struct MeshDataBase {
@@ -921,10 +933,12 @@ struct MeshDataBase {
   MeshPhysical physical_;
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct MeshDataDeviceBase {
   Isize volume_element_number_{0};
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl, int Dimension = SimulationControl::kDimension>
 struct MeshData;
@@ -951,6 +965,7 @@ struct MeshData<SimulationControl, 3> : MeshDataBase<SimulationControl> {
   AdjacencyElementMesh<AdjacencyQuadrangleTrait<SimulationControl::kPolynomialOrder>> quadrangle_;
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl, int Dimension = SimulationControl::kDimension>
 struct MeshDataDevice;
 
@@ -975,6 +990,7 @@ struct MeshDataDevice<SimulationControl, 3> : MeshDataDeviceBase<SimulationContr
   AdjacencyElementMeshDevice<AdjacencyTriangleTrait<SimulationControl::kPolynomialOrder>> triangle_;
   AdjacencyElementMeshDevice<AdjacencyQuadrangleTrait<SimulationControl::kPolynomialOrder>> quadrangle_;
 };
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 struct Mesh : MeshData<SimulationControl> {
@@ -1074,6 +1090,7 @@ struct Mesh : MeshData<SimulationControl> {
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct MeshDevice : MeshDataDevice<SimulationControl> {
   template <typename VolumeElementTrait>
@@ -1130,6 +1147,7 @@ struct MeshDevice : MeshDataDevice<SimulationControl> {
     });
   }
 };
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG
 

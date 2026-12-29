@@ -425,8 +425,10 @@ inline void Solver<SimulationControl>::stepView(Mesh<SimulationControl>& mesh,
                                                 const std::filesystem::path& raw_binary_path) {
   this->readRawBinary(raw_binary_path, view_solver.time_);
   this->rotateMesh(mesh, view_solver.time_);
-  this->updateBoundaryVariable(mesh, view_solver.time_);
-  this->updateInterfaceVariable(mesh);
+  if constexpr (IsNS<SimulationControl::kEquationModel>) {
+    this->updateBoundaryVariable(mesh, view_solver.time_);
+    this->updateInterfaceVariable(mesh);
+  }
   this->computeVolumeGradientQuadrature(mesh);
   if constexpr (IsNS<SimulationControl::kEquationModel>) {
     this->computeAdjacencyGradientQuadrature(mesh);
@@ -434,6 +436,22 @@ inline void Solver<SimulationControl>::stepView(Mesh<SimulationControl>& mesh,
   this->updateGradientBasisFunctionCoefficient(mesh);
   view_solver.computeViewVariable(mesh, *this);
 }
+
+#ifdef SUBROSA_DG_GPU
+template <typename SimulationControl>
+inline void SolverDevice<SimulationControl>::computeViewGradient(MeshDevice<SimulationControl>& mesh, const Real time)
+  requires IsNS<SimulationControl::kEquationModel>
+{
+  this->rotateMesh(mesh, time);
+  if constexpr (SimulationControl::kBoundaryTime == BoundaryTimeEnum::TimeVarying) {
+    this->updateBoundaryVariable(mesh, time);
+  }
+  this->updateInterfaceVariable(mesh);
+  this->computeVolumeGradientQuadrature(mesh);
+  this->computeAdjacencyGradientQuadrature(mesh);
+  this->updateGradientBasisFunctionCoefficient(mesh);
+}
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG
 
