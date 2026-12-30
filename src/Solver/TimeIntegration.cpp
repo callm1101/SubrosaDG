@@ -617,6 +617,7 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::
   using Plan = RecursiveWoodburyUpdatePlan<VolumeElementTrait, SimulationControl::kConservedVariableNumber>;
   using Workspace = RecursiveWoodburyWorkspace<VolumeElementTrait, Plan>;
   using WorkGroup = Plan::WorkGroup;
+  using SharedFace = Plan::SharedFace;
   const Real coeff_last = TimeIntegration<SimulationControl>::kStepCoefficients[static_cast<Usize>(rk_step)][0];
   const Real coeff_current = TimeIntegration<SimulationControl>::kStepCoefficients[static_cast<Usize>(rk_step)][1];
   const Real coeff_rhs_dt = TimeIntegration<SimulationControl>::kStepCoefficients[static_cast<Usize>(rk_step)][2] *
@@ -644,6 +645,7 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::
             WorkGroup::kWorkGroupSize)]] [[sycl::reqd_sub_group_size(32)]] -> void {
           const typename WorkGroup::WorkItem work_item{index, bucket};
           const Workspace workspace{shared_buffer, work_item.local_element_};
+          [[maybe_unused]] const SharedFace shared_face{shared_buffer, Plan::kStageFace ? Plan::kFaceOffset : Usize{0}};
           MassOperatorDevice<VolumeElementTrait>::loadRecursiveWoodburySharedTail(
               work_item, bucket, recursive_woodbury_factor_array, workspace);
           workspace.transform1d().load(work_item, transform_1d);
@@ -677,6 +679,11 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::
               const Isize basis_start = VolumeElementTrait::kAdjacencyBasisValueSequence[face];
               const Isize node_start = VolumeElementTrait::kAdjacencyNodeSequence[face];
               const Isize node_number = VolumeElementTrait::kPerAdjacencyNodeNumber[face];
+              if constexpr (Plan::kStageFace) {
+                shared_face.load(work_item, bucket, variable_adjacency_quadrature_array, face_index, quadrature_number,
+                                 0);
+                work_item.barrier();
+              }
               const Isize total_tasks = WorkGroup::kElementBlock * component_count * node_number;
               for (Isize task = work_item.local_id_; task < total_tasks; task += WorkGroup::kWorkGroupSize) {
                 const Isize local_element = task % WorkGroup::kElementBlock;
@@ -685,15 +692,25 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::
                   const Isize remainder = task / WorkGroup::kElementBlock;
                   const Isize local_component = remainder / node_number;
                   const Isize face_node = remainder % node_number;
-                  const Device::FaceMatrixView<const Real, SimulationControl::kConservedVariableNumber>
-                      face_quadrature = variable_adjacency_quadrature_array.face(
-                          bucket.global_offset_ + element_in_bucket, face_index);
                   const Isize value_start = basis_start + face_node * quadrature_number;
                   Real face_sum = 0.0_r;
+                  if constexpr (Plan::kStageFace) {
+                    const Usize row_base = shared_face.elementOffset(local_element) +
+                                           static_cast<Usize>((component_offset + local_component) * quadrature_number);
 #pragma clang loop unroll_count(4)
-                  for (Isize quadrature_index = 0; quadrature_index < quadrature_number; quadrature_index++) {
-                    face_sum += face_quadrature(component_offset + local_component, quadrature_index) *
-                                nodal_adjacency_basis_function(value_start + quadrature_index);
+                    for (Isize quadrature_index = 0; quadrature_index < quadrature_number; quadrature_index++) {
+                      face_sum += shared_face.buffer_[row_base + static_cast<Usize>(quadrature_index)] *
+                                  nodal_adjacency_basis_function(value_start + quadrature_index);
+                    }
+                  } else {
+                    const Device::FaceMatrixView<const Real, SimulationControl::kConservedVariableNumber>
+                        face_quadrature = variable_adjacency_quadrature_array.face(
+                            bucket.global_offset_ + element_in_bucket, face_index);
+#pragma clang loop unroll_count(4)
+                    for (Isize quadrature_index = 0; quadrature_index < quadrature_number; quadrature_index++) {
+                      face_sum += face_quadrature(component_offset + local_component, quadrature_index) *
+                                  nodal_adjacency_basis_function(value_start + quadrature_index);
+                    }
                   }
                   const Isize tensor_node =
                       VolumeElementTrait::kFaceNodeToTensorNodeIndex[static_cast<Usize>(node_start + face_node)];

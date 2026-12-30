@@ -642,17 +642,10 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::up
       for (Isize component_base = 0;
            component_base < SimulationControl::kConservedVariableNumber * SimulationControl::kDimension;
            component_base += Plan::kBatchSize) {
-        // Solve g_b = M_E^{-1} r_b directly into shared_base (2D returns first buffer, 3D returns second buffer).
-        if constexpr (VolumeElementTrait::kDimension == 2) {
-          load_volume_residual(shared_base, component_base);
-          MassOperatorDevice<VolumeElementTrait>::template applyAffineMassInverseInShared<Plan::kBatchSize>(
-              work_item, inverse_jacobian_determinant, shared_mass_inverse_1d, shared_base, buffer_b);
-        } else if constexpr (VolumeElementTrait::kDimension == 3) {
-          load_volume_residual(buffer_a, component_base);
-          MassOperatorDevice<VolumeElementTrait>::template applyAffineMassInverseInShared<Plan::kBatchSize>(
-              work_item, inverse_jacobian_determinant, shared_mass_inverse_1d, buffer_a, shared_base);
-        }
+        // Load r_b once into buffer_a and compute g_b = M_E^{-1} r_b out-of-place into shared_base.
         load_volume_residual(buffer_a, component_base);
+        MassOperatorDevice<VolumeElementTrait>::template applyAffineMassInverseInShared<Plan::kBatchSize>(
+            work_item, inverse_jacobian_determinant, shared_mass_inverse_1d, buffer_a, buffer_b, shared_base);
         const Real corner_mass_inverse_1d = shared_mass_inverse_1d(0, 0);
 #pragma clang loop unroll(disable)
         for (Usize face = 0; face < VolumeElementTrait::kAdjacencyNumber; face++) {
@@ -660,6 +653,11 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::up
           VolumeElementSolverDevice::template projectRank1FaceGradientToShared<false, false, Plan::kStageFace>(
               work_item, bucket, nodal_adjacency_basis_function, variable_gradient_adjacency_quadrature_array,
               adjacency_normal_vector_array, face, component_base, shared_face, shared_face_projection);
+          const Real face_lift_scale = work_item.isValid()
+                                           ? (VolumeElementSolverDevice::getBR2StabilizationFactor(
+                                                  br2_face_multiplier_array, work_item.element_index_, face_index) *
+                                              corner_mass_inverse_1d * inverse_jacobian_determinant)
+                                           : 0.0_r;
           MassOperatorDevice<VolumeElementTrait>::template applyAffineFaceOperatorInShared<Plan::kBatchSize>(
               work_item, face_index, shared_mass_inverse_1d, shared_face_projection, Plan::kFaceTempOffset,
               [&] [[gnu::always_inline]] (const Isize adjacency_node, const Isize tensor_node) -> void {
@@ -670,19 +668,38 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::up
               },
               [&] [[gnu::always_inline]] (const Isize adjacency_node, const Isize tensor_node,
                                           const Device::StaticVector<Real, Plan::kBatchSize>& lift_sums) -> void {
-                const Device::FaceMatrixView<Real, SimulationControl::kConservedVariableNumber *
-                                                       SimulationControl::kDimension>
-                    face_gradient = variable_interface_gradient_basis_function_coefficient_array.face(
-                        work_item.element_index_, face_index);
-                const Real stabilization_factor = VolumeElementSolverDevice::getBR2StabilizationFactor(
-                    br2_face_multiplier_array, work_item.element_index_, face_index);
-                const Real scale = stabilization_factor * corner_mass_inverse_1d * inverse_jacobian_determinant;
+                const Usize staging_base =
+                    Plan::kFaceWritebackOffset + static_cast<Usize>(work_item.local_element_ * Plan::kBatchFaceScalars);
 #pragma unroll
                 for (Isize local_component = 0; local_component < Plan::kBatchSize; local_component++) {
-                  face_gradient(component_base + local_component, adjacency_node) =
-                      shared_base(local_component, tensor_node) + scale * lift_sums(local_component);
+                  shared_buffer[staging_base +
+                                static_cast<Usize>(local_component * VolumeElementTrait::kMaxAdjacencyNodeNumber +
+                                                   adjacency_node)] =
+                      shared_base(local_component, tensor_node) + face_lift_scale * lift_sums(local_component);
                 }
               });
+          // Coalesced warp-contiguous writeback of the current batch's face gradient slice to FaceContiguousArray.
+          const Isize local_id = work_item.localId();
+          const Isize write_local_element = local_id / WorkGroup::kThreadPerElement;
+          const Isize write_lane = local_id % WorkGroup::kThreadPerElement;
+          const Isize write_bucket_element = work_item.groupElementBase() + write_local_element;
+          if (write_bucket_element < bucket.count_) {
+            const Device::FaceMatrixView<Real,
+                                         SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+                                         VolumeElementTrait::kMaxAdjacencyNodeNumber>
+                face_gradient = variable_interface_gradient_basis_function_coefficient_array
+                                    .template face<VolumeElementTrait::kMaxAdjacencyNodeNumber>(
+                                        bucket.global_offset_ + write_bucket_element, face_index);
+            Real* const destination =
+                face_gradient.data() + component_base * VolumeElementTrait::kMaxAdjacencyNodeNumber;
+            const Usize staging_base =
+                Plan::kFaceWritebackOffset + static_cast<Usize>(write_local_element * Plan::kBatchFaceScalars);
+            for (Isize scalar_index = write_lane; scalar_index < Plan::kBatchFaceScalars;
+                 scalar_index += WorkGroup::kThreadPerElement) {
+              destination[scalar_index] = shared_buffer[staging_base + static_cast<Usize>(scalar_index)];
+            }
+          }
+          work_item.barrier();
         }
         const SharedBatch total_solution =
             MassOperatorDevice<VolumeElementTrait>::template applyAffineMassInverseInShared<Plan::kBatchSize>(

@@ -351,83 +351,6 @@ template <Usize BaseBytes, Usize StagingBytes, int MaxFaceQuadrature>
          (BaseBytes + StagingBytes + kSharedMemoryAlignmentHeadroomBytes <= kDeviceMaxSharedMemoryBytes);
 }
 
-template <typename ScalarType, int ElementBlock, int MaxScalarsPerElement>
-struct SharedFaceStaging {
-  static_assert(MaxScalarsPerElement > 0, makeStaticAssertMessage("SharedFaceStaging MaxScalarsPerElement (",
-                                                                  MaxScalarsPerElement, ") must be positive."));
-  // Odd element stride keeps both warp-contiguous stores along q_local and multi-element broadcasts bank-conflict-free.
-  static constexpr int kElementStride{(MaxScalarsPerElement % 2 == 0) ? (MaxScalarsPerElement + 1)
-                                                                      : MaxScalarsPerElement};
-  static constexpr Usize kBufferSize{static_cast<Usize>(ElementBlock * kElementStride)};
-  static constexpr Usize kBufferBytes{kBufferSize * sizeof(ScalarType)};
-
-  const sycl::local_accessor<ScalarType, 1>& buffer_;
-  const Usize base_offset_{0};
-
-  [[nodiscard]] Usize elementOffset(const Isize local_element) const {
-    return this->base_offset_ + static_cast<Usize>(local_element * kElementStride);
-  }
-
-  template <typename VolumeElementTrait, int ComponentCount, int ThreadPerElement>
-  void load(const ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const ElementBucketRange bucket,
-            const FaceContiguousArrayView<const ScalarType, VolumeElementTrait, ComponentCount> face_array,
-            const Isize face_index, const Isize quadrature_number, const Isize destination_offset) const {
-    // Coalesced-memory performance contract: warp-aligned ThreadPerElement keeps face_array loads coalesced.
-    static_assert(ThreadPerElement >= 32 && std::has_single_bit(static_cast<Usize>(ThreadPerElement)),
-                  makeStaticAssertMessage(
-                      "SharedFaceStaging::load requires power-of-two warp-aligned ThreadPerElement (>= 32, got ",
-                      ThreadPerElement, ")."));
-    const Isize local_id = work_item.localId();
-    const Isize load_local_element = local_id / ThreadPerElement;
-    const Isize load_lane = local_id % ThreadPerElement;
-    const Isize local_bucket_index = work_item.groupElementBase() + load_local_element;
-    if (local_bucket_index < bucket.count_) {
-      const ScalarType* face_data = face_array.faceData(bucket.global_offset_ + local_bucket_index, face_index);
-      const Usize destination_base = this->elementOffset(load_local_element) + static_cast<Usize>(destination_offset);
-      const Isize scalar_count = ComponentCount * quadrature_number;
-      for (Isize offset = load_lane; offset < scalar_count; offset += ThreadPerElement) {
-        this->buffer_[destination_base + static_cast<Usize>(offset)] = face_data[offset];
-      }
-    }
-  }
-
-  template <typename VolumeElementTrait, int ComponentCount, int ThreadPerElement>
-  void load(const ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const Isize element_number,
-            const FaceContiguousArrayView<const ScalarType, VolumeElementTrait, ComponentCount> face_array,
-            const Isize face_index, const Isize quadrature_number, const Isize destination_offset) const {
-    this->load(work_item, ElementBucketRange{.global_offset_ = 0, .bucket_offset_ = 0, .count_ = element_number},
-               face_array, face_index, quadrature_number, destination_offset);
-  }
-
-  template <typename VolumeElementTrait, int FirstComponentCount, int SecondComponentCount, int ThreadPerElement>
-  [[gnu::always_inline]] void loadPair(
-      const ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const ElementBucketRange bucket,
-      const FaceContiguousArrayView<const ScalarType, VolumeElementTrait, FirstComponentCount> first_array,
-      const FaceContiguousArrayView<const ScalarType, VolumeElementTrait, SecondComponentCount> second_array,
-      const Isize face_index, const Isize quadrature_number, const Isize second_destination_offset) const {
-    const Isize group_element_base = work_item.groupElementBase();
-    const Isize local_id = work_item.localId();
-    const Isize valid_elements =
-        (group_element_base + ElementBlock <= bucket.count_) ? ElementBlock : (bucket.count_ - group_element_base);
-    const Isize first_scalars = FirstComponentCount * quadrature_number;
-    const Isize total_per_element = (FirstComponentCount + SecondComponentCount) * quadrature_number;
-    for (Isize entry_index = local_id; entry_index < valid_elements * total_per_element;
-         entry_index += ElementWorkItem<ElementBlock, ThreadPerElement>::kWorkGroupSize) {
-      const Isize load_local_element = entry_index / total_per_element;
-      const Isize offset = entry_index % total_per_element;
-      const Isize global_element = bucket.global_offset_ + group_element_base + load_local_element;
-      if (offset < first_scalars) {
-        this->buffer_[this->elementOffset(load_local_element) + static_cast<Usize>(offset)] =
-            first_array.faceData(global_element, face_index)[offset];
-      } else {
-        this->buffer_[this->elementOffset(load_local_element) +
-                      static_cast<Usize>(second_destination_offset + offset - first_scalars)] =
-            second_array.faceData(global_element, face_index)[offset - first_scalars];
-      }
-    }
-  }
-};
-
 // Warp-shuffle work-item and work-group mapping for Recursive Woodbury solves:
 //   2D Quad (P3-P5): 1 warp (32 threads) covers all n lines x 4 AoSoA elements.
 //   3D Hex P3 (n=4): 2 planes/warp, 2 warps = 64 threads/block.
@@ -563,6 +486,111 @@ struct RecursiveWoodburyWorkGroup {
     const std::size_t group_count = static_cast<std::size_t>((bucket_count + kElementBlock - 1) / kElementBlock);
     return {sycl::range<1>{group_count * static_cast<std::size_t>(kWorkGroupSize)},
             sycl::range<1>{static_cast<std::size_t>(kWorkGroupSize)}};
+  }
+};
+
+template <typename ScalarType, int ElementBlock, int MaxScalarsPerElement>
+struct SharedFaceStaging {
+  static_assert(MaxScalarsPerElement > 0, makeStaticAssertMessage("SharedFaceStaging MaxScalarsPerElement (",
+                                                                  MaxScalarsPerElement, ") must be positive."));
+  // Odd element stride keeps both warp-contiguous stores along q_local and multi-element broadcasts bank-conflict-free.
+  static constexpr int kElementStride{(MaxScalarsPerElement % 2 == 0) ? (MaxScalarsPerElement + 1)
+                                                                      : MaxScalarsPerElement};
+  static constexpr Usize kBufferSize{static_cast<Usize>(ElementBlock * kElementStride)};
+  static constexpr Usize kBufferBytes{kBufferSize * sizeof(ScalarType)};
+
+  const sycl::local_accessor<ScalarType, 1>& buffer_;
+  const Usize base_offset_{0};
+
+  [[nodiscard]] Usize elementOffset(const Isize local_element) const {
+    return this->base_offset_ + static_cast<Usize>(local_element * kElementStride);
+  }
+
+  template <typename VolumeElementTrait, int ComponentCount, int ThreadPerElement>
+  void load(const ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const ElementBucketRange bucket,
+            const FaceContiguousArrayView<const ScalarType, VolumeElementTrait, ComponentCount> face_array,
+            const Isize face_index, const Isize quadrature_number, const Isize destination_offset) const {
+    // Coalesced-memory performance contract: warp-aligned ThreadPerElement keeps face_array loads coalesced.
+    static_assert(ThreadPerElement >= 32 && std::has_single_bit(static_cast<Usize>(ThreadPerElement)),
+                  makeStaticAssertMessage(
+                      "SharedFaceStaging::load requires power-of-two warp-aligned ThreadPerElement (>= 32, got ",
+                      ThreadPerElement, ")."));
+    const Isize local_id = work_item.localId();
+    const Isize load_local_element = local_id / ThreadPerElement;
+    const Isize load_lane = local_id % ThreadPerElement;
+    const Isize local_bucket_index = work_item.groupElementBase() + load_local_element;
+    if (local_bucket_index < bucket.count_) {
+      const ScalarType* face_data = face_array.faceData(bucket.global_offset_ + local_bucket_index, face_index);
+      const Usize destination_base = this->elementOffset(load_local_element) + static_cast<Usize>(destination_offset);
+      const Isize scalar_count = ComponentCount * quadrature_number;
+      for (Isize offset = load_lane; offset < scalar_count; offset += ThreadPerElement) {
+        this->buffer_[destination_base + static_cast<Usize>(offset)] = face_data[offset];
+      }
+    }
+  }
+
+  template <typename VolumeElementTrait, int ComponentCount, int ThreadPerElement>
+  void load(const ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const Isize element_number,
+            const FaceContiguousArrayView<const ScalarType, VolumeElementTrait, ComponentCount> face_array,
+            const Isize face_index, const Isize quadrature_number, const Isize destination_offset) const {
+    this->load(work_item, ElementBucketRange{.global_offset_ = 0, .bucket_offset_ = 0, .count_ = element_number},
+               face_array, face_index, quadrature_number, destination_offset);
+  }
+
+  template <typename VolumeElementTrait, int ComponentCount>
+    requires(ElementBlock == RecursiveWoodburyWorkItem<VolumeElementTrait>::kElementBlock)
+  [[gnu::always_inline]] void load(
+      const RecursiveWoodburyWorkItem<VolumeElementTrait>& work_item, const ElementBucketRange bucket,
+      const FaceContiguousArrayView<const ScalarType, VolumeElementTrait, ComponentCount> face_array,
+      const Isize face_index, const Isize quadrature_number, const Isize destination_offset) const {
+    const Isize group_element_base = work_item.groupElementBase();
+    const Isize local_id = work_item.localId();
+    const Isize valid_elements =
+        (group_element_base + ElementBlock <= bucket.count_) ? ElementBlock : (bucket.count_ - group_element_base);
+    const Isize scalar_count = [&]() -> Isize {
+      if constexpr (FaceContiguousArrayView<const ScalarType, VolumeElementTrait,
+                                            ComponentCount>::Layout::kHasUniformFaces) {
+        return ComponentCount * VolumeElementTrait::kMaxAdjacencyQuadratureNumber;
+      } else {
+        return ComponentCount * quadrature_number;
+      }
+    }();
+    for (Isize entry_index = local_id; entry_index < valid_elements * scalar_count;
+         entry_index += RecursiveWoodburyWorkItem<VolumeElementTrait>::kWorkGroupSize) {
+      const Isize load_local_element = entry_index / scalar_count;
+      const Isize offset = entry_index % scalar_count;
+      const Isize global_element = bucket.global_offset_ + group_element_base + load_local_element;
+      this->buffer_[this->elementOffset(load_local_element) + static_cast<Usize>(destination_offset + offset)] =
+          face_array.faceData(global_element, face_index)[offset];
+    }
+  }
+
+  template <typename VolumeElementTrait, int FirstComponentCount, int SecondComponentCount, int ThreadPerElement>
+  [[gnu::always_inline]] void loadPair(
+      const ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const ElementBucketRange bucket,
+      const FaceContiguousArrayView<const ScalarType, VolumeElementTrait, FirstComponentCount> first_array,
+      const FaceContiguousArrayView<const ScalarType, VolumeElementTrait, SecondComponentCount> second_array,
+      const Isize face_index, const Isize quadrature_number, const Isize second_destination_offset) const {
+    const Isize group_element_base = work_item.groupElementBase();
+    const Isize local_id = work_item.localId();
+    const Isize valid_elements =
+        (group_element_base + ElementBlock <= bucket.count_) ? ElementBlock : (bucket.count_ - group_element_base);
+    const Isize first_scalars = FirstComponentCount * quadrature_number;
+    const Isize total_per_element = (FirstComponentCount + SecondComponentCount) * quadrature_number;
+    for (Isize entry_index = local_id; entry_index < valid_elements * total_per_element;
+         entry_index += ElementWorkItem<ElementBlock, ThreadPerElement>::kWorkGroupSize) {
+      const Isize load_local_element = entry_index / total_per_element;
+      const Isize offset = entry_index % total_per_element;
+      const Isize global_element = bucket.global_offset_ + group_element_base + load_local_element;
+      if (offset < first_scalars) {
+        this->buffer_[this->elementOffset(load_local_element) + static_cast<Usize>(offset)] =
+            first_array.faceData(global_element, face_index)[offset];
+      } else {
+        this->buffer_[this->elementOffset(load_local_element) +
+                      static_cast<Usize>(second_destination_offset + offset - first_scalars)] =
+            second_array.faceData(global_element, face_index)[offset - first_scalars];
+      }
+    }
   }
 };
 
