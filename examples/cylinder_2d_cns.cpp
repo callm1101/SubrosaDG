@@ -60,8 +60,6 @@ inline void SubrosaDG::BoundaryCondition<SimulationControl>::computePrimitiveFro
     boundary_primitive_variable = {1.4_r, 0.1_r, 0.0_r, 1.0_r};
   } else if (gmsh_physical_index == 2) {
     boundary_primitive_variable = {1.4_r, 0.0_r, 0.0_r, 1.0_r};
-    // boundary_primitive_variable = {1.4_r, -(0.1_r * SubrosaDG::kPi / 2.0_r) * coordinate(1),  (0.1_r * SubrosaDG::kPi
-    // / 2.0_r) * coordinate(0), 1.0_r};
   }
 }
 
@@ -70,10 +68,8 @@ int main(int argc, char* argv[]) {
   static_cast<void>(argv);
   SubrosaDG::System<SimulationControl> system{SubrosaDG::CommandLineEnum::Close};
   system.setMesh(kExampleDirectory / std::format("{}.msh", kExampleName), generateMesh);
-  // system.setMesh(kExampleDirectory / std::format("{}.msh", kExampleName));
   system.setRotation(Eigen::Vector<SubrosaDG::Real, SimulationControl::kDimension>{0.0_r, 0.0_r},
                      Eigen::Vector<SubrosaDG::Real, 3>{0.0_r, 0.0_r, 0.1_r * SubrosaDG::kPi / 2.0_r});
-  //  Eigen::Vector<SubrosaDG::Real, 3>{0.0_r, 0.0_r, 0.0_r});
   system.template addBoundaryCondition<SubrosaDG::BoundaryConditionEnum::RiemannFarfield>(1);
   system.template addBoundaryCondition<SubrosaDG::BoundaryConditionEnum::AdiabaticNonSlipWall>(2);
   system.template addVolumeCondition<SubrosaDG::InteriorConditionEnum::Static>(3);
@@ -166,7 +162,6 @@ void generateMesh(const std::filesystem::path& mesh_file_path) {
   physical_group_tag[2].emplace_back(plane_surface_tag(0, 0));
   for (int i = 0; i < 4; i++) {
     physical_group_tag[3].emplace_back(plane_surface_tag(i + 1, 0));
-    // physical_group_tag[2].emplace_back(plane_surface_tag(i + 1, 0));
   }
   gmsh::model::addPhysicalGroup(1, physical_group_tag[0], 1, "bc-1");
   gmsh::model::addPhysicalGroup(1, physical_group_tag[1], 2, "bc-2");

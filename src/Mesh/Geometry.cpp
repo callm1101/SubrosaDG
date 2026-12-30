@@ -38,8 +38,8 @@
 
 namespace SubrosaDG {
 
-// Translation-invariant double-precision evaluation of Jacobian variation (Stage 1) and discrete GCL residual
-// (Stage 2) for affine-capable tensor-product elements via 1D sum-factorization.
+// Translation-invariant double-precision evaluation of Jacobian variation and discrete GCL residual for
+// affine-capable tensor-product elements via 1D sum-factorization.
 template <typename VolumeElementTrait>
   requires SupportsAffineGeometry<VolumeElementTrait>
 inline AffineGeometryMetrics<VolumeElementTrait::kDimension>
@@ -199,8 +199,6 @@ inline void VolumeElementMesh<VolumeElementTrait>::computeVolumeElementJacobian(
           jacobian_inverse_multiply_determinant(1, 0) = -jacobian(1, 0);
           jacobian_inverse_multiply_determinant(1, 1) = jacobian(0, 0);
         } else if constexpr (Is3dElement<VolumeElementTrait>) {
-          // The inverse of the Jacobian matrix is computed by the cofactor method for better performance than the
-          // LU decomposition.
           jacobian_inverse_multiply_determinant.row(0) = jacobian.col(1).cross(jacobian.col(2));
           jacobian_inverse_multiply_determinant.row(1) = jacobian.col(2).cross(jacobian.col(0));
           jacobian_inverse_multiply_determinant.row(2) = jacobian.col(0).cross(jacobian.col(1));

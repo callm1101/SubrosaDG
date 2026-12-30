@@ -12,13 +12,11 @@
 
 cmake_minimum_required(VERSION 3.31)
 
-# Reject in-source builds before any configure work.
 if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_CURRENT_BINARY_DIR)
     message(FATAL_ERROR
         "In-source builds are not allowed. Please create a separate build directory and run CMake from there.")
 endif()
 
-# Check supported operating system and Linux distributions (Ubuntu and Fedora only).
 cmake_host_system_information(RESULT DISTRO_ID QUERY DISTRIB_ID)
 if(NOT (DISTRO_ID STREQUAL ubuntu OR DISTRO_ID STREQUAL fedora))
     message(FATAL_ERROR "SubrosaDG only supports Ubuntu or Fedora on Linux.")
@@ -30,13 +28,11 @@ project(subrosa_dg
     LANGUAGES CXX
 )
 
-# Register local CMake module directory and project helpers.
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
 include(DeviceSharedMemory)
 include(GlobFiles)
 include(Utils)
 
-# Core build and numerical options.
 option(SUBROSA_DG_DEVELOP "Build SubrosaDG in Develop mode" OFF)
 option(SUBROSA_DG_SINGLE_PRECISION "Use single precision for SubrosaDG" OFF)
 option(SUBROSA_DG_GPU_FAST_MATH "Enable fast math for GPU kernels in Release builds" OFF)
@@ -96,7 +92,7 @@ if(PROJECT_IS_TOP_LEVEL)
     set(CMAKE_CXX_EXTENSIONS OFF)
     set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE BOOL "Generate compile_commands.json")
 
-    # Prefer LLD when available.
+    # Use LLD as the linker.
     set(CMAKE_LINKER_TYPE LLD)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM" AND NOT DEFINED CMAKE_CXX_USING_LINKER_LLD)
         # CMake's Linux-IntelLLVM platform module does not define CMAKE_CXX_USING_LINKER_LLD.
@@ -114,7 +110,6 @@ if(PROJECT_IS_TOP_LEVEL)
         endif()
     endif()
 
-    # Use ccache to speed up compilation when available.
     find_program(CCACHE NAMES ccache)
     if(CCACHE)
         set(CMAKE_CXX_COMPILER_LAUNCHER "${CCACHE}")
@@ -196,7 +191,6 @@ elseif(SUBROSA_DG_BACKEND STREQUAL "SYCL_CPU")
     set(SUBROSA_DG_DEVICE_FLAGS "-fsycl-targets=spir64_x86_64")
 endif()
 
-# Resolve per-work-group shared memory limit in bytes.
 resolve_device_max_shared_memory(DEVICE_MAX_SHARED_MEMORY_BYTES)
 message(STATUS "Device max shared memory bytes: ${DEVICE_MAX_SHARED_MEMORY_BYTES}")
 
@@ -284,7 +278,6 @@ target_sources(subrosa_dg
             ${SUBROSA_DG_SOURCES}
 )
 
-# Find and link external dependencies.
 set(_subrosa_dg_sycl_libs)
 if(NOT SUBROSA_DG_BACKEND STREQUAL "CPU")
     find_package(IntelSYCL CONFIG REQUIRED HINTS "$ENV{ONEAPI_ROOT}/compiler/latest" PATHS /opt/intel/oneapi/compiler/latest)
@@ -313,7 +306,6 @@ target_link_libraries(subrosa_dg INTERFACE
     magic_enum::magic_enum
 )
 
-# Inject C++ compile definitions while preserving macro semantics.
 target_compile_definitions(subrosa_dg INTERFACE
     EIGEN_STACK_ALLOCATION_LIMIT=0
     EIGEN_DONT_PARALLELIZE
@@ -361,7 +353,6 @@ if(PROJECT_IS_TOP_LEVEL)
         endif()
     endif()
 
-    # Generate VS Code and GDB helper configs when requested.
     if(SUBROSA_DG_GENERATE_DEV_CONFIGS)
         configure_file(
             "${PROJECT_SOURCE_DIR}/cmake/debuginit/.gdbinit.in"
@@ -388,7 +379,7 @@ if(PROJECT_IS_TOP_LEVEL)
         )
     endif()
 
-    # Developer tooling targets (IWYU, clang-tidy, clang-format).
+    # Developer tooling targets (IWYU, clang-tidy, clang-format, gersemi).
     find_package(Python3 QUIET COMPONENTS Interpreter)
 
     find_program(IWYU NAMES include-what-you-use iwyu)
@@ -418,19 +409,16 @@ if(PROJECT_IS_TOP_LEVEL)
         message(STATUS "Enable gersemi in ${GERSEMI}")
     endif()
 
-    # Developer scratch target.
     if(SUBROSA_DG_DEVELOP)
         add_executable(develop "${SUBROSA_DG_DEVELOP_SOURCES}")
         target_link_libraries(develop PRIVATE SubrosaDG::SubrosaDG)
     endif()
 
-    # Simulation example executables.
     if(SUBROSA_DG_BUILD_EXAMPLES)
         add_subdirectory(examples)
         message(STATUS "Generating examples")
     endif()
 
-    # Documentation targets.
     if(SUBROSA_DG_BUILD_DOCS)
         find_package(Doxygen QUIET COMPONENTS dot)
         if(Doxygen_FOUND)

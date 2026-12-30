@@ -118,7 +118,7 @@ struct PerAdjacencyElementInformation {
   Isize right_rotation_{0};
   Isize gmsh_tag_{0};
   std::array<Isize, AdjacencyElementTrait::kAllNodeNumber> node_tag_;
-  // for rotate adjacency element, the first parent is the left parent, and the second parent is the right parent.
+  // Second parent's face node ordering, used when splitting static/rotate sliding interfaces.
   std::array<Isize, AdjacencyElementTrait::kAllNodeNumber> right_node_tag_;
   std::inplace_vector<AdjacencyParentRecord, 2> parents_;
 };

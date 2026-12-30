@@ -90,7 +90,7 @@ int main(int argc, char* argv[]) {
 }
 
 void generateMesh(const std::filesystem::path& mesh_file_path) {
-  // Geometry is in metres; the dimensions in the figure are in millimetres.
+  // Geometry dimensions are in metres.
   constexpr double kOuterRadius = 0.100;
   constexpr double kInterfaceRadius = 0.090;
   constexpr double kHubRadius = 0.040;

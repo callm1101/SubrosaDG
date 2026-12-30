@@ -36,65 +36,6 @@ inline const std::string kExampleName{"cylinder_2d_incns"};
 
 inline const std::filesystem::path kExampleDirectory{SubrosaDG::kProjectSourceDirectory / "build/out" / kExampleName};
 
-// using SimulationControl = SubrosaDG::SimulationControl<
-//     SubrosaDG::SolveControl<SubrosaDG::DimensionEnum::D2, SubrosaDG::PolynomialOrderEnum::P1,
-//                             SubrosaDG::BoundaryTimeEnum::Steady, SubrosaDG::SourceTermEnum::None>,
-//     SubrosaDG::NumericalControl<SubrosaDG::MeshModelEnum::Quadrangle,
-//                                  SubrosaDG::InitialConditionEnum::Function,
-//                                 SubrosaDG::TimeIntegrationEnum::SSPRK3>,
-//     SubrosaDG::IncompressibleNSVariable<SubrosaDG::ThermodynamicModelEnum::Constant,
-//                                         SubrosaDG::EquationOfStateEnum::WeakCompressibleFluid,
-//                                         SubrosaDG::TransportModelEnum::Constant,
-//                                         SubrosaDG::ConvectiveFluxEnum::LaxFriedrichs,
-//                                         SubrosaDG::ViscousFluxEnum::BR2>>;
-
-// template <typename SimulationControl>
-// inline void SubrosaDG::InitialCondition<SimulationControl>::computePrimitiveFromCoordinate(
-//     const Eigen::Vector<SubrosaDG::Real, SimulationControl::kDimension>& coordinate,
-//     Eigen::Vector<SubrosaDG::Real, SimulationControl::kPrimitiveVariableNumber>& initial_primitive_variable) {
-//   initial_primitive_variable = {1.0_r, 4.0_r * 1.5_r * coordinate.y() * (0.41_r - coordinate.y()) / (0.41_r *
-//   0.41_r),
-//                                 0.0_r, 1.0_r};
-// }
-
-// template <typename SimulationControl>
-// inline void SubrosaDG::BoundaryCondition<SimulationControl>::computePrimitiveFromCoordinate(
-//     const Eigen::Vector<SubrosaDG::Real, SimulationControl::kDimension>& coordinate,
-//     Eigen::Vector<SubrosaDG::Real, SimulationControl::kPrimitiveVariableNumber>& boundary_primitive_variable,
-//     const SubrosaDG::Isize gmsh_physical_index) {
-//   if (gmsh_physical_index == 1) {
-//     boundary_primitive_variable = {
-//         1.0_r, 4.0_r * 1.5_r * coordinate.y() * (0.41_r - coordinate.y()) / (0.41_r * 0.41_r), 0.0_r, 1.0_r};
-//   } else if (gmsh_physical_index == 2) {
-//     boundary_primitive_variable = {
-//         1.0_r, 4.0_r * 1.5_r * coordinate.y() * (0.41_r - coordinate.y()) / (0.41_r * 0.41_r), 0.0_r, 1.0_r};
-//   } else if (gmsh_physical_index == 3) {
-//     boundary_primitive_variable = {1.0_r, 0.0_r, 0.0_r, 1.0_r};
-//   } else if (gmsh_physical_index == 4) {
-//     boundary_primitive_variable = {1.0_r, 0.0_r, 0.0_r, 1.0_r};
-//   }
-// }
-
-// int main(int argc, char* argv[]) {
-//   static_cast<void>(argc);
-//   static_cast<void>(argv);
-//   SubrosaDG::System<SimulationControl> system;
-//   system.setMesh(kExampleDirectory / std::format("{}.msh", kExampleName), generateMesh);
-//   system.template addBoundaryCondition<SubrosaDG::BoundaryConditionEnum::VelocityInflow>(1);
-//   system.template addBoundaryCondition<SubrosaDG::BoundaryConditionEnum::PressureOutflow>(2);
-//   system.template addBoundaryCondition<SubrosaDG::BoundaryConditionEnum::AdiabaticNonSlipWall>(3);
-//   system.template addBoundaryCondition<SubrosaDG::BoundaryConditionEnum::AdiabaticNonSlipWall>(4);
-//   system.setTimeIntegration(1.0_r);
-//   system.setViewConfig(kExampleDirectory, kExampleName);
-//   system.addViewVariable({SubrosaDG::ViewVariableEnum::Density, SubrosaDG::ViewVariableEnum::Velocity,
-//                           SubrosaDG::ViewVariableEnum::Pressure, SubrosaDG::ViewVariableEnum::Temperature,
-//                           SubrosaDG::ViewVariableEnum::MachNumber, SubrosaDG::ViewVariableEnum::Vorticity});
-//   system.synchronize();
-//   system.solve();
-//   system.view();
-//   return EXIT_SUCCESS;
-// }
-
 using SimulationControl = SubrosaDG::SimulationControl<
     SubrosaDG::SolveControl<SubrosaDG::DimensionEnum::D2, SubrosaDG::PolynomialOrderEnum::P1,
                             SubrosaDG::BoundaryTimeEnum::TimeVarying, SubrosaDG::SourceTermEnum::None>,

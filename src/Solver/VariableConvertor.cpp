@@ -1,6 +1,6 @@
 /**
  * @file VariableConvertor.cpp
- * @brief The head file of SubrosaDG variable convertor.
+ * @brief The header file of SubrosaDG variable convertor.
  *
  * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2023-11-06

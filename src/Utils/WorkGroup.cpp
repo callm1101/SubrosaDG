@@ -127,9 +127,7 @@ struct ElementWorkGroup {
 inline constexpr Usize KiB{1024};
 // NOLINTEND(readability-identifier-naming)
 
-// Keep P3 element blocking at 32 KiB while letting high-SMEM GPUs use wider gradient batches for fused BR2 and P4/P5
-// (136 KiB covers A100 P4 Hexahedron fused BR2: 15 * (2 * 125 + 25) * 4 * 8 = 132,000 bytes;
-//  96 KiB covers sm_89 P3/P5 Hexahedron fused BR2: 69,120 / 74,880 bytes).
+// Tiered shared-memory budget for dense-mass BR1/BR2 gradient batches (capped at 32 KiB in Develop builds).
 consteval Usize getGradientBatchSharedMemoryBudget() {
 #if defined(SUBROSA_DG_GPU) && !defined(SUBROSA_DG_DEVELOP)
   if constexpr (kDeviceMaxSharedMemoryBytes >= 136 * KiB) {
@@ -154,7 +152,7 @@ static_assert(kDeviceMaxSharedMemoryBytes >= 32 * KiB,
                                       " bytes) must be at least 32 KiB (", 32 * KiB, " bytes)."));
 
 // Align all volume work-groups to AoSoA kAoSoABlockSize = 4 so no warp splits across two AoSoA blocks; scale
-// threads/element to 64 for N_p > 32 shared-memory volume kernels to keep 256 threads/block at half the shared memory.
+// threads/element to 64 for N_p > 64 or N_p > 32 shared-memory volume kernels to stay within shared-memory limits.
 template <int BasisFunctionNumber, int SharedRows = 0>
 consteval int getVolumeThreadPerElement() {
   if constexpr (BasisFunctionNumber > 64 || (SharedRows > 0 && BasisFunctionNumber > 32)) {
@@ -168,7 +166,7 @@ template <int BasisFunctionNumber, int SharedRows = 0>
 using VolumeWorkGroup = ElementWorkGroup<kAoSoABlockSize, getVolumeThreadPerElement<BasisFunctionNumber, SharedRows>()>;
 
 // Align tensor-product volume work-groups to AoSoA kAoSoABlockSize = 4 and map each 2D (i_q, j_q) slice to one
-// thread per slice quadrature point rounded up to a warp/half-warp tier (32 for P1-P3, 64 for P4-P5).
+// thread per slice quadrature point rounded up to a warp tier (32 for P1-P3, 64 for P4-P5).
 template <typename VolumeElementTrait>
   requires IsTensorProductElement<VolumeElementTrait>
 consteval int getTensorVolumeThreadPerElement() {
@@ -188,7 +186,7 @@ template <typename VolumeElementTrait>
 using TensorVolumeWorkGroup = ElementWorkGroup<kAoSoABlockSize, getTensorVolumeThreadPerElement<VolumeElementTrait>()>;
 
 // Keep per-thread node accumulators minimal (1 node/thread for P1-P4, 2 nodes/thread at P5 Hex) so (C * d)-row
-// VolGradQuad stays within the <= 128 register tier with high occupancy and zero spills.
+// tensor volume gradient quadrature stays within the <= 128 register tier with high occupancy and zero spills.
 template <typename VolumeElementTrait>
   requires IsTensorProductElement<VolumeElementTrait>
 consteval int getTensorVolumeGradientThreadPerElement() {
@@ -205,8 +203,8 @@ template <typename VolumeElementTrait>
 using TensorVolumeGradientWorkGroup =
     ElementWorkGroup<kAoSoABlockSize, getTensorVolumeGradientThreadPerElement<VolumeElementTrait>()>;
 
-// Unlike kGradientBatchSharedMemoryBudget (tiered caps for dense BR2 gradient batches), tensor-product slice streaming
-// uses the full device shared-memory limit minus alignment headroom (capped at 32 KiB in Develop/CPU builds).
+// Tensor-product operators (slice streaming, Affine, Recursive Woodbury, and residual plans) use the full device
+// shared-memory limit minus alignment headroom (capped at 32 KiB in Develop builds).
 consteval Usize getTensorSharedMemoryBudget() {
 #if defined(SUBROSA_DG_GPU) && !defined(SUBROSA_DG_DEVELOP)
   return static_cast<Usize>(kDeviceMaxSharedMemoryBytes) - kSharedMemoryAlignmentHeadroomBytes;

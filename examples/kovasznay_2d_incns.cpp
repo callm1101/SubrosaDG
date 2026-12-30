@@ -91,33 +91,6 @@ int main(int argc, char* argv[]) {
   return EXIT_SUCCESS;
 }
 
-// void generateMesh(const std::filesystem::path& mesh_file_path) {
-//   gmsh::model::add("kovasznay_2d");
-//   gmsh::model::geo::addPoint(-0.5, 0.0, 0.0);
-//   gmsh::model::geo::addPoint(1.5, 0.0, 0.0);
-//   gmsh::model::geo::addPoint(1.5, 2.0, 0.0);
-//   gmsh::model::geo::addPoint(-0.5, 2.0, 0.0);
-//   gmsh::model::geo::addLine(1, 2);
-//   gmsh::model::geo::addLine(2, 3);
-//   gmsh::model::geo::addLine(4, 3);
-//   gmsh::model::geo::addLine(1, 4);
-//   gmsh::model::geo::addCurveLoop({1, 2, -3, -4});
-//   gmsh::model::geo::addPlaneSurface({1});
-//   gmsh::model::geo::mesh::setTransfiniteCurve(1, 128 + 1);
-//   gmsh::model::geo::mesh::setTransfiniteCurve(2, 128 + 1);
-//   gmsh::model::geo::mesh::setTransfiniteCurve(3, 128 + 1);
-//   gmsh::model::geo::mesh::setTransfiniteCurve(4, 128 + 1);
-//   gmsh::model::geo::mesh::setTransfiniteSurface(1);
-//   gmsh::model::geo::mesh::setRecombine(2, 1);
-//   gmsh::model::geo::synchronize();
-//   gmsh::model::addPhysicalGroup(1, {1, 2, 3, 4}, 1, "bc-1");
-//   gmsh::model::addPhysicalGroup(2, {1}, 2, "vc-1");
-//   gmsh::model::mesh::generate(SimulationControl::kDimension);
-//   gmsh::model::mesh::setOrder(SimulationControl::kPolynomialOrder);
-//   gmsh::model::mesh::optimize("HighOrder");
-//   gmsh::write(mesh_file_path);
-// }
-
 void generateMesh(const std::filesystem::path& mesh_file_path) {
   Eigen::Vector<double, 3> point_coordinate;
   Eigen::Matrix<double, 2, 201, Eigen::RowMajor> connection_point_coordinate;

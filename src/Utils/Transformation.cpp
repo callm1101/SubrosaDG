@@ -1,6 +1,6 @@
 /**
  * @file Transformation.cpp
- * @brief The source file for SubrosaDG class Transformation.
+ * @brief Rotation transformations and Host/Device memory transfer utilities for SubrosaDG.
  *
  * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2025-02-22

@@ -1,6 +1,6 @@
 /**
  * @file ViewSolver.cpp
- * @brief Implementation of the ViewSolver class for handling view-related computations.
+ * @brief Post-processing variable computation, wall force integration, and view gradient reconstruction.
  *
  * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2026-11-23
@@ -348,7 +348,7 @@ AdjacencyElementViewSolver<AdjacencyElementTrait, SimulationControl>::computeAdj
       }
     }
   }
-  // Reconstruct unstabilized BR2 boundary gradient G_base + r_f offline without retaining a separate vol_grad buffer.
+  // Reconstruct unstabilized BR2 boundary gradient G_base + r_f from volume and face gradient residuals.
   if constexpr (IsNS<SimulationControl::kEquationModel> && SimulationControl::kViscousFlux == ViscousFluxEnum::BR2) {
     const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh =
         mesh.*Mesh<SimulationControl>::template getVolumeElement<VolumeElementTrait>();

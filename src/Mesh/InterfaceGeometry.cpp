@@ -297,7 +297,6 @@ inline void AdjacencyElementInterfaceCandidateCache<AdjacencyElementTrait>::buil
         const InterfaceElementRange& query_range = this->element_range_[static_cast<Usize>(interface_local_index)];
         const Real query_lower = query_range.quadrature_bound_lower_ - kRealTolerance;
         const Real query_upper = query_range.quadrature_bound_upper_ + kRealTolerance;
-        // Search actual interval overlaps; sharing a coarse bin does not imply geometric overlap.
         const Isize begin = static_cast<Isize>(std::distance(
             target_side_upper_prefix.begin(), std::ranges::lower_bound(target_side_upper_prefix, query_lower)));
         const Isize end = static_cast<Isize>(
@@ -415,8 +414,6 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::computeAdjacencyElement
 
 template <typename AdjacencyElementTrait>
 struct InterfaceInverseMap {
-  // Invert the linear reference line [-1, 1] -> R^2 using Gmsh's two endpoint nodes:
-  // 0: -1, 1: 1.
   static void solveLinearInverse(const Eigen::Vector<Real, 2>& start_coordinate,
                                  const Eigen::Vector<Real, 2>& end_coordinate,
                                  const Eigen::Vector<Real, 2>& global_coordinate,
@@ -650,8 +647,6 @@ struct InterfaceInverseMapDevice {
     return lhs(0) * rhs(0) + lhs(1) * rhs(1) + lhs(2) * rhs(2);
   }
 
-  // Invert the linear reference line [-1, 1] -> R^2 using Gmsh's two endpoint nodes:
-  // 0: -1, 1: 1.
   static void solveLinearInverse(const Device::StaticVector<Real, 2>& start_coordinate,
                                  const Device::StaticVector<Real, 2>& end_coordinate,
                                  const Device::StaticVector<Real, 2>& global_coordinate,

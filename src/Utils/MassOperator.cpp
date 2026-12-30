@@ -611,7 +611,6 @@ struct MassOperator<VolumeElementTrait> : MassOperatorBase<VolumeElementTrait> {
 
 #ifdef SUBROSA_DG_GPU
 
-// Compile-time single-buffer shared-memory plan for Affine 1D mass update.
 template <typename VolumeElementTrait, int ConservedVariableNumber>
   requires IsTensorProductElement<VolumeElementTrait>
 struct AffineMassUpdatePlan {
@@ -643,7 +642,6 @@ struct AffineMassUpdatePlan {
                                         Device::kTensorSharedMemoryBudget, " bytes)."));
 };
 
-// Compile-time single-buffer shared-memory plan for Affine Direct (M_1d, S_1d) volume gradient.
 template <typename VolumeElementTrait, int ConservedVariableNumber>
   requires IsTensorProductElement<VolumeElementTrait>
 struct AffineVolumeGradientPlan {
@@ -791,7 +789,6 @@ struct RecursiveWoodburyBR2LiftPlan {
                                         Device::kTensorSharedMemoryBudget, " bytes)."));
 };
 
-// Compile-time single-buffer shared-memory plan for dense-mass BR1 gradient reconstruction.
 template <typename VolumeElementTrait, int ConservedVariableNumber>
   requires(!UsesRecursiveWoodburyMassInverse<VolumeElementTrait>)
 struct DenseBR1GradientPlan {
@@ -817,7 +814,6 @@ struct DenseBR1GradientPlan {
                                         " bytes)."));
 };
 
-// Compile-time single-buffer shared-memory plan for dense-mass BR2 gradient reconstruction.
 template <typename VolumeElementTrait, int ConservedVariableNumber>
   requires(!UsesRecursiveWoodburyMassInverse<VolumeElementTrait>)
 struct DenseBR2GradientPlan {
@@ -851,8 +847,8 @@ struct DenseBR2GradientPlan {
 // Per-order register/SMEM caching policy for Recursive Woodbury device solvers (calibrated on A100):
 //   2D P3/P4: P_j cached in thread registers, D in SMEM; 2D P5: P_j & D in SMEM (< 4.7 KiB).
 //   3D P3: P_{kj} & D_k in registers, SMEM holds only S_3 (4.25 KiB).
-//   3D P4: P_{kj} in registers, SMEM holds D_k + S_3 (12.8 KiB).
-//   3D P5: P_{kj}, D_k, S_3 in SMEM (49.5 KiB) when budget permits, else streamed from L1/L2 global AoSoA.
+//   3D P4: P_{kj} in registers, SMEM holds D_k + S_3 (12.5 KiB).
+//   3D P5: P_{kj}, D_k, S_3 in SMEM (48.375 KiB) when budget permits, else streamed from L1/L2 global AoSoA.
 template <typename VolumeElementTrait>
   requires UsesRecursiveWoodburyMassInverse<VolumeElementTrait>
 struct RecursiveWoodburyCacheConfig {
@@ -894,9 +890,9 @@ struct RecursiveWoodburySolveStrategy {
   bool stage_full_residual_{false};
 };
 
-// Compile-time single-buffer SMEM plan for Recursive Woodbury updateBasis across 32 KiB Develop, 64 KiB, 99 KiB, and
-// 163 KiB GPUs. Matches A100 optimal configuration: 3D P3 -> BatchC=1 with staged residual; 3D P4/P5 -> BatchC=5;
-// 2D -> 0-barrier single-warp solve with staged residual.
+// Compile-time single-buffer SMEM plan for Recursive Woodbury basis updates across 32 KiB Develop, 64 KiB, 99 KiB,
+// and 163 KiB GPUs. Matches A100 optimal configuration: 3D P3 -> kBatchSize=1 with staged residual; 3D P4/P5 ->
+// full ConservedVariableNumber batch; 2D -> 0-barrier single-warp solve with staged residual.
 template <typename VolumeElementTrait, int ConservedVariableNumber>
   requires UsesRecursiveWoodburyMassInverse<VolumeElementTrait>
 struct RecursiveWoodburyUpdatePlan {
@@ -1128,7 +1124,6 @@ struct TensorResidualScratchLayout {
                 "3D TensorResidualScratchLayout expects active reduction to fit inside Stage 1.");
 };
 
-// Compile-time single-buffer SMEM plan for Affine 1D mean-absolute-residual evaluation.
 template <typename VolumeElementTrait, int ConservedVariableNumber>
   requires IsTensorProductElement<VolumeElementTrait>
 struct AffineResidualPlan {
@@ -1340,7 +1335,7 @@ struct RecursiveWoodburyWorkspace {
   }
 };
 
-// Device pure-algebra Affine mass-inverse and direct volume-gradient primitives.
+// Device pure-algebra Affine mass-inverse, direct volume-gradient, and tensor-product residual primitives.
 // All device helpers carry [[gnu::always_inline]] to prevent icpx from outlining local_accessor arguments to stack.
 template <typename VolumeElementTrait>
   requires IsTensorProductElement<VolumeElementTrait>
@@ -1882,7 +1877,7 @@ struct MassOperatorDeviceBase {
   }
 };
 
-// Device pure-algebra mass operator (P1-P2 inherit affine primitives; P3-P5 add Recursive Woodbury solvers).
+// Device pure-algebra mass operator (P1-P2 inherit base primitives; P3-P5 add Recursive Woodbury solvers).
 template <typename VolumeElementTrait>
   requires IsTensorProductElement<VolumeElementTrait>
 struct MassOperatorDevice : MassOperatorDeviceBase<VolumeElementTrait> {};
@@ -2152,8 +2147,8 @@ struct MassOperatorDevice<VolumeElementTrait> : MassOperatorDeviceBase<VolumeEle
   }
 
   // Zero-spill batched two-layer 3D Recursive Woodbury solve (Hexahedron P3-P5).
-  // Caller populates workspace.vector() and synchronizes before calling; Phase 5 streams each solved line directly to
-  // write_solution(batch_index, solution_vector).
+  // Caller populates workspace.vector() and synchronizes before calling; the final stage streams each solved line
+  // directly to write_solution(batch_index, solution_vector).
   template <typename Plan, typename WriteSolutionCallback>
   [[gnu::always_inline]] static void solveRecursiveWoodbury3dBatch(
       const Device::RecursiveWoodburyWorkItem<VolumeElementTrait>& work_item, const ElementBucketRange bucket,

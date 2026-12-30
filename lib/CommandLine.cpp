@@ -715,7 +715,7 @@ struct CommandLineTui {
   double solver_elapsed_s_{0.0};
   double view_elapsed_s_{0.0};
 
-  // Pre-allocated scratch buffers reused across frames to avoid steady-state heap allocations.
+  // Scratch buffers reused across frames (frame_buffer_ pre-allocated) and cached display metadata strings.
   std::vector<Real> col_min_;
   std::vector<Real> col_max_;
   std::vector<Real> col_last_;
@@ -1238,7 +1238,7 @@ struct CommandLineTui {
     m.show_side_panel_ = (width >= kSidePanelMinWidth);
 
     if (m.show_side_panel_) {
-      // Narrower right column (34 cols at 120w) gives the main plot column 86 cols (86 + 34 = 120).
+      // Right panel takes 34 cols at 120w, leaving 86 cols for the main plot column (86 + 34 = 120).
       if (width >= 116) {
         m.side_outer_w_ = std::clamp((width * 28) / 100, 34, 38);
       } else if (width >= 100) {

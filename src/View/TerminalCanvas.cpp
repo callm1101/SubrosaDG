@@ -61,7 +61,7 @@ struct TerminalPalette {
   static constexpr RgbColor kBoxWarn{.r_ = 204U, .g_ = 154U, .b_ = 104U, .ansi256_ = 179U, .ansi16_ = 33U};
   static constexpr RgbColor kBoxFail{.r_ = 208U, .g_ = 122U, .b_ = 138U, .ansi256_ = 174U, .ansi16_ = 31U};
 
-  // Matching deeper accents for active markers and highlights.
+  // Matching deeper accent for active markers and highlights.
   static constexpr RgbColor kAccentResidual{.r_ = 14U, .g_ = 116U, .b_ = 144U, .ansi256_ = 30U, .ansi16_ = 36U};
 
   // Semantic status colors (WCAG AA+ contrast on white).
@@ -88,7 +88,7 @@ struct TerminalPalette {
   static constexpr RgbColor kVarRhoW{.r_ = 194U, .g_ = 89U, .b_ = 0U, .ansi256_ = 166U, .ansi16_ = 33U};
   static constexpr RgbColor kVarEnergy{.r_ = 139U, .g_ = 47U, .b_ = 201U, .ansi256_ = 92U, .ansi16_ = 35U};
 
-  // Smooth 3-stop progress & graph gradients calibrated for white paper background.
+  // Smooth 3-stop progress gradients and throughput trace color calibrated for white paper background.
   static constexpr RgbColor kSolveGradStart{.r_ = 37U, .g_ = 99U, .b_ = 235U, .ansi256_ = 27U, .ansi16_ = 34U};
   static constexpr RgbColor kSolveGradMid{.r_ = 8U, .g_ = 145U, .b_ = 178U, .ansi256_ = 31U, .ansi16_ = 36U};
   static constexpr RgbColor kSolveGradEnd{.r_ = 22U, .g_ = 163U, .b_ = 74U, .ansi256_ = 28U, .ansi16_ = 32U};

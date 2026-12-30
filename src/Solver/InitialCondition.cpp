@@ -109,7 +109,6 @@ inline void VolumeElementSolver<VolumeElementTrait, SimulationControl>::initiali
   this->number_ = volume_element_mesh.number_;
   this->static_number_ = volume_element_mesh.static_number_;
   this->rotate_number_ = volume_element_mesh.rotate_number_;
-  // VolumeElementSolverBase
   this->variable_basis_function_coefficient_last_.resize(this->number_);
   this->variable_basis_function_coefficient_.resize(this->number_);
   this->variable_adjacency_quadrature_.resize(this->number_);
@@ -118,7 +117,6 @@ inline void VolumeElementSolver<VolumeElementTrait, SimulationControl>::initiali
   if constexpr (IsNS<SimulationControl::kEquationModel>) {
     this->variable_gradient_basis_function_coefficient_.resize(this->number_);
   }
-  // VolumeElementGradientSolver
   this->variable_volume_gradient_residual_.resize(this->number_);
   if constexpr (IsEuler<SimulationControl::kEquationModel>) {
     this->variable_volume_gradient_basis_function_coefficient_.resize(this->number_);
@@ -140,7 +138,6 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::tr
   this->number_ = volume_element_solver.number_;
   this->static_number_ = volume_element_solver.static_number_;
   this->rotate_number_ = volume_element_solver.rotate_number_;
-  // VolumeElementSolverBase
   this->variable_basis_function_coefficient_last_.resize(this->number_);
   this->variable_basis_function_coefficient_.resize(this->number_);
   this->variable_adjacency_quadrature_.resize(this->number_);
@@ -149,7 +146,6 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::tr
   if constexpr (IsNS<SimulationControl::kEquationModel>) {
     this->variable_gradient_basis_function_coefficient_.resize(this->number_);
   }
-  // VolumeElementGradientSolver
   if constexpr (IsNS<SimulationControl::kEquationModel>) {
     this->variable_volume_gradient_residual_.resize(this->number_);
     this->variable_gradient_adjacency_quadrature_.resize(this->number_);
@@ -176,7 +172,6 @@ inline void AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl>::in
   this->rotate_number_ = adjacency_element_mesh.rotate_number_;
   this->interior_rotate_number_ = adjacency_element_mesh.interior_rotate_number_;
   this->boundary_rotate_number_ = adjacency_element_mesh.boundary_rotate_number_;
-  // AdjacencyElementInterfaceSolver
   this->interface_right_conserved_variable_.resize(2 * this->interface_number_);
   if constexpr (IsNS<SimulationControl::kEquationModel>) {
     this->interface_right_conserved_variable_gradient_.resize(2 * this->interface_number_);
@@ -201,7 +196,6 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::transfer
   if (this->number_ == 0) {
     return;
   }
-  // AdjacencyElementInterfaceSolver
   this->interface_right_conserved_variable_.resize(2 * this->interface_number_);
   if constexpr (IsNS<SimulationControl::kEquationModel>) {
     this->interface_right_conserved_variable_gradient_.resize(2 * this->interface_number_);

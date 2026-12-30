@@ -268,8 +268,6 @@ struct ConvectiveFlux {
          left_pressure - right_pressure) /
         (right_density * (right_wave_speed - right_relative_normal_velocity) -
          left_density * (left_wave_speed - left_relative_normal_velocity));
-    // also can be computed by right_density * (right_relative_normal_velocity - right_wave_speed) *
-    // (right_relative_normal_velocity - contact_wave_speed ) + right_pressure
     const Real contact_pressure = left_density * (left_relative_normal_velocity - left_wave_speed) *
                                       (left_relative_normal_velocity - contact_wave_speed) +
                                   left_pressure;
@@ -872,8 +870,6 @@ struct ConvectiveFluxDevice {
          left_pressure - right_pressure) /
         (right_density * (right_wave_speed - right_relative_normal_velocity) -
          left_density * (left_wave_speed - left_relative_normal_velocity));
-    // also can be computed by right_density * (right_relative_normal_velocity - right_wave_speed) *
-    // (right_relative_normal_velocity - contact_wave_speed ) + right_pressure
     const Real contact_pressure = left_density * (left_relative_normal_velocity - left_wave_speed) *
                                       (left_relative_normal_velocity - contact_wave_speed) +
                                   left_pressure;

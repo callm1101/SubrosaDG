@@ -1291,7 +1291,7 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::computeDenseVo
               jacobian_transpose_inverse_multiply_determinant_and_weight = jacobian_transpose_inverse_array.slice(
                   work_item.element_index_, Device::Slice<SimulationControl::kDimension>::all(),
                   Device::Slice<SimulationControl::kDimension>::seqN(quadrature_index * SimulationControl::kDimension));
-          // Transform reference gradients to J_q^w * grad_xi(u_h) in SMEM, eliminating SharedJacobian.
+          // Transform reference gradients to J_q^w * grad_xi(u_h) in SMEM.
 #pragma unroll
           for (Isize direction = 0; direction < SimulationControl::kDimension; direction++) {
             Device::StaticVector<Real, SimulationControl::kDimension> jacobian_row;
@@ -1547,7 +1547,7 @@ inline void AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl>::co
                                                                            left_quadrature_node_computational_variable);
             const Eigen::Vector<Real, SimulationControl::kComputationalVariableNumber>&
                 right_quadrature_node_computational_variable =
-                    this->boundary_dummy_right_computational_variable_(i).col(j);  // the index use i not element_index
+                    this->boundary_dummy_right_computational_variable_(i).col(j);
             const Eigen::Vector<Real, SimulationControl::kDimension>& normal_vector =
                 adjacency_element_mesh.normal_vector_(element_index).col(j);
             const Real jacobian_determinant_multiply_weight =
@@ -1619,8 +1619,7 @@ AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl>::computeInterfa
             Eigen::Vector<Real, SimulationControl::kConservedVariableNumber>
                 quadrature_node_variable_adjacency_quadrature;
             const Eigen::Vector<Real, SimulationControl::kConservedVariableNumber>&
-                right_quadrature_node_conserved_variable =
-                    this->interface_right_conserved_variable_(i).col(j);  // the index use i not element_index
+                right_quadrature_node_conserved_variable = this->interface_right_conserved_variable_(i).col(j);
             Variable<SimulationControl>::convertComputationalFromConserved(left_conserved_variable.col(j),
                                                                            left_quadrature_node_computational_variable);
             Variable<SimulationControl>::convertComputationalFromConserved(
@@ -1638,8 +1637,7 @@ AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl>::computeInterfa
             if constexpr (IsNS<SimulationControl::kEquationModel>) {
               const Eigen::Vector<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension>&
                   right_quadrature_node_conserved_variable_gradient =
-                      this->interface_right_conserved_variable_gradient_(i).col(
-                          j);  // the index use i not element_index
+                      this->interface_right_conserved_variable_gradient_(i).col(j);
               Eigen::Vector<Real, SimulationControl::kPrimitiveVariableNumber * SimulationControl::kDimension>
                   left_quadrature_node_primitive_variable_gradient;
               Eigen::Vector<Real, SimulationControl::kPrimitiveVariableNumber * SimulationControl::kDimension>

@@ -37,9 +37,7 @@
         "--background-index",
         "--clang-tidy",
         "--completion-style=detailed",
-        "--enable-config",
-        "--j=@NUMBER_OF_PHYSICAL_CORES@",
-        "--pch-storage=memory"
+        "--j=8",
     ],
     "[c, cpp]": {
         "editor.defaultFormatter": "llvm-vs-code-extensions.vscode-clangd"

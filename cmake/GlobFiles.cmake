@@ -1,6 +1,6 @@
 #[[
 # @file GlobFiles.cmake
-# @brief Discover SubrosaDG headers, templates, and example sources deterministically.
+# @brief Discover SubrosaDG headers, runtime sources, templates, develop, and example sources deterministically.
 #
 # @author Yufei.Liu, Calm.Liu@outlook.com
 # @date 2022-11-03

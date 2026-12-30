@@ -44,7 +44,6 @@ def main() -> None:
 
     compile_commands = json.loads(args.input.read_text(encoding="utf-8"))
     for entry in compile_commands:
-        # Keep SYCL enabled for oneAPI tooling, or drop -fsycl for upstream Clang host parsing.
         raw_arguments = entry.pop("arguments", None)
         if raw_arguments is None:
             raw_arguments = shlex.split(entry.pop("command"))

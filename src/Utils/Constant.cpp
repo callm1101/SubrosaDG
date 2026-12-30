@@ -32,13 +32,13 @@ inline constexpr std::streamsize kRealSize{sizeof(Real)};
 
 inline constexpr Real kRealMin{std::numeric_limits<Real>::min()};
 inline constexpr Real kRealMax{std::numeric_limits<Real>::max()};
-inline constexpr Real kRealTolerance{std::numeric_limits<Real>::epsilon() * 100.0_r};
+inline constexpr Real kRealTolerance{std::same_as<Real, float> ? 1.0e-5_r : 1.0e-14_r};
 
 inline constexpr Real kBR2StabilizationMultiplier{1.0_r};
 
 inline constexpr Isize kInterfaceMaxNewtonIteration{20};
 inline constexpr Real kInterfaceStagnationTolerance{kRealTolerance * 10.0_r};
-inline constexpr Real kInterfaceAngularTolerance{1.0e-6_r};
+inline constexpr Real kInterfaceAngularTolerance{std::same_as<Real, float> ? 1.0e-4_r : 1.0e-6_r};
 
 inline constexpr double kAffineGclTolerance{std::same_as<Real, float> ? 1.0e-6 : 1.0e-12};
 inline constexpr double kAffineJacobianVariationTolerance{std::same_as<Real, float> ? 1.0e-5 : 1.0e-10};

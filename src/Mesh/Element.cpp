@@ -389,8 +389,7 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::fixAdjacenc
     gmsh::model::getEntitiesForPhysicalGroup(AdjacencyElementTrait::kDimension, i + 1, entity_tags);
     std::vector<int> entity_tags_master;
     gmsh::model::mesh::getPeriodic(AdjacencyElementTrait::kDimension, entity_tags, entity_tags_master);
-    // NOTE: Here the entity_tags contains both master and slave entity tags, and the order is not guaranteed.
-    // So we have to find the master entity (entity_tags_master) which contains only master entity tags.
+    // Map each slave periodic entity to its corresponding master entity.
     std::flat_map<int, int> periodic_entity_tag_map;
     for (const auto [entity_tag, entity_tag_master] : std::views::zip(entity_tags, entity_tags_master)) {
       if (entity_tag != entity_tag_master) {
@@ -653,8 +652,8 @@ inline std::vector<std::uint8_t> VolumeElementMesh<VolumeElementTrait>::classify
     const Eigen::Matrix<Real, VolumeElementTrait::kDimension, Eigen::Dynamic>& node_coordinate) const
   requires SupportsAffineGeometry<VolumeElementTrait>
 {
-  // Stage 1 + Stage 2 affine classification in double precision before building adjacency connectivity so all
-  // face parent indices naturally target the final 4-segment bucketed element indices.
+  // Classify affine elements (Jacobian variation and discrete GCL) in double precision before building adjacency
+  // connectivity so all face parent indices naturally target the final 4-segment bucketed element indices.
   std::vector<std::uint8_t> is_affine_flags(static_cast<std::size_t>(this->number_), 0U);
   tbb::parallel_for(tbb::blocked_range<Isize>(0, this->number_), [&](const tbb::blocked_range<Isize>& range) -> void {
     for (Isize i = range.begin(); i != range.end(); i++) {

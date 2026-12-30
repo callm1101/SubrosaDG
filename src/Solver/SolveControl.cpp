@@ -121,7 +121,7 @@ template <typename VolumeElementTrait, typename SimulationControl,
           ViscousFluxEnum ViscousFluxType = SimulationControl::kViscousFlux>
 struct VolumeElementGradientSolver;
 
-// Host keeps volume-gradient buffers for ViscousFluxEnum::None so ViewSolver::stepView() can output Euler vorticity.
+// Host keeps volume-gradient buffers for ViscousFluxEnum::None so Solver::stepView() can output Euler vorticity.
 template <typename VolumeElementTrait, typename SimulationControl>
 struct VolumeElementGradientSolver<VolumeElementTrait, SimulationControl, ViscousFluxEnum::None> {
   Eigen::Array<Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
@@ -168,7 +168,7 @@ template <typename VolumeElementTrait, typename SimulationControl,
           ViscousFluxEnum ViscousFluxType = SimulationControl::kViscousFlux>
 struct VolumeElementGradientSolverDevice;
 
-// Host keeps volume-gradient buffers for ViscousFluxEnum::None so ViewSolver::stepView() can output Euler vorticity;
+// Host keeps volume-gradient buffers for ViscousFluxEnum::None so Solver::stepView() can output Euler vorticity;
 // device Euler stepping never evaluates gradients, so its None specialization stays empty to skip USM allocations.
 template <typename VolumeElementTrait, typename SimulationControl>
 struct VolumeElementGradientSolverDevice<VolumeElementTrait, SimulationControl, ViscousFluxEnum::None> {};

@@ -111,7 +111,6 @@ struct VolumeElementBasisFunctionData<VolumeElementTrait> {
     for (Isize quadrature_index = 0; quadrature_index < VolumeElementTrait::kQuadratureNumber1d; quadrature_index++) {
       std::array<double, VolumeElementTrait::kNodeNumber1d> basis_values{};
       std::array<double, VolumeElementTrait::kNodeNumber1d> gradient_basis_values{};
-      // Evaluate 1D equispaced lexicographic Lagrange tables in double precision before casting to Real.
       Lagrange<VolumeElementTrait::kPolynomialOrder, double>::valueAndDerivative(
           nodes_1d[static_cast<Usize>(quadrature_index)], basis_values, gradient_basis_values);
       this->quadrature_weight_1d_double_(quadrature_index) = weights_1d[static_cast<Usize>(quadrature_index)];

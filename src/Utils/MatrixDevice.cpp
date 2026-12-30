@@ -69,7 +69,6 @@ struct MatrixView<ScalarType, RowCount, ColCount, LayoutEnum::Dense> {
 
   constexpr explicit MatrixView(ScalarType* data) noexcept : data_(data) {}
 
-  // Allow mutable Dense -> const Dense implicit conversion.
   template <typename OtherScalar>
     requires(kIsConst && std::same_as<OtherScalar, Scalar>)
   constexpr MatrixView(const MatrixView<OtherScalar, RowCount, ColCount, LayoutEnum::Dense>& other) noexcept
@@ -143,7 +142,6 @@ struct MatrixView<ScalarType, RowCount, ColCount, LayoutEnum::BlockedSoA> {
 
   constexpr explicit MatrixView(ScalarType* data) noexcept : data_(data) {}
 
-  // Allow mutable BlockedSoA -> const BlockedSoA implicit conversion.
   template <typename OtherScalar>
     requires(kIsConst && std::same_as<OtherScalar, Scalar>)
   constexpr MatrixView(const MatrixView<OtherScalar, RowCount, ColCount, LayoutEnum::BlockedSoA>& other) noexcept
