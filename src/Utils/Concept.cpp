@@ -37,6 +37,21 @@ concept Is3dElement =
     ElementTrait::kElementType == ElementEnum::Tetrahedron || ElementTrait::kElementType == ElementEnum::Pyramid ||
     ElementTrait::kElementType == ElementEnum::Hexahedron;
 
+template <typename ElementTrait>
+concept IsTensorProductElement =
+    ElementTrait::kElementType == ElementEnum::Quadrangle || ElementTrait::kElementType == ElementEnum::Hexahedron;
+
+template <typename ElementTrait>
+concept IsSimplexElement =
+    ElementTrait::kElementType == ElementEnum::Triangle || ElementTrait::kElementType == ElementEnum::Tetrahedron;
+
+template <typename ElementTrait>
+concept SupportsAffineGeometry = IsTensorProductElement<ElementTrait> || IsSimplexElement<ElementTrait>;
+
+template <typename ElementTrait>
+concept UsesRecursiveWoodburyMassInverse =
+    IsTensorProductElement<ElementTrait> && (ElementTrait::kPolynomialOrder >= 3);
+
 template <MeshModelEnum MeshModelType>
 concept HasTriangle = MeshModelType == MeshModelEnum::Triangle || MeshModelType == MeshModelEnum::TriangleQuadrangle;
 

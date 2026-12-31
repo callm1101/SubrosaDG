@@ -1,6 +1,6 @@
 /**
  * @file ViewSolver.cpp
- * @brief Implementation of the ViewSolver class for handling view-related computations.
+ * @brief Post-processing variable computation, wall force integration, and view gradient reconstruction.
  *
  * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2026-11-23
@@ -348,29 +348,18 @@ AdjacencyElementViewSolver<AdjacencyElementTrait, SimulationControl>::computeAdj
       }
     }
   }
-  // Reconstruct unstabilized BR2 boundary gradient G_base + r_f offline without retaining a separate vol_grad buffer.
+  // Reconstruct unstabilized BR2 boundary gradient G_base + r_f from volume and face gradient residuals.
   if constexpr (IsNS<SimulationControl::kEquationModel> && SimulationControl::kViscousFlux == ViscousFluxEnum::BR2) {
     const VolumeElementMesh<VolumeElementTrait>& volume_element_mesh =
         mesh.*Mesh<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
-    const Eigen::Map<const Eigen::Vector<Isize, AdjacencyElementTrait::kAllNodeNumber>> node_index(
-        VolumeElementTrait::kPerAdjacencyNodeIndex.data() + node_start);
-    const Eigen::Matrix<Real, VolumeElementTrait::kBasisFunctionNumber, VolumeElementTrait::kBasisFunctionNumber>&
-        mass_inverse = volume_element_mesh.local_mass_matrix_inverse_(parent.index_);
-    Eigen::Matrix<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
-                  AdjacencyElementTrait::kAllNodeNumber>
-        projection;
     static_for<VolumeElementTrait::kAdjacencyNumber>([&]<Usize I> {
       if constexpr (VolumeElementTrait::kPerAdjacencyNodeNumber[I] == AdjacencyElementTrait::kAllNodeNumber) {
         if (std::cmp_equal(I, parent.adjacency_sequence_)) {
-          volume_element_solver.template computeAdjacencyGradientFaceProjection<I>(volume_element_mesh, parent.index_,
-                                                                                   projection);
+          volume_element_solver.template computeBR2BoundaryFaceGradient<I>(volume_element_mesh, parent.index_,
+                                                                           all_conserved_variable_gradient);
         }
       }
     });
-    all_conserved_variable_gradient.noalias() =
-        volume_element_solver.variable_volume_gradient_residual_(parent.index_) *
-            mass_inverse(Eigen::placeholders::all, node_index) +
-        projection * mass_inverse(node_index, node_index);
   }
   this->view_variable_(element_local_index).convertComputationalFromConserved(all_conserved_variable);
   this->view_variable_(element_local_index)
@@ -425,8 +414,10 @@ inline void Solver<SimulationControl>::stepView(Mesh<SimulationControl>& mesh,
                                                 const std::filesystem::path& raw_binary_path) {
   this->readRawBinary(raw_binary_path, view_solver.time_);
   this->rotateMesh(mesh, view_solver.time_);
-  this->updateBoundaryVariable(mesh, view_solver.time_);
-  this->updateInterfaceVariable(mesh);
+  if constexpr (IsNS<SimulationControl::kEquationModel>) {
+    this->updateBoundaryVariable(mesh, view_solver.time_);
+    this->updateInterfaceVariable(mesh);
+  }
   this->computeVolumeGradientQuadrature(mesh);
   if constexpr (IsNS<SimulationControl::kEquationModel>) {
     this->computeAdjacencyGradientQuadrature(mesh);
@@ -434,6 +425,22 @@ inline void Solver<SimulationControl>::stepView(Mesh<SimulationControl>& mesh,
   this->updateGradientBasisFunctionCoefficient(mesh);
   view_solver.computeViewVariable(mesh, *this);
 }
+
+#ifdef SUBROSA_DG_GPU
+template <typename SimulationControl>
+inline void SolverDevice<SimulationControl>::computeViewGradient(MeshDevice<SimulationControl>& mesh, const Real time)
+  requires IsNS<SimulationControl::kEquationModel>
+{
+  this->rotateMesh(mesh, time);
+  if constexpr (SimulationControl::kBoundaryTime == BoundaryTimeEnum::TimeVarying) {
+    this->updateBoundaryVariable(mesh, time);
+  }
+  this->updateInterfaceVariable(mesh);
+  this->computeVolumeGradientQuadrature(mesh);
+  this->computeAdjacencyGradientQuadrature(mesh);
+  this->updateGradientBasisFunctionCoefficient(mesh);
+}
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG
 

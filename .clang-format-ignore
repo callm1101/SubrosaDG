@@ -1,6 +1,7 @@
-# Build outputs and local agent artifacts
+# Build outputs, worktrees, and local agent artifacts
 build/
 .agent/
+worktree/
 
 # CMake-generated headers
 **/SubrosaDG.cpp

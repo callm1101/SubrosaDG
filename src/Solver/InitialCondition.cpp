@@ -19,6 +19,7 @@
 #include <sstream>
 #include <vector>
 
+#include "Mesh/Quadrature.cpp"
 #include "Mesh/ReadControl.cpp"
 #include "Solver/BoundaryCondition.cpp"
 #include "Solver/SimulationControl.cpp"
@@ -79,8 +80,7 @@ struct InitialCondition {
           getElementBasisFunctionNumber<VolumeElementTrait::kElementType, SimulationControl::kPolynomialOrder - 1>()};
       Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber, kLowOrderBasisFunctionNumber>
           low_order_nodal_basis_function;
-      const auto& [local_coord, _] =
-          getGaussQuadrature<VolumeElementTrait::kElementType, VolumeElementTrait::kQuadratureOrder>();
+      const auto& [local_coord, _] = getElementGaussQuadrature<VolumeElementTrait>();
       std::vector<double> low_order_nodal_basis_functions{
           getLagrangeBasisFunction<VolumeElementTrait::kElementType, VolumeElementTrait::kPolynomialOrder - 1>(
               local_coord, false)};
@@ -109,7 +109,6 @@ inline void VolumeElementSolver<VolumeElementTrait, SimulationControl>::initiali
   this->number_ = volume_element_mesh.number_;
   this->static_number_ = volume_element_mesh.static_number_;
   this->rotate_number_ = volume_element_mesh.rotate_number_;
-  // VolumeElementSolverBase
   this->variable_basis_function_coefficient_last_.resize(this->number_);
   this->variable_basis_function_coefficient_.resize(this->number_);
   this->variable_adjacency_quadrature_.resize(this->number_);
@@ -118,7 +117,6 @@ inline void VolumeElementSolver<VolumeElementTrait, SimulationControl>::initiali
   if constexpr (IsNS<SimulationControl::kEquationModel>) {
     this->variable_gradient_basis_function_coefficient_.resize(this->number_);
   }
-  // VolumeElementGradientSolver
   this->variable_volume_gradient_residual_.resize(this->number_);
   if constexpr (IsEuler<SimulationControl::kEquationModel>) {
     this->variable_volume_gradient_basis_function_coefficient_.resize(this->number_);
@@ -133,13 +131,13 @@ inline void VolumeElementSolver<VolumeElementTrait, SimulationControl>::initiali
   }
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait, typename SimulationControl>
 inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::transferVolumeElementSolverToDevice(
     const VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver) {
   this->number_ = volume_element_solver.number_;
   this->static_number_ = volume_element_solver.static_number_;
   this->rotate_number_ = volume_element_solver.rotate_number_;
-  // VolumeElementSolverBase
   this->variable_basis_function_coefficient_last_.resize(this->number_);
   this->variable_basis_function_coefficient_.resize(this->number_);
   this->variable_adjacency_quadrature_.resize(this->number_);
@@ -148,7 +146,6 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::tr
   if constexpr (IsNS<SimulationControl::kEquationModel>) {
     this->variable_gradient_basis_function_coefficient_.resize(this->number_);
   }
-  // VolumeElementGradientSolver
   if constexpr (IsNS<SimulationControl::kEquationModel>) {
     this->variable_volume_gradient_residual_.resize(this->number_);
     this->variable_gradient_adjacency_quadrature_.resize(this->number_);
@@ -161,6 +158,7 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::tr
   Utils::transferToDevice(volume_element_solver.variable_rotation_velocity_coefficient_,
                           this->variable_rotation_velocity_coefficient_);
 }
+#endif  // SUBROSA_DG_GPU
 
 template <typename AdjacencyElementTrait, typename SimulationControl>
 inline void AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl>::initializeAdjacencyElementSolver(
@@ -174,7 +172,6 @@ inline void AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl>::in
   this->rotate_number_ = adjacency_element_mesh.rotate_number_;
   this->interior_rotate_number_ = adjacency_element_mesh.interior_rotate_number_;
   this->boundary_rotate_number_ = adjacency_element_mesh.boundary_rotate_number_;
-  // AdjacencyElementInterfaceSolver
   this->interface_right_conserved_variable_.resize(2 * this->interface_number_);
   if constexpr (IsNS<SimulationControl::kEquationModel>) {
     this->interface_right_conserved_variable_gradient_.resize(2 * this->interface_number_);
@@ -182,6 +179,7 @@ inline void AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl>::in
   this->boundary_dummy_right_computational_variable_.resize(this->boundary_number_);
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename AdjacencyElementTrait, typename SimulationControl>
 inline void
 AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::transferAdjacencyElementSolverToDevice(
@@ -198,7 +196,6 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::transfer
   if (this->number_ == 0) {
     return;
   }
-  // AdjacencyElementInterfaceSolver
   this->interface_right_conserved_variable_.resize(2 * this->interface_number_);
   if constexpr (IsNS<SimulationControl::kEquationModel>) {
     this->interface_right_conserved_variable_gradient_.resize(2 * this->interface_number_);
@@ -209,6 +206,7 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::transfer
                             this->boundary_dummy_right_computational_variable_);
   }
 }
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 inline void Solver<SimulationControl>::initializeSolver(const Mesh<SimulationControl>& mesh) {
@@ -248,14 +246,18 @@ inline void Solver<SimulationControl>::initializeBasisFunctionCoefficient(const 
   });
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 inline void SolverDevice<SimulationControl>::transferSolverToDevice(const Solver<SimulationControl>& solver) {
+  Isize max_partial_count = 0;
   forEachVolumeElementType<SimulationControl>([&]<typename VolumeElementTrait>() -> void {
     VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>& volume_element_solver_device =
         this->*getVolumeElement<VolumeElementTrait>();
     const VolumeElementSolver<VolumeElementTrait, SimulationControl>& volume_element_solver =
         solver.*Solver<SimulationControl>::template getVolumeElement<VolumeElementTrait>();
     volume_element_solver_device.transferVolumeElementSolverToDevice(volume_element_solver);
+    // Up to three buckets (Static-Affine, Non-Affine, Rotate-Affine) each padded to kAoSoABlockSize.
+    max_partial_count += (volume_element_solver.number_ + Device::kAoSoABlockSize - 1) / Device::kAoSoABlockSize + 2;
   });
   forEachAdjacencyElementType<SimulationControl>([&]<typename AdjacencyElementTrait>() -> void {
     AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>& adjacency_element_solver_device =
@@ -270,7 +272,9 @@ inline void SolverDevice<SimulationControl>::transferSolverToDevice(const Solver
   this->rotation_angular_velocity_ = solver.rotation_angular_velocity_;
   Utils::transferToDevice(solver.rotation_matrix_, this->rotation_matrix_);
   this->residual_.allocate();
+  this->residual_partial_buffer_.resize(max_partial_count);
 }
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG
 

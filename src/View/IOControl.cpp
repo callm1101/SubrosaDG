@@ -21,6 +21,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "Mesh/ReadControl.cpp"
@@ -33,8 +34,6 @@ namespace SubrosaDG {
 
 template <typename ElementTrait, typename SimulationControl>
 struct ViewVariable;
-
-struct VtuLz4Writer;
 
 template <typename VolumeElementTrait, typename SimulationControl>
 struct VolumeElementViewSolver {
@@ -222,6 +221,9 @@ struct View {
   inline void writeAdjacencyView(const Mesh<SimulationControl>& mesh, const ViewSolver<SimulationControl>& view_solver,
                                  const PhysicalInformation& physical_information, const std::string& base_name,
                                  /*const*/ int step) const;
+
+  inline void writeView(const Mesh<SimulationControl>& mesh, const ViewSolver<SimulationControl>& view_solver,
+                        /*const*/ int step) const;
 
   inline void stepView(Mesh<SimulationControl>& mesh, Solver<SimulationControl>& solver,
                        ViewSolver<SimulationControl>& view_solver,

@@ -1,6 +1,6 @@
 #[[
 # @file GlobFiles.cmake
-# @brief Discover SubrosaDG headers, templates, and example sources deterministically.
+# @brief Discover SubrosaDG headers, runtime sources, templates, develop, and example sources deterministically.
 #
 # @author Yufei.Liu, Calm.Liu@outlook.com
 # @date 2022-11-03
@@ -11,8 +11,14 @@
 #]]
 
 set(SUBROSA_DG_SOURCES_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set(SUBROSA_DG_RUNTIME_DIR ${CMAKE_CURRENT_SOURCE_DIR}/lib)
 set(SUBROSA_DG_CMAKE_IN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/cmake/source)
 set(SUBROSA_DG_EXAMPLES_DIR ${CMAKE_CURRENT_SOURCE_DIR}/examples)
+
+file(GLOB_RECURSE SUBROSA_DG_RUNTIME_SOURCES CONFIGURE_DEPENDS
+    ${SUBROSA_DG_RUNTIME_DIR}/*.cpp
+)
+list(SORT SUBROSA_DG_RUNTIME_SOURCES)
 
 file(GLOB_RECURSE SUBROSA_DG_SOURCES CONFIGURE_DEPENDS
     ${SUBROSA_DG_SOURCES_DIR}/*.cpp

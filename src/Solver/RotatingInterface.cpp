@@ -17,7 +17,9 @@
 
 #include <Eigen/Core>
 #include <array>
+#ifdef SUBROSA_DG_GPU
 #include <sycl/sycl.hpp>
+#endif  // SUBROSA_DG_GPU
 
 #include "Mesh/InterfaceGeometry.cpp"
 #include "Mesh/Polynomial.cpp"
@@ -59,6 +61,7 @@ inline void VolumeElementSolver<VolumeElementTrait, SimulationControl>::rotateVo
       });
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait, typename SimulationControl>
 inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::rotateVolumeElementMesh(
     const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
@@ -124,6 +127,7 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::ro
     });
   });
 }
+#endif  // SUBROSA_DG_GPU
 
 template <typename AdjacencyElementTrait, typename SimulationControl>
 inline void AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl>::rotateAdjacencyElementMesh(
@@ -147,6 +151,7 @@ inline void AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl>::ro
       });
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename AdjacencyElementTrait, typename SimulationControl>
 inline void AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::rotateAdjacencyElementMesh(
     AdjacencyElementMeshDevice<AdjacencyElementTrait>& adjacency_element_mesh,
@@ -192,6 +197,7 @@ inline void AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationContro
     });
   });
 }
+#endif  // SUBROSA_DG_GPU
 
 template <typename SimulationControl>
 inline void Solver<SimulationControl>::rotateMesh(Mesh<SimulationControl>& mesh, const Real time) {
@@ -227,6 +233,7 @@ inline void Solver<SimulationControl>::rotateMesh(Mesh<SimulationControl>& mesh,
   }
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 inline void SolverDevice<SimulationControl>::rotateMesh(MeshDevice<SimulationControl>& mesh, const Real time) {
   if constexpr (SimulationControl::kDimension >= 2) {
@@ -268,6 +275,7 @@ inline void SolverDevice<SimulationControl>::rotateMesh(MeshDevice<SimulationCon
     });
   }
 }
+#endif  // SUBROSA_DG_GPU
 
 template <typename AdjacencyElementTrait, typename SimulationControl>
 inline void AdjacencyElementSolver<AdjacencyElementTrait, SimulationControl>::updateAdjacencyElementInterfaceVariable(
@@ -368,6 +376,7 @@ inline void Solver<SimulationControl>::updateInterfaceVariableGradient(const Mes
   }
 }
 
+#ifdef SUBROSA_DG_GPU
 template <typename AdjacencyElementTrait, typename SimulationControl>
 inline void
 AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::updateAdjacencyElementInterfaceVariable(
@@ -543,16 +552,17 @@ AdjacencyElementSolverDevice<AdjacencyElementTrait, SimulationControl>::updateAd
                 }
               }
             } else if constexpr (SimulationControl::kViscousFlux == ViscousFluxEnum::BR2) {
-              const Device::MatrixView<const Real, kGradientComponentNumber,
-                                       VolumeElementTrait::kAllAdjacencyNodeNumber>
+              const Device::FaceMatrixView<const Real, kGradientComponentNumber,
+                                           AdjacencyElementTrait::kBasisFunctionNumber>
                   variable_interface_gradient_basis_function_coefficient =
-                      parent_view.variable_interface_gradient_basis_function_coefficient_.view(interface_parent.index_);
+                      parent_view.variable_interface_gradient_basis_function_coefficient_
+                          .template face<AdjacencyElementTrait::kBasisFunctionNumber>(
+                              interface_parent.index_, interface_parent.adjacency_sequence_);
               for (Isize a = 0; a < AdjacencyElementTrait::kBasisFunctionNumber; a++) {
                 const Real basis_value = interface_basis_function(a, j);
 #pragma unroll
                 for (Isize m = 0; m < kGradientComponentNumber; m++) {
-                  gradient_sum(m) +=
-                      variable_interface_gradient_basis_function_coefficient(m, node_offset + a) * basis_value;
+                  gradient_sum(m) += variable_interface_gradient_basis_function_coefficient(m, a) * basis_value;
                 }
               }
             }
@@ -574,6 +584,7 @@ inline void SolverDevice<SimulationControl>::updateInterfaceVariableGradient(
     this->quadrangle_.updateAdjacencyElementInterfaceVariableGradient(mesh, *this);
   }
 }
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG
 

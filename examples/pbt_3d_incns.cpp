@@ -124,6 +124,7 @@ void generateMesh(const std::filesystem::path& mesh_file_path) {
   constexpr double kBladeCenterHeight = (kHubBottom + kHubTop) / 2.0;
   constexpr double kBulkSize = 0.025;
   constexpr double kBladeSize = 0.003;
+  constexpr double kBladeEdgeSize = 0.0015;
   constexpr double kShaftSize = 0.006;
   constexpr double kSizeGrowth = 0.35;
   constexpr double kPyramidHeightRatio = 0.15;
@@ -662,7 +663,13 @@ void generateMesh(const std::filesystem::path& mesh_file_path) {
       const double blade_distance = std::sqrt(std::pow(std::max({-radial, radial - kImpellerRadius, 0.0}), 2) +
                                               std::pow(std::max(std::abs(width) - kBladeWidth / 2.0, 0.0), 2) +
                                               std::pow(std::max(std::abs(thickness) - kBladeThickness / 2.0, 0.0), 2));
-      mesh_size = std::min(mesh_size, kBladeSize + kSizeGrowth * blade_distance);
+      // Refine the tip and both narrow side faces, grading back to the nominal size on the broad faces.
+      const double edge_inset = std::max(0.0, std::min(kImpellerRadius - radial, kBladeWidth / 2.0 - std::abs(width)));
+      const double edge_distance = std::hypot(blade_distance, edge_inset);
+      // Keep the hub junction at its original spacing to avoid tiny tetrahedra at the blade roots.
+      const double edge_size = std::max(kBladeEdgeSize, kBladeSize - kSizeGrowth * (radial - kHubRadius));
+      const double blade_size = std::min(kBladeSize, edge_size + kSizeGrowth * edge_distance);
+      mesh_size = std::min(mesh_size, blade_size + kSizeGrowth * blade_distance);
     }
     return mesh_size;
   });

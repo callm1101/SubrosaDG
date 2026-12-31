@@ -15,7 +15,6 @@ namespace SubrosaDG {
 struct PhysicalModelData {
   // EquationOfState
   static constexpr double kReferenceSoundSpeed = 32.0;
-  // static constexpr double kReferenceSoundSpeed = 64.0_r * std::numbers::sqrt2_v<double>;
   static constexpr double kReferenceDensity = 1.0;
 
   // ThermodynamicModel

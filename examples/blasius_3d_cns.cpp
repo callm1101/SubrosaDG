@@ -1,6 +1,6 @@
 /**
  * @file blasius_3d_cns.cpp
- * @brief The 3D protuberance flow example with Euler equations.
+ * @brief The 3D Blasius boundary-layer flow example with compressible Navier-Stokes equations.
  *
  * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2024-05-20

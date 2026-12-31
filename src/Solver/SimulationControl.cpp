@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <concepts>
 #include <cstdint>
 #include <functional>
 #include <numeric>
@@ -132,6 +133,26 @@ consteval std::array<Real, getElementDimension<ElementType>()> getVolumeElementR
     return {2.0_r, 2.0_r, 1.0_r};
   } else if constexpr (ElementType == Hexahedron) {
     return {2.0_r, 2.0_r, 2.0_r};
+  } else {
+    static_assert(false, "Unsupported volume ElementEnum.");
+  }
+}
+
+template <ElementEnum ElementType>
+consteval Real getVolumeElementReferenceVolume() {
+  using enum ElementEnum;
+  if constexpr (ElementType == Line) {
+    return 2.0_r;
+  } else if constexpr (ElementType == Triangle) {
+    return 0.5_r;
+  } else if constexpr (ElementType == Quadrangle) {
+    return 4.0_r;
+  } else if constexpr (ElementType == Tetrahedron) {
+    return 1.0_r / 6.0_r;
+  } else if constexpr (ElementType == Pyramid) {
+    return 4.0_r / 3.0_r;
+  } else if constexpr (ElementType == Hexahedron) {
+    return 8.0_r;
   } else {
     static_assert(false, "Unsupported volume ElementEnum.");
   }
@@ -1266,6 +1287,180 @@ consteval std::array<int, getElementVtkAllNodeNumber<ElementType, PolynomialOrde
 }
 
 template <ElementEnum ElementType, int PolynomialOrder>
+consteval int getElementNodeNumber1d() {
+  using enum ElementEnum;
+  if constexpr (ElementType == Quadrangle || ElementType == Hexahedron) {
+    return PolynomialOrder + 1;
+  } else {
+    static_assert(false, "Unsupported tensor-product ElementEnum.");
+  }
+}
+
+template <ElementEnum ElementType, int PolynomialOrder>
+consteval int getVolumeElementQuadratureNumber1d() {
+  using enum ElementEnum;
+  if constexpr (ElementType == Quadrangle || ElementType == Hexahedron) {
+    return kLineQuadratureNumber[static_cast<Usize>(getVolumeElementQuadratureOrder<PolynomialOrder>())];
+  } else {
+    static_assert(false, "Unsupported tensor-product volume ElementEnum.");
+  }
+}
+
+// Column-major lexicographic tensor node index (i + n1 * j or i + n1 * (j + n1 * k)) to Gmsh node index.
+template <ElementEnum ElementType, int PolynomialOrder>
+consteval std::array<int, getElementNodeNumber<ElementType, PolynomialOrder>()> getElementTensorToGmshNodeIndex() {
+  using enum ElementEnum;
+  if constexpr (ElementType == Quadrangle) {
+    if constexpr (PolynomialOrder == 1) {
+      return {0, 1, 3, 2};
+    } else if constexpr (PolynomialOrder == 2) {
+      return {0, 4, 1, 7, 8, 5, 3, 6, 2};
+    } else if constexpr (PolynomialOrder == 3) {
+      return {0, 4, 5, 1, 11, 12, 13, 6, 10, 15, 14, 7, 3, 9, 8, 2};
+    } else if constexpr (PolynomialOrder == 4) {
+      return {0, 4, 5, 6, 1, 15, 16, 20, 17, 7, 14, 23, 24, 21, 8, 13, 19, 22, 18, 9, 3, 12, 11, 10, 2};
+    } else if constexpr (PolynomialOrder == 5) {
+      return {0,  4,  5,  6,  7,  1,  19, 20, 24, 25, 21, 8,  18, 31, 32, 33, 26, 9,
+              17, 30, 35, 34, 27, 10, 16, 23, 29, 28, 22, 11, 3,  15, 14, 13, 12, 2};
+    } else {
+      static_assert(false, "Unsupported PolynomialOrder.");
+    }
+  } else if constexpr (ElementType == Hexahedron) {
+    if constexpr (PolynomialOrder == 1) {
+      return {0, 1, 3, 2, 4, 5, 7, 6};
+    } else if constexpr (PolynomialOrder == 2) {
+      return {0, 8, 1, 9, 20, 11, 3, 13, 2, 10, 21, 12, 22, 26, 23, 15, 24, 14, 4, 16, 5, 17, 25, 18, 7, 19, 6};
+    } else if constexpr (PolynomialOrder == 3) {
+      return {0,  8,  9,  1,  10, 32, 35, 14, 11, 33, 34, 15, 3,  19, 18, 2,  12, 36, 37, 16, 40, 56,
+              57, 44, 43, 59, 58, 45, 22, 49, 48, 20, 13, 39, 38, 17, 41, 60, 61, 47, 42, 63, 62, 46,
+              23, 50, 51, 21, 4,  24, 25, 5,  26, 52, 53, 28, 27, 55, 54, 29, 7,  31, 30, 6};
+    } else if constexpr (PolynomialOrder == 4) {
+      return {0,   8,   9,   10,  1,   11,  44, 51,  47,  17,  12, 48,  52, 50, 18,  13,  45,  49,  46,  19,  3,
+              25,  24,  23,  2,   14,  53,  57, 54,  20,  62,  98, 106, 99, 71, 69,  107, 118, 109, 75,  65,  101,
+              111, 100, 72,  29,  81,  84,  80, 26,  15,  60,  61, 58,  21, 66, 108, 119, 110, 78,  70,  120, 124,
+              121, 79,  68,  113, 122, 112, 76, 30,  85,  88,  87, 27,  16, 56, 59,  55,  22,  63,  102, 114, 103,
+              74,  67,  115, 123, 116, 77,  64, 105, 117, 104, 73, 31,  82, 86, 83,  28,  4,   32,  33,  34,  5,
+              35,  89,  93,  90,  38,  36,  96, 97,  94,  39,  37, 92,  95, 91, 40,  7,   43,  42,  41,  6};
+    } else if constexpr (PolynomialOrder == 5) {
+      return {0,   8,   9,   10,  11,  1,   12,  56,  67,  66,  59,  20,  13,  60,  68,  71,  65,  21,  14,  61,
+              69,  70,  64,  22,  15,  57,  62,  63,  58,  23,  3,   31,  30,  29,  28,  2,   16,  72,  76,  77,
+              73,  24,  88,  152, 160, 161, 153, 104, 99,  162, 184, 187, 166, 108, 98,  163, 185, 186, 167, 109,
+              91,  155, 171, 170, 154, 105, 36,  121, 125, 124, 120, 32,  17,  83,  84,  85,  78,  25,  92,  164,
+              188, 189, 168, 115, 100, 192, 208, 209, 196, 116, 103, 195, 211, 210, 197, 117, 97,  174, 201, 200,
+              172, 110, 37,  126, 133, 132, 131, 33,  18,  82,  87,  86,  79,  26,  93,  165, 191, 190, 169, 114,
+              101, 193, 212, 213, 199, 119, 102, 194, 215, 214, 198, 118, 96,  175, 202, 203, 173, 111, 38,  127,
+              134, 135, 130, 34,  19,  75,  81,  80,  74,  27,  89,  156, 176, 177, 157, 107, 94,  178, 204, 205,
+              180, 113, 95,  179, 207, 206, 181, 112, 90,  159, 183, 182, 158, 106, 39,  122, 128, 129, 123, 35,
+              4,   40,  41,  42,  43,  5,   44,  136, 140, 141, 137, 48,  45,  147, 148, 149, 142, 49,  46,  146,
+              151, 150, 143, 50,  47,  139, 145, 144, 138, 51,  7,   55,  54,  53,  52,  6};
+    } else {
+      static_assert(false, "Unsupported PolynomialOrder.");
+    }
+  } else {
+    static_assert(false, "Unsupported tensor-product ElementEnum.");
+  }
+}
+
+template <ElementEnum ElementType, int PolynomialOrder>
+consteval std::array<int, getElementNodeNumber<ElementType, PolynomialOrder>()> getElementGmshToTensorNodeIndex() {
+  constexpr int kNodeNumber{getElementNodeNumber<ElementType, PolynomialOrder>()};
+  constexpr std::array<int, kNodeNumber> kTensorToGmsh{getElementTensorToGmshNodeIndex<ElementType, PolynomialOrder>()};
+  std::array<int, kNodeNumber> inverse_index{};
+  inverse_index.fill(-1);
+  for (int tensor_node = 0; tensor_node < kNodeNumber; tensor_node++) {
+    inverse_index[static_cast<Usize>(kTensorToGmsh[static_cast<Usize>(tensor_node)])] = tensor_node;
+  }
+  return inverse_index;
+}
+
+template <ElementEnum ElementType, int PolynomialOrder>
+consteval std::array<int, getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()>
+getVolumeElementFaceNodeToTensorNodeIndex() {
+  constexpr int kAdjacencyNumber{getVolumeElementAdjacencyNumber<ElementType>()};
+  constexpr std::array<int, kAdjacencyNumber> kPerNodeNumber{
+      getVolumeElementPerAdjacencyNodeNumber<ElementType, PolynomialOrder>()};
+  constexpr std::array<int, kAdjacencyNumber + 1> kNodeSequence{
+      getVolumeElementAdjacencyNodeSequence<ElementType, PolynomialOrder>()};
+  constexpr std::array<Isize, getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()> kPerNodeIndex{
+      getVolumeElementPerAdjacencyNodeIndex<ElementType, PolynomialOrder>()};
+  constexpr std::array<int, getElementNodeNumber<ElementType, PolynomialOrder>()> kGmshToTensor{
+      getElementGmshToTensorNodeIndex<ElementType, PolynomialOrder>()};
+  std::array<int, getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()> face_to_tensor{};
+  for (int face = 0; face < kAdjacencyNumber; face++) {
+    const int start = kNodeSequence[static_cast<Usize>(face)];
+    const int node_number = kPerNodeNumber[static_cast<Usize>(face)];
+    for (int face_node = 0; face_node < node_number; face_node++) {
+      const int gmsh_node = kPerNodeIndex[static_cast<Usize>(start + face_node)];
+      face_to_tensor[static_cast<Usize>(start + face_node)] = kGmshToTensor[static_cast<Usize>(gmsh_node)];
+    }
+  }
+  return face_to_tensor;
+}
+
+template <ElementEnum ElementType, int PolynomialOrder>
+consteval std::array<int, getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()>
+getVolumeElementFaceTensorToAdjacencyNodeIndex() {
+  using enum ElementEnum;
+  static_assert(ElementType == Quadrangle || ElementType == Hexahedron, "Unsupported tensor-product ElementEnum.");
+  constexpr int kDimension{getElementDimension<ElementType>()};
+  constexpr int kNodeNumber1d{getElementNodeNumber1d<ElementType, PolynomialOrder>()};
+  constexpr int kBasisFunctionNumber{getElementNodeNumber<ElementType, PolynomialOrder>()};
+  constexpr int kAdjacencyNumber{getVolumeElementAdjacencyNumber<ElementType>()};
+  constexpr int kFaceNodeNumber{getVolumeElementPerAdjacencyNodeNumber<ElementType, PolynomialOrder>()[0]};
+  constexpr std::array<int, kBasisFunctionNumber> kTensorToGmsh{
+      getElementTensorToGmshNodeIndex<ElementType, PolynomialOrder>()};
+  constexpr std::array<int, getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()> kFaceNodeToTensor{
+      getVolumeElementFaceNodeToTensorNodeIndex<ElementType, PolynomialOrder>()};
+  constexpr std::array<int, kAdjacencyNumber * kBasisFunctionNumber> kVolumeToAdjacency{
+      getVolumeElementToAdjacencyNodeIndex<ElementType, PolynomialOrder>()};
+  std::array<int, getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()> face_tensor_to_adjacency{};
+  face_tensor_to_adjacency.fill(-1);
+  for (int face = 0; face < kAdjacencyNumber; face++) {
+    const int face_offset = face * kFaceNodeNumber;
+    std::array<int, kDimension> min_coord;
+    std::array<int, kDimension> max_coord;
+    min_coord.fill(kNodeNumber1d);
+    max_coord.fill(-1);
+    for (int face_node = 0; face_node < kFaceNodeNumber; face_node++) {
+      int remaining = kFaceNodeToTensor[static_cast<Usize>(face_offset + face_node)];
+      for (int axis = 0; axis < kDimension; axis++) {
+        const int coord = remaining % kNodeNumber1d;
+        remaining /= kNodeNumber1d;
+        min_coord[static_cast<Usize>(axis)] = std::min(min_coord[static_cast<Usize>(axis)], coord);
+        max_coord[static_cast<Usize>(axis)] = std::max(max_coord[static_cast<Usize>(axis)], coord);
+      }
+    }
+    int fixed_axis = kDimension - 1;
+    int fixed_side = min_coord[static_cast<Usize>(kDimension - 1)];
+    for (int axis = 0; axis < kDimension; axis++) {
+      if (min_coord[static_cast<Usize>(axis)] == max_coord[static_cast<Usize>(axis)]) {
+        fixed_axis = axis;
+        fixed_side = min_coord[static_cast<Usize>(axis)];
+        break;
+      }
+    }
+    for (int face_tensor = 0; face_tensor < kFaceNodeNumber; face_tensor++) {
+      int remaining_face = face_tensor;
+      int tensor_node = 0;
+      int stride = 1;
+      for (int axis = 0; axis < kDimension; axis++) {
+        int coord = fixed_side;
+        if (axis != fixed_axis) {
+          coord = remaining_face % kNodeNumber1d;
+          remaining_face /= kNodeNumber1d;
+        }
+        tensor_node += coord * stride;
+        stride *= kNodeNumber1d;
+      }
+      const int gmsh_volume_node = kTensorToGmsh[static_cast<Usize>(tensor_node)];
+      face_tensor_to_adjacency[static_cast<Usize>(face_offset + face_tensor)] =
+          kVolumeToAdjacency[static_cast<Usize>(face * kBasisFunctionNumber + gmsh_volume_node)];
+    }
+  }
+  return face_tensor_to_adjacency;
+}
+
+template <ElementEnum ElementType, int PolynomialOrder>
 struct ElementTrait {
   static constexpr int kDimension{getElementDimension<ElementType>()};
   static constexpr ElementEnum kElementType{ElementType};
@@ -1279,12 +1474,32 @@ struct ElementTrait {
 };
 
 template <ElementEnum ElementType, int PolynomialOrder>
-struct VolumeElementTrait : ElementTrait<ElementType, PolynomialOrder> {
+struct VolumeElementTensorTrait {};
+
+template <ElementEnum ElementType, int PolynomialOrder>
+  requires(ElementType == ElementEnum::Quadrangle || ElementType == ElementEnum::Hexahedron)
+struct VolumeElementTensorTrait<ElementType, PolynomialOrder> {
+  static constexpr int kNodeNumber1d{getElementNodeNumber1d<ElementType, PolynomialOrder>()};
+  static constexpr int kQuadratureNumber1d{getVolumeElementQuadratureNumber1d<ElementType, PolynomialOrder>()};
+  static constexpr std::array<int, getElementNodeNumber<ElementType, PolynomialOrder>()> kTensorToGmshNodeIndex{
+      getElementTensorToGmshNodeIndex<ElementType, PolynomialOrder>()};
+  static constexpr std::array<int, getElementNodeNumber<ElementType, PolynomialOrder>()> kGmshToTensorNodeIndex{
+      getElementGmshToTensorNodeIndex<ElementType, PolynomialOrder>()};
+  static constexpr std::array<int, getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()>
+      kFaceNodeToTensorNodeIndex{getVolumeElementFaceNodeToTensorNodeIndex<ElementType, PolynomialOrder>()};
+  static constexpr std::array<int, getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()>
+      kFaceTensorToAdjacencyNodeIndex{getVolumeElementFaceTensorToAdjacencyNodeIndex<ElementType, PolynomialOrder>()};
+};
+
+template <ElementEnum ElementType, int PolynomialOrder>
+struct VolumeElementTrait : ElementTrait<ElementType, PolynomialOrder>,
+                            VolumeElementTensorTrait<ElementType, PolynomialOrder> {
   static constexpr int kQuadratureOrder{getVolumeElementQuadratureOrder<PolynomialOrder>()};
   static constexpr int kQuadratureNumber{getVolumeElementQuadratureNumber<ElementType, PolynomialOrder>()};
   static constexpr int kAdjacencyNumber{getVolumeElementAdjacencyNumber<ElementType>()};
   static constexpr std::array<Real, ElementTrait<ElementType, PolynomialOrder>::kDimension> kReferenceAxisLength{
       getVolumeElementReferenceAxisLength<ElementType>()};
+  static constexpr Real kReferenceVolume{getVolumeElementReferenceVolume<ElementType>()};
   static constexpr int kAllAdjacencyNodeNumber{getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()};
   static constexpr int kMaxAdjacencyNodeNumber{getVolumeElementMaxAdjacencyNodeNumber<ElementType, PolynomialOrder>()};
   static constexpr int kAllAdjacencyQuadratureNumber{
@@ -1320,6 +1535,14 @@ struct AdjacencyElementTrait : ElementTrait<ElementType, PolynomialOrder> {
   static constexpr std::array<std::array<int, kQuadratureNumber>, kRotationNumber> kRightQuadratureSequence{
       getAdjacencyElementRightQuadratureSequenceTable<ElementType, PolynomialOrder>()};
 };
+
+template <typename ElementTraitType>
+concept IsVolumeElementTrait =
+    requires {
+      ElementTraitType::kElementType;
+      ElementTraitType::kPolynomialOrder;
+    } && std::same_as<ElementTraitType,
+                      VolumeElementTrait<ElementTraitType::kElementType, ElementTraitType::kPolynomialOrder>>;
 
 template <int PolynomialOrder>
 using VolumeLineTrait = VolumeElementTrait<ElementEnum::Line, PolynomialOrder>;

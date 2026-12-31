@@ -58,6 +58,7 @@ struct SourceTerm<SimulationControl, SourceTermEnum::Boussinesq> {
   }
 };
 
+#ifdef SUBROSA_DG_GPU
 template <typename SimulationControl>
 struct SourceTermDevice<SimulationControl, SourceTermEnum::None> {
   void transferSourceTermToDevice([[maybe_unused]] const SourceTerm<SimulationControl>& source_term) {}
@@ -100,6 +101,8 @@ struct SourceTermDevice<SimulationControl, SourceTermEnum::Boussinesq> {
     }
   }
 };
+
+#endif  // SUBROSA_DG_GPU
 
 }  // namespace SubrosaDG
 

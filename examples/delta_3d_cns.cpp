@@ -1,6 +1,6 @@
 /**
  * @file delta_3d_cns.cpp
- * @brief The main file of SubrosaDG delta_3d_ns.
+ * @brief The main file of SubrosaDG delta_3d_cns.
  *
  * @author Yufei.Liu, Calm.Liu@outlook.com
  * @date 2024-06-13

@@ -65,13 +65,14 @@ struct ThermodynamicModel<PhysicalModelData, ThermodynamicModelEnum::Constant> {
   static constexpr Real kSpecificHeatConstantPressure =
       static_cast<Real>(PhysicalModelData::kSpecificHeatConstantPressure);
   static constexpr Real kSpecificHeatConstantVolume = static_cast<Real>(PhysicalModelData::kSpecificHeatConstantVolume);
+  static constexpr Real kInverseSpecificHeatConstantVolume = 1.0_r / kSpecificHeatConstantVolume;
 
   [[nodiscard]] static Real computeInternalEnergyFromTemperature(const Real temperature) {
     return kSpecificHeatConstantVolume * temperature;
   }
 
   [[nodiscard]] static Real computeTemperatureFromInternalEnergy(const Real internal_energy) {
-    return internal_energy / kSpecificHeatConstantVolume;
+    return internal_energy * kInverseSpecificHeatConstantVolume;
   }
 };
 

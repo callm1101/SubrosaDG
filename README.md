@@ -10,7 +10,7 @@
 [![Backends](https://img.shields.io/badge/Backends-oneTBB%20%7C%20SYCL%20%7C%20CUDA%20%7C%20ROCm-76B900)](CMakePresets.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-[Showcase](#showcase) · [Highlights](#highlights) · [Capabilities](#capabilities) · [Performance](#gpu-performance) · [Quick Start](#quick-start) · [Documentation](#documentation) · [Roadmap](#roadmap)
+[Showcase](#showcase) · [Highlights](#highlights) · [Capabilities](#capabilities) · [Performance](#gpu-performance) · [Quick Start](#quick-start) · [Documentation](#documentation) · [Publications](#publications)
 
 </div>
 
@@ -38,12 +38,9 @@ SubrosaDG is an open-source computational fluid dynamics (CFD) solver built on t
   </tr>
   <tr>
     <td align="center" width="50%">
-      <!-- Replace with MP4/GIF/PNG for examples/delta_3d_cns.cpp -->
-      <br />
-      <em>[ Animation / Image Placeholder: 3D Slender Delta Wing ]</em>
-      <br /><br />
+      <img src="https://github.com/user-attachments/assets/d56101ec-c702-4ea8-b705-58c431f97e00" alt="3D Slender Delta Wing Leading-Edge Vortices (P3 Compressible NS, Q-Criterion, Helical Streamlines, and Mach Slices)" width="100%" /><br />
       <strong>3D Slender Delta Wing</strong> (<a href="examples/delta_3d_cns.cpp"><code>delta_3d_cns.cpp</code></a>)<br />
-      <sub>3D Compressible NS · Ma = 0.3, AoA = 12.5°, Re = 4000 · HLLC + BR2</sub>
+      <sub>3D P3 Compressible NS · Q-Criterion, Streamlines &amp; Mach Slices · Ma = 0.3, AoA = 12.5°, Re = 4000 (LaxFriedrichs + BR2)</sub>
     </td>
     <td align="center" width="50%">
       <img src="https://github.com/user-attachments/assets/9c9888e2-6efb-4892-884e-c11a366951b8" alt="Interactive Braille TUI Residual Monitor on RTX 4090" width="100%" /><br />
@@ -82,7 +79,7 @@ SubrosaDG's SYCL 2020 backend co-designs memory layouts, work-group geometry, an
 - **Verified algebraic fidelity** — FP64 CUDA GPU solutions match the Host CPU backend to O(10⁻¹⁶) relative L² across `p = 1`–`5`, BR1/BR2, hybrid meshes, and inviscid Euler, while non-CUDA SYCL (`spir64_x86_64` OpenCL) agrees to O(10⁻¹⁵).
 
 <div align="center">
-  <img src="docs/assets/sycl-memory-layout.png" alt="Host Eigen AoS vs. Device SYCL BlockedSoA (B=4) and FaceContiguousArray Memory Layouts" width="100%" />
+  <img src="docs/assets/sycl-memory-layout.png" alt="Host Eigen AoS vs. Device SYCL BlockedSoA (B=4) and FaceContiguousArray Memory Layouts" width="90%" />
   <br />
   <sub><strong>Host vs. Device Memory Layouts</strong> — Per-element column-major Eigen AoS on CPU paired with SYCL Tier 1 <code>BlockedSoA</code> (AoSoA <em>B</em> = 4, compile-time strides) and Tier 2 32 B sector-aligned <code>FaceContiguousArray</code> (zero RFO).</sub>
 </div>
@@ -133,38 +130,12 @@ cmake --build --preset cpu-release --target vortex_2d_ceuler --parallel
 | [`docs/develop-note/develop-note.tex`](docs/develop-note/develop-note.tex) | Modular XeLaTeX technical notes ([`docs/develop-note/sections/`](docs/develop-note/sections/)): governing equations, DG discretization, matrix layouts (`12`), and SYCL GPU Roofline optimization (`13`) |
 | [`AGENTS.md`](AGENTS.md) | Build environment rules, Agent-mode validation workflow, code conventions, and change safety guidelines |
 
-## Roadmap
+## Publications
 
-Upcoming engineering and numerical milestones:
+Related publications developed with or based on SubrosaDG:
 
-- [ ] Direct-DG (DDG) viscous discretization
-- [ ] Tensor-product GLL quadrature for quadrangles and Duffy GLL/GRL quadrature for triangles
-- [ ] Local Time Stepping (LTS) with time Gaussian integration
-- [ ] Inviscid & viscous Magnetohydrodynamics (Ideal MHD / HLLD) and local divergence-free projector
-- [ ] MPI + oneTBB hybrid multi-node CPU parallelization
-- [ ] MPI + SYCL hybrid multi-GPU parallelization
-
-<details>
-<summary><strong>Completed Milestones</strong></summary>
-
-- [x] Gmsh mesh reader (reconstruct adjacency information) with per-zone Skilling Hilbert volume reordering and deterministic face sorting
-- [x] 1D / 2D / 3D Euler & Navier–Stokes equations (compressible & weakly compressible EOS)
-- [x] Curvilinear isoparametric meshes & 2D/3D hybrid meshes (triangle/quadrangle, tetrahedron/pyramid/hexahedron with Bergot pyramid basis)
-- [x] Nodal Lagrange basis functions & face-trace restriction optimization
-- [x] GEMM-form operators with Eigen AoS on CPU and three-tier SYCL USM layouts (`BlockedSoA` AoSoA `B = 4`, 32 B sector-aligned `FaceContiguousArray`) on GPU
-- [x] Convective fluxes: Central, Lax–Friedrichs, Roe, HLLC, and weakly compressible TRRS
-- [x] Viscous fluxes: BR1 and BR2 schemes with strong-form volume gradients, rank-1 face-gradient compression, and forward-fused lifting
-- [x] Source terms (Boussinesq approximation)
-- [x] Boundary conditions: Riemann farfield, velocity inflow / pressure outflow, adiabatic & isothermal walls, time-varying BCs, periodic topology
-- [x] Arbitrary Lagrangian–Eulerian (ALE) rotating meshes with cached non-conforming sliding interfaces
-- [x] Parallel CPU execution (oneTBB) and portable FP64/FP32 GPU acceleration (SYCL 2020 with `UsmBuffer`, `ElementWorkGroup<4, T_e>`, `SharedMatrix`, `SharedFaceStaging`, and target-derived shared-memory budgets)
-- [x] Asynchronous Zstandard (`.zst`) binary checkpoints and auto-initialization (`LastStep` / `LowOrder`)
-- [x] Native arbitrary-order VTU visualization (VTK Lagrange cells, parallel LZ4 compression, integrated wall `Force`)
-- [x] Terminal UI residual visualization (ANSI/Braille full-screen plot) and Agent JSON Lines CLI mode
-- [x] Modular DG discretization, memory layout, and SYCL GPU Roofline documentation (`docs/develop-note/develop-note.tex` & `docs/develop-note/sections/`)
-- [x] Dockerfile and `devcontainer.json`
-
-</details>
+- Y. Liu, C. Bao, W. Ouyang, J. Huang, X. Liu, and H. Lyu, “A weakly compressible discontinuous Galerkin method for incompressible fluid flow and heat transfer problems,” *Physics of Fluids*, vol. 37, no. 11, p. 117138, Nov. 2025, doi: [10.1063/5.0300154](https://doi.org/10.1063/5.0300154).
+- H. Ru, P. Zou, Y. Liu, C. Bao, X. Liu, and H. Lyu, “GPGPU-accelerated discontinuous Galerkin method on computational aeroacoustics,” *Chinese Journal of Aeronautics*, vol. 39, no. 11, p. 104101, Nov. 2026, doi: [10.1016/j.cja.2026.104101](https://doi.org/10.1016/j.cja.2026.104101).
 
 ## License
 
