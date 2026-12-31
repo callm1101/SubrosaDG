@@ -731,15 +731,18 @@ template <Isize Rows, Isize ElementBlock, Isize MaxTile>
 
 template <int TotalRows, int Dimension, ViscousFluxEnum ViscousFluxType, typename RequiredScalarsFn>
 [[nodiscard]] consteval int selectAffineGradientBatchSize(RequiredScalarsFn required_scalars) {
+  if (required_scalars(TotalRows, true) * sizeof(Real) <= Device::kTensorSharedMemoryBudget) {
+    return TotalRows;
+  }
   if constexpr (ViscousFluxType == ViscousFluxEnum::BR2) {
     constexpr Usize kHalfBudget{Device::kTensorSharedMemoryBudget / 2};
-    for (int batch = TotalRows; batch >= Dimension; batch--) {
+    for (int batch = TotalRows - 1; batch >= Dimension; batch--) {
       if (TotalRows % batch == 0 && required_scalars(batch, true) * sizeof(Real) <= kHalfBudget) {
         return batch;
       }
     }
   }
-  for (int batch = TotalRows; batch >= 1; batch--) {
+  for (int batch = TotalRows - 1; batch >= 1; batch--) {
     if (TotalRows % batch == 0 && required_scalars(batch, true) * sizeof(Real) <= Device::kTensorSharedMemoryBudget) {
       return batch;
     }
@@ -852,9 +855,9 @@ struct AffineTensorGradientPlan {
     }
   }
 
-  // For three-buffer BR2, prefer a batch fitting within half the shared-memory budget (allowing >= 2 blocks/SM)
-  // without collapsing below kDimension components per pass; BR1 keeps the largest divisor fitting the full budget so
-  // single-pass rank-1 face factoring is preserved.
+  // Preserve single-pass TotalRows whenever it fits the full budget so rank-1 face factoring and single-pass face loads
+  // stay active; only when multi-pass is unavoidable does three-buffer BR2 prefer a batch within half the budget
+  // (allowing >= 2 blocks/SM) without collapsing below kDimension components per pass.
   static constexpr int kBatchSize{
       selectAffineGradientBatchSize<ConservedVariableNumber * VolumeElementTrait::kDimension,
                                     VolumeElementTrait::kDimension, ViscousFluxType>(requiredScalars)};
