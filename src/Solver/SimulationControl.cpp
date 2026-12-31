@@ -139,6 +139,26 @@ consteval std::array<Real, getElementDimension<ElementType>()> getVolumeElementR
 }
 
 template <ElementEnum ElementType>
+consteval Real getVolumeElementReferenceVolume() {
+  using enum ElementEnum;
+  if constexpr (ElementType == Line) {
+    return 2.0_r;
+  } else if constexpr (ElementType == Triangle) {
+    return 0.5_r;
+  } else if constexpr (ElementType == Quadrangle) {
+    return 4.0_r;
+  } else if constexpr (ElementType == Tetrahedron) {
+    return 1.0_r / 6.0_r;
+  } else if constexpr (ElementType == Pyramid) {
+    return 4.0_r / 3.0_r;
+  } else if constexpr (ElementType == Hexahedron) {
+    return 8.0_r;
+  } else {
+    static_assert(false, "Unsupported volume ElementEnum.");
+  }
+}
+
+template <ElementEnum ElementType>
 consteval std::array<ElementEnum, getVolumeElementAdjacencyNumber<ElementType>()> getVolumeElementPerAdjacencyType() {
   using enum ElementEnum;
   if constexpr (ElementType == Line) {
@@ -1479,6 +1499,7 @@ struct VolumeElementTrait : ElementTrait<ElementType, PolynomialOrder>,
   static constexpr int kAdjacencyNumber{getVolumeElementAdjacencyNumber<ElementType>()};
   static constexpr std::array<Real, ElementTrait<ElementType, PolynomialOrder>::kDimension> kReferenceAxisLength{
       getVolumeElementReferenceAxisLength<ElementType>()};
+  static constexpr Real kReferenceVolume{getVolumeElementReferenceVolume<ElementType>()};
   static constexpr int kAllAdjacencyNodeNumber{getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()};
   static constexpr int kMaxAdjacencyNodeNumber{getVolumeElementMaxAdjacencyNodeNumber<ElementType, PolynomialOrder>()};
   static constexpr int kAllAdjacencyQuadratureNumber{

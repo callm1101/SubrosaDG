@@ -367,6 +367,22 @@ inline void multiplySharedByMatrixColumn(const SharedMatrix<Scalar, RowCount, In
   }
 }
 
+template <typename Scalar, int RowCount, int InnerCount, int MatrixRows, int ElementBlock, LayoutEnum Layout>
+[[gnu::always_inline]] inline void multiplySharedByMatrixRow(
+    const SharedMatrix<Scalar, RowCount, InnerCount, ElementBlock>& shared_matrix,
+    const MatrixView<const Scalar, MatrixRows, InnerCount, Layout> matrix, const Isize row_index,
+    StaticVector<Scalar, RowCount>& result) {
+  result.setZero();
+#pragma clang loop unroll(disable)
+  for (Isize inner_index = 0; inner_index < InnerCount; inner_index++) {
+    const Scalar weight = matrix(row_index, inner_index);
+#pragma unroll
+    for (Isize row = 0; row < RowCount; row++) {
+      result(row) += shared_matrix(row, inner_index) * weight;
+    }
+  }
+}
+
 template <typename ScalarType>
 struct UsmBuffer {
   using Scalar = ScalarType;

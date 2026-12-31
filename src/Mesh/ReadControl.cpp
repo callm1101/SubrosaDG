@@ -284,16 +284,6 @@ struct VolumeElementAffineGeometryData<VolumeElementTrait> {
   // Initial constant cofactor for rotating affine elements, sized by rotate_affine_number_.
   Eigen::Array<Eigen::Matrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>, Eigen::Dynamic, 1>
       affine_jacobian_cofactor_initial_;
-
-  [[nodiscard]] static inline AffineGeometryMetrics<VolumeElementTrait::kDimension> evaluateAffineGeometryMetrics(
-      const Eigen::Matrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kBasisFunctionNumber>&
-          gmsh_node_coordinate,
-      const Eigen::Matrix<double, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
-          basis_1d_double,
-      const Eigen::Matrix<double, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
-          gradient_basis_1d_double,
-      const Eigen::Vector<double, VolumeElementTrait::kQuadratureNumber1d>& quadrature_weight_1d_double,
-      bool compute_gcl_error = false, double variation_tolerance = 0.0);
 };
 
 #ifdef SUBROSA_DG_GPU
@@ -479,6 +469,12 @@ struct VolumeElementMesh : ElementMesh<VolumeElementTrait>,
       std::vector<std::size_t>& source_indices, std::span<const std::size_t> element_tags,
       std::span<const std::size_t> node_tags,
       const Eigen::Matrix<Real, VolumeElementTrait::kDimension, Eigen::Dynamic>& node_coordinate);
+
+  [[nodiscard]] inline AffineGeometryMetrics<VolumeElementTrait::kDimension> evaluateAffineGeometryMetrics(
+      const Eigen::Matrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kBasisFunctionNumber>&
+          gmsh_node_coordinate,
+      bool compute_gcl_error = false, double variation_tolerance = 0.0) const
+    requires SupportsAffineGeometry<VolumeElementTrait>;
 
   [[nodiscard]] inline std::vector<std::uint8_t> classifyAffineVolumeElements(
       std::span<const std::size_t> node_tags,

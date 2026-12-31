@@ -16,9 +16,11 @@
 #ifdef SUBROSA_DG_GPU
 #include <algorithm>
 #include <bit>
+#include <concepts>
 #include <cstddef>
 #include <sycl/sub_group.hpp>
 #include <sycl/sycl.hpp>
+#include <type_traits>
 
 #include "Cmake.cpp"
 #include "Utils/Concept.cpp"
@@ -104,6 +106,21 @@ struct ElementWorkItem {
 
   void barrier() const { sycl::group_barrier(this->item_.get_group()); }
 };
+
+template <typename SourceScalar, typename DestinationScalar, int SourceRows, int SharedRows, int ColCount,
+          int ElementBlock, int ThreadPerElement, LayoutEnum Layout>
+  requires std::same_as<std::remove_const_t<SourceScalar>, DestinationScalar>
+[[gnu::always_inline]] inline void loadMatrixToShared(
+    const ElementWorkItem<ElementBlock, ThreadPerElement>& work_item,
+    const MatrixView<SourceScalar, SourceRows, ColCount, Layout> source,
+    SharedMatrix<DestinationScalar, SharedRows, ColCount, ElementBlock>& destination, const Isize row_offset = 0) {
+  for (Isize col = work_item.local_thread_; col < ColCount; col += ThreadPerElement) {
+#pragma unroll
+    for (Isize row = 0; row < SharedRows; row++) {
+      destination(row, col) = source(row_offset + row, col);
+    }
+  }
+}
 
 template <int ElementBlock, int ThreadPerElement>
 struct ElementWorkGroup {

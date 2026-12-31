@@ -42,7 +42,11 @@ concept IsTensorProductElement =
     ElementTrait::kElementType == ElementEnum::Quadrangle || ElementTrait::kElementType == ElementEnum::Hexahedron;
 
 template <typename ElementTrait>
-concept SupportsAffineGeometry = IsTensorProductElement<ElementTrait>;
+concept IsSimplexElement =
+    ElementTrait::kElementType == ElementEnum::Triangle || ElementTrait::kElementType == ElementEnum::Tetrahedron;
+
+template <typename ElementTrait>
+concept SupportsAffineGeometry = IsTensorProductElement<ElementTrait> || IsSimplexElement<ElementTrait>;
 
 template <typename ElementTrait>
 concept UsesRecursiveWoodburyMassInverse =

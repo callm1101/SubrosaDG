@@ -664,9 +664,7 @@ inline std::vector<std::uint8_t> VolumeElementMesh<VolumeElementTrait>::classify
         element_nodes.col(j) = node_coordinate.col(node_tag - 1);
       }
       const AffineGeometryMetrics<VolumeElementTrait::kDimension> metrics =
-          VolumeElementMesh<VolumeElementTrait>::evaluateAffineGeometryMetrics(
-              element_nodes, this->basis_1d_double_, this->gradient_basis_1d_double_,
-              this->quadrature_weight_1d_double_, true, kAffineJacobianVariationTolerance);
+          this->evaluateAffineGeometryMetrics(element_nodes, true, kAffineJacobianVariationTolerance);
       const bool is_affine = (metrics.min_determinant_ > 0.0) &&
                              (metrics.jacobian_variation_ <= kAffineJacobianVariationTolerance) &&
                              (metrics.discrete_gcl_error_ <= kAffineGclTolerance);

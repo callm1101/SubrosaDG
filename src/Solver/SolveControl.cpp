@@ -334,27 +334,37 @@ struct VolumeElementSolverDevice : VolumeElementSolverDataDevice<VolumeElementTr
       [[maybe_unused]] const Device::Vector<Real, 3>& rotation_axis, /*const*/ Real rotation_angular_velocity,
       const Device::Matrix<Real, SimulationControl::kDimension, SimulationControl::kDimension>& rotation_matrix);
 
-  template <bool Accumulate, bool Negate, bool ScaleWeight = false, int QuadratureRows, int SliceQuadratureNumber,
+  template <int ElementBlock, int ThreadPerElement>
+  [[nodiscard]] [[gnu::always_inline]] static inline bool groupHasRotatingElement(
+      const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, ElementBucketRange bucket,
+      /*const*/ Isize static_number);
+
+  template <bool Accumulate, bool Negate, bool ScaleWeight = false, int QuadratureRows, int SharedColumns,
             int ElementBlock>
-  [[gnu::always_inline]] static inline void projectRawFluxToSliceQuadrature(
+  [[gnu::always_inline]] static inline void projectRawFluxToSharedQuadrature(
       const Device::StaticMatrix<Real, SimulationControl::kDimension, SimulationControl::kConservedVariableNumber>&
           raw_flux,
       Device::MatrixView<const Real, SimulationControl::kDimension, SimulationControl::kDimension> jacobian_matrix,
-      /*const*/ Isize slice_quadrature_index,
-      Device::SharedMatrix<Real, QuadratureRows, SliceQuadratureNumber, ElementBlock>& slice_quadrature,
-      /*const*/ Real quadrature_weight = 1.0_r)
-    requires IsTensorProductElement<VolumeElementTrait>;
+      /*const*/ Isize shared_column,
+      Device::SharedMatrix<Real, QuadratureRows, SharedColumns, ElementBlock>& shared_quadrature,
+      /*const*/ Real quadrature_weight = 1.0_r);
 
   template <bool IsAffine>
   inline void computeTensorVolumeElementQuadratureBucket(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
       [[maybe_unused]] const SourceTermDevice<SimulationControl>& source_term, ElementBucketRange bucket)
-    requires(IsTensorProductElement<VolumeElementTrait> && (!IsAffine || SupportsAffineGeometry<VolumeElementTrait>));
+    requires IsTensorProductElement<VolumeElementTrait>;
 
   inline void computeTensorVolumeElementQuadrature(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
       [[maybe_unused]] const SourceTermDevice<SimulationControl>& source_term)
     requires IsTensorProductElement<VolumeElementTrait>;
+
+  template <bool IsAffine>
+  inline void computeDenseVolumeElementQuadratureBucket(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
+      [[maybe_unused]] const SourceTermDevice<SimulationControl>& source_term, ElementBucketRange bucket)
+    requires(!IsTensorProductElement<VolumeElementTrait> && (!IsAffine || IsSimplexElement<VolumeElementTrait>));
 
   inline void computeDenseVolumeElementQuadrature(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
@@ -370,12 +380,11 @@ struct VolumeElementSolverDevice : VolumeElementSolverDataDevice<VolumeElementTr
           reference_gradient,
       Device::MatrixView<const Real, SimulationControl::kDimension, SimulationControl::kDimension>
           jacobian_transpose_inverse_multiply_determinant_and_weight,
-      StoreCallback&& store_weighted_gradient)
-    requires IsTensorProductElement<VolumeElementTrait>;
+      StoreCallback&& store_weighted_gradient);
 
   inline void computeAffineTensorVolumeElementGradientQuadrature(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
-    requires(IsTensorProductElement<VolumeElementTrait> && SupportsAffineGeometry<VolumeElementTrait>);
+    requires IsTensorProductElement<VolumeElementTrait>;
 
   inline void computeNonAffineTensorVolumeElementGradientQuadrature(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
@@ -384,6 +393,14 @@ struct VolumeElementSolverDevice : VolumeElementSolverDataDevice<VolumeElementTr
   inline void computeTensorVolumeElementGradientQuadrature(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh)
     requires IsTensorProductElement<VolumeElementTrait>;
+
+  inline void computeAffineSimplexVolumeElementGradientQuadrature(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
+    requires IsSimplexElement<VolumeElementTrait>;
+
+  inline void computeNonAffineDenseVolumeElementGradientQuadrature(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
+    requires(!IsTensorProductElement<VolumeElementTrait>);
 
   inline void computeDenseVolumeElementGradientQuadrature(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh)
@@ -422,10 +439,10 @@ struct VolumeElementSolverDevice : VolumeElementSolverDataDevice<VolumeElementTr
       Device::SharedMatrix<Real, BatchSize, SharedCols, ElementBlock>& shared_target);
 
   template <bool StoreResidual>
-  inline void updateAffineVolumeElementBasisFunctionCoefficient(
+  inline void updateAffineTensorVolumeElementBasisFunctionCoefficient(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
       const TimeIntegration<SimulationControl>& time_integration, /*const*/ int rk_step, ElementBucketRange bucket)
-    requires SupportsAffineGeometry<VolumeElementTrait>;
+    requires IsTensorProductElement<VolumeElementTrait>;
 
   template <bool StoreResidual>
   inline void updateRecursiveWoodburyVolumeElementBasisFunctionCoefficient(
@@ -433,11 +450,12 @@ struct VolumeElementSolverDevice : VolumeElementSolverDataDevice<VolumeElementTr
       const TimeIntegration<SimulationControl>& time_integration, /*const*/ int rk_step, ElementBucketRange bucket)
     requires UsesRecursiveWoodburyMassInverse<VolumeElementTrait>;
 
-  template <bool StoreResidual>
+  template <bool StoreResidual, bool IsAffine = false>
   inline void updateDenseVolumeElementBasisFunctionCoefficient(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
       const TimeIntegration<SimulationControl>& time_integration, /*const*/ int rk_step, ElementBucketRange bucket)
-    requires(!UsesRecursiveWoodburyMassInverse<VolumeElementTrait>);
+    requires(!UsesRecursiveWoodburyMassInverse<VolumeElementTrait> &&
+             (!IsAffine || IsSimplexElement<VolumeElementTrait>));
 
   inline void updateVolumeElementBasisFunctionCoefficient(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
@@ -469,13 +487,31 @@ struct VolumeElementSolverDevice : VolumeElementSolverDataDevice<VolumeElementTr
                         VolumeElementTrait::kBasisFunctionNumber>
           variable_gradient_basis_function_coefficient_array);
 
-  inline void updateAffineVolumeElementBR1Gradient(
-      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
-    requires SupportsAffineGeometry<VolumeElementTrait>;
+  template <Isize ComponentGroup, Isize TotalComponents, typename Body>
+  [[gnu::always_inline]] static inline void forEachValidSingleSlotComponent(/*const*/ Isize component_start,
+                                                                            Body&& body);
 
-  inline void updateAffineVolumeElementBR2Gradient(
+  template <int FaceNodeNumber, int BatchSize, int ElementBlock, int ThreadPerElement>
+  [[gnu::always_inline]] static inline void writeStagedFaceGradientToGlobal(
+      const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, ElementBucketRange bucket,
+      const sycl::local_accessor<Real, 1>& shared_buffer, /*const*/ Usize staging_offset, /*const*/ Isize face_index,
+      /*const*/ Isize component_base,
+      Device::FaceContiguousArrayView<Real, VolumeElementTrait,
+                                      SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+                                      FaceExtentEnum::Node>
+          variable_interface_gradient_basis_function_coefficient_array);
+
+  inline void updateAffineTensorVolumeElementBR1Gradient(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
-    requires SupportsAffineGeometry<VolumeElementTrait>;
+    requires IsTensorProductElement<VolumeElementTrait>;
+
+  inline void updateAffineTensorVolumeElementBR2Gradient(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
+    requires IsTensorProductElement<VolumeElementTrait>;
+
+  inline void updateAffineSimplexVolumeElementBR2Gradient(
+      const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
+    requires IsSimplexElement<VolumeElementTrait>;
 
   inline void assembleRecursiveWoodburyVolumeElementBR1GradientResidual(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
@@ -490,9 +526,11 @@ struct VolumeElementSolverDevice : VolumeElementSolverDataDevice<VolumeElementTr
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
     requires UsesRecursiveWoodburyMassInverse<VolumeElementTrait>;
 
+  template <bool IsAffine = false>
   inline void updateDenseVolumeElementBR1Gradient(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
-    requires(!UsesRecursiveWoodburyMassInverse<VolumeElementTrait>);
+    requires(!UsesRecursiveWoodburyMassInverse<VolumeElementTrait> &&
+             (!IsAffine || IsSimplexElement<VolumeElementTrait>));
 
   inline void updateDenseVolumeElementBR2Gradient(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, ElementBucketRange bucket)
@@ -501,11 +539,11 @@ struct VolumeElementSolverDevice : VolumeElementSolverDataDevice<VolumeElementTr
   inline void updateVolumeElementGradientBasisFunctionCoefficient(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh);
 
-  inline void computeAffineVolumeElementMeanAbsoluteResidual(
+  inline void computeAffineTensorVolumeElementMeanAbsoluteResidual(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
       Device::Array<Real, SimulationControl::kConservedVariableNumber>& residual_partial_buffer, Isize& partial_offset,
       ElementBucketRange bucket)
-    requires SupportsAffineGeometry<VolumeElementTrait>;
+    requires IsTensorProductElement<VolumeElementTrait>;
 
   inline void computeRecursiveWoodburyVolumeElementMeanAbsoluteResidual(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
@@ -513,11 +551,13 @@ struct VolumeElementSolverDevice : VolumeElementSolverDataDevice<VolumeElementTr
       ElementBucketRange bucket)
     requires UsesRecursiveWoodburyMassInverse<VolumeElementTrait>;
 
+  template <bool IsAffine = false>
   inline void computeDenseVolumeElementMeanAbsoluteResidual(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
       Device::Array<Real, SimulationControl::kConservedVariableNumber>& residual_partial_buffer, Isize& partial_offset,
       ElementBucketRange bucket)
-    requires(!UsesRecursiveWoodburyMassInverse<VolumeElementTrait>);
+    requires(!UsesRecursiveWoodburyMassInverse<VolumeElementTrait> &&
+             (!IsAffine || IsSimplexElement<VolumeElementTrait>));
 
   inline void computeVolumeElementMeanAbsoluteResidual(
       const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,

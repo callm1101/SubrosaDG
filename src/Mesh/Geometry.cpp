@@ -39,35 +39,63 @@
 namespace SubrosaDG {
 
 // Translation-invariant double-precision evaluation of Jacobian variation and discrete GCL residual for
-// affine-capable tensor-product elements via 1D sum-factorization.
+// affine-capable volume elements (1D sum-factorization for Quadrangle/Hexahedron, dense reference gradients for
+// Triangle/Tetrahedron).
 template <typename VolumeElementTrait>
-  requires SupportsAffineGeometry<VolumeElementTrait>
 inline AffineGeometryMetrics<VolumeElementTrait::kDimension>
-VolumeElementAffineGeometryData<VolumeElementTrait>::evaluateAffineGeometryMetrics(
+VolumeElementMesh<VolumeElementTrait>::evaluateAffineGeometryMetrics(
     const Eigen::Matrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kBasisFunctionNumber>&
         gmsh_node_coordinate,
-    const Eigen::Matrix<double, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
-        basis_1d_double,
-    const Eigen::Matrix<double, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>&
-        gradient_basis_1d_double,
-    const Eigen::Vector<double, VolumeElementTrait::kQuadratureNumber1d>& quadrature_weight_1d_double,
-    const bool compute_gcl_error, const double variation_tolerance) {
+    const bool compute_gcl_error, const double variation_tolerance) const
+  requires SupportsAffineGeometry<VolumeElementTrait>
+{
   const Eigen::Vector<double, VolumeElementTrait::kDimension> origin =
       gmsh_node_coordinate.col(0).template cast<double>();
   const Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kBasisFunctionNumber>
       shifted_gmsh_coordinate = gmsh_node_coordinate.template cast<double>().colwise() - origin;
-  std::array<Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kQuadratureNumber>,
-             VolumeElementTrait::kDimension>
-      jacobian_axis;
-  TensorOperator<VolumeElementTrait>::evaluateReferenceGradientFromGmsh(shifted_gmsh_coordinate, basis_1d_double,
-                                                                        gradient_basis_1d_double, jacobian_axis);
   Eigen::Array<Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>,
                VolumeElementTrait::kQuadratureNumber, 1>
       jacobian_list;
   Eigen::Array<Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>,
                VolumeElementTrait::kQuadratureNumber, 1>
       cofactor_list;
-  Eigen::Array<double, VolumeElementTrait::kQuadratureNumber, 1> weight_list;
+  Eigen::Vector<double, VolumeElementTrait::kQuadratureNumber> weight_list;
+  if constexpr (IsTensorProductElement<VolumeElementTrait>) {
+    std::array<Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kQuadratureNumber>,
+               VolumeElementTrait::kDimension>
+        jacobian_axis;
+    TensorOperator<VolumeElementTrait>::evaluateReferenceGradientFromGmsh(
+        shifted_gmsh_coordinate, this->basis_1d_double_, this->gradient_basis_1d_double_, jacobian_axis);
+    for (Isize quadrature_index = 0; quadrature_index < VolumeElementTrait::kQuadratureNumber; quadrature_index++) {
+      for (Isize reference_axis = 0; reference_axis < VolumeElementTrait::kDimension; reference_axis++) {
+        jacobian_list(quadrature_index).col(reference_axis) =
+            jacobian_axis[static_cast<Usize>(reference_axis)].col(quadrature_index);
+      }
+      const Isize quadrature_i = quadrature_index % VolumeElementTrait::kQuadratureNumber1d;
+      const Isize quadrature_j =
+          (quadrature_index / VolumeElementTrait::kQuadratureNumber1d) % VolumeElementTrait::kQuadratureNumber1d;
+      double quadrature_weight =
+          this->quadrature_weight_1d_double_(quadrature_i) * this->quadrature_weight_1d_double_(quadrature_j);
+      if constexpr (VolumeElementTrait::kDimension == 3) {
+        const Isize quadrature_k =
+            quadrature_index / (VolumeElementTrait::kQuadratureNumber1d * VolumeElementTrait::kQuadratureNumber1d);
+        quadrature_weight *= this->quadrature_weight_1d_double_(quadrature_k);
+      }
+      weight_list(quadrature_index) = quadrature_weight;
+    }
+  } else if constexpr (IsSimplexElement<VolumeElementTrait>) {
+    for (Isize quadrature_index = 0; quadrature_index < VolumeElementTrait::kQuadratureNumber; quadrature_index++) {
+      jacobian_list(quadrature_index).noalias() =
+          shifted_gmsh_coordinate * this->nodal_gradient_basis_function_double_(
+                                            Eigen::seqN(quadrature_index, Eigen::fix<VolumeElementTrait::kDimension>,
+                                                        Eigen::fix<VolumeElementTrait::kQuadratureNumber>),
+                                            Eigen::placeholders::all)
+                                        .transpose();
+    }
+    weight_list = this->quadrature_weight_double_;
+  } else {
+    static_assert(false, "Unsupported affine-capable volume element.");
+  }
   Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> jacobian_sum =
       Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>::Zero();
   Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> weighted_cofactor_sum =
@@ -76,16 +104,10 @@ VolumeElementAffineGeometryData<VolumeElementTrait>::evaluateAffineGeometryMetri
   double weight_sum = 0.0;
   double min_determinant = std::numeric_limits<double>::max();
   for (Isize quadrature_index = 0; quadrature_index < VolumeElementTrait::kQuadratureNumber; quadrature_index++) {
-    Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> jacobian;
-    for (Isize reference_axis = 0; reference_axis < VolumeElementTrait::kDimension; reference_axis++) {
-      jacobian.col(reference_axis) = jacobian_axis[static_cast<Usize>(reference_axis)].col(quadrature_index);
-    }
+    const Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>& jacobian =
+        jacobian_list(quadrature_index);
     Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> cofactor;
     double determinant = 0.0;
-    const Isize quadrature_i = quadrature_index % VolumeElementTrait::kQuadratureNumber1d;
-    const Isize quadrature_j =
-        (quadrature_index / VolumeElementTrait::kQuadratureNumber1d) % VolumeElementTrait::kQuadratureNumber1d;
-    double quadrature_weight = quadrature_weight_1d_double(quadrature_i) * quadrature_weight_1d_double(quadrature_j);
     if constexpr (VolumeElementTrait::kDimension == 2) {
       determinant = jacobian(0, 0) * jacobian(1, 1) - jacobian(0, 1) * jacobian(1, 0);
       cofactor(0, 0) = jacobian(1, 1);
@@ -93,26 +115,22 @@ VolumeElementAffineGeometryData<VolumeElementTrait>::evaluateAffineGeometryMetri
       cofactor(1, 0) = -jacobian(0, 1);
       cofactor(1, 1) = jacobian(0, 0);
     } else if constexpr (VolumeElementTrait::kDimension == 3) {
-      const Isize quadrature_k =
-          quadrature_index / (VolumeElementTrait::kQuadratureNumber1d * VolumeElementTrait::kQuadratureNumber1d);
-      quadrature_weight *= quadrature_weight_1d_double(quadrature_k);
       cofactor.col(0) = jacobian.col(1).cross(jacobian.col(2));
       cofactor.col(1) = jacobian.col(2).cross(jacobian.col(0));
       cofactor.col(2) = jacobian.col(0).cross(jacobian.col(1));
       determinant = cofactor.col(0).dot(jacobian.col(0));
     }
-    jacobian_list(quadrature_index) = jacobian;
+    const double quadrature_weight = weight_list(quadrature_index);
     cofactor_list(quadrature_index) = cofactor;
-    weight_list(quadrature_index) = quadrature_weight;
     jacobian_sum += jacobian;
     weighted_cofactor_sum += quadrature_weight * cofactor;
     weighted_determinant_sum += quadrature_weight * determinant;
     weight_sum += quadrature_weight;
     min_determinant = std::min(min_determinant, determinant);
   }
-  AffineGeometryMetrics<VolumeElementTrait::kDimension> metrics;
   const Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> jacobian_mean =
       jacobian_sum / static_cast<double>(VolumeElementTrait::kQuadratureNumber);
+  AffineGeometryMetrics<VolumeElementTrait::kDimension> metrics;
   metrics.mean_cofactor_ = weighted_cofactor_sum / weight_sum;
   metrics.mean_determinant_ = weighted_determinant_sum / weight_sum;
   metrics.min_determinant_ = min_determinant;
@@ -123,20 +141,35 @@ VolumeElementAffineGeometryData<VolumeElementTrait>::evaluateAffineGeometryMetri
   const double jacobian_norm = jacobian_mean.norm();
   metrics.jacobian_variation_ = (jacobian_norm > 0.0) ? (max_jacobian_diff / jacobian_norm) : 1.0;
   if (compute_gcl_error && metrics.min_determinant_ > 0.0 && metrics.jacobian_variation_ <= variation_tolerance) {
-    std::array<Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kQuadratureNumber>,
-               VolumeElementTrait::kDimension>
-        weighted_cofactor_error;
-    for (Isize quadrature_index = 0; quadrature_index < VolumeElementTrait::kQuadratureNumber; quadrature_index++) {
-      const Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> cofactor_diff =
-          weight_list(quadrature_index) * (cofactor_list(quadrature_index) - metrics.mean_cofactor_);
-      for (Isize reference_axis = 0; reference_axis < VolumeElementTrait::kDimension; reference_axis++) {
-        weighted_cofactor_error[static_cast<Usize>(reference_axis)].col(quadrature_index) =
-            cofactor_diff.col(reference_axis);
-      }
-    }
     Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kBasisFunctionNumber> gcl_residual;
-    TensorOperator<VolumeElementTrait>::projectFluxToTensor(weighted_cofactor_error, basis_1d_double,
-                                                            gradient_basis_1d_double, gcl_residual);
+    if constexpr (IsTensorProductElement<VolumeElementTrait>) {
+      std::array<Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kQuadratureNumber>,
+                 VolumeElementTrait::kDimension>
+          weighted_cofactor_error;
+      for (Isize quadrature_index = 0; quadrature_index < VolumeElementTrait::kQuadratureNumber; quadrature_index++) {
+        const Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> cofactor_diff =
+            weight_list(quadrature_index) * (cofactor_list(quadrature_index) - metrics.mean_cofactor_);
+        for (Isize reference_axis = 0; reference_axis < VolumeElementTrait::kDimension; reference_axis++) {
+          weighted_cofactor_error[static_cast<Usize>(reference_axis)].col(quadrature_index) =
+              cofactor_diff.col(reference_axis);
+        }
+      }
+      TensorOperator<VolumeElementTrait>::projectFluxToTensor(weighted_cofactor_error, this->basis_1d_double_,
+                                                              this->gradient_basis_1d_double_, gcl_residual);
+    } else if constexpr (IsSimplexElement<VolumeElementTrait>) {
+      Eigen::Matrix<double, VolumeElementTrait::kDimension,
+                    VolumeElementTrait::kDimension * VolumeElementTrait::kQuadratureNumber>
+          weighted_cofactor_error;
+      for (Isize quadrature_index = 0; quadrature_index < VolumeElementTrait::kQuadratureNumber; quadrature_index++) {
+        const Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> cofactor_diff =
+            weight_list(quadrature_index) * (cofactor_list(quadrature_index) - metrics.mean_cofactor_);
+        for (Isize reference_axis = 0; reference_axis < VolumeElementTrait::kDimension; reference_axis++) {
+          weighted_cofactor_error.col(reference_axis * VolumeElementTrait::kQuadratureNumber + quadrature_index) =
+              cofactor_diff.col(reference_axis);
+        }
+      }
+      gcl_residual.noalias() = weighted_cofactor_error * this->nodal_gradient_basis_function_double_;
+    }
     const double cofactor_norm = metrics.mean_cofactor_.norm();
     metrics.discrete_gcl_error_ = (cofactor_norm > 0.0) ? (gcl_residual.cwiseAbs().maxCoeff() / cofactor_norm) : 1.0;
   }
@@ -162,9 +195,7 @@ inline void VolumeElementMesh<VolumeElementTrait>::computeVolumeElementJacobian(
       if constexpr (SupportsAffineGeometry<VolumeElementTrait>) {
         if (this->isAffineElement(i)) {
           const AffineGeometryMetrics<VolumeElementTrait::kDimension> metrics =
-              VolumeElementMesh<VolumeElementTrait>::evaluateAffineGeometryMetrics(
-                  this->node_coordinate_(i), this->basis_1d_double_, this->gradient_basis_1d_double_,
-                  this->quadrature_weight_1d_double_, false);
+              this->evaluateAffineGeometryMetrics(this->node_coordinate_(i), false);
           const Isize affine_index = this->getAffineIndex(i);
           this->affine_jacobian_cofactor_(affine_index) = metrics.mean_cofactor_.template cast<Real>();
           this->affine_jacobian_determinant_(affine_index) = static_cast<Real>(metrics.mean_determinant_);

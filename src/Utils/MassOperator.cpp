@@ -45,6 +45,31 @@ namespace SubrosaDG {
   return (high * (high + 1)) / 2 + low;
 }
 
+template <int Size>
+inline void symmetrizeMatrix(Eigen::Matrix<double, Size, Size>& matrix) {
+  for (Isize row = 0; row < Size; row++) {
+    for (Isize col = row + 1; col < Size; col++) {
+      const double symmetric_value = 0.5 * (matrix(row, col) + matrix(col, row));
+      matrix(row, col) = symmetric_value;
+      matrix(col, row) = symmetric_value;
+    }
+  }
+}
+
+template <int Size>
+[[nodiscard]] inline bool invertSymmetricPositiveDefinite(const Eigen::Matrix<double, Size, Size>& matrix,
+                                                          Eigen::Matrix<double, Size, Size>& inverse) {
+  Eigen::Matrix<double, Size, Size> symmetric = matrix;
+  symmetrizeMatrix<Size>(symmetric);
+  const Eigen::LLT<Eigen::Matrix<double, Size, Size>> llt(symmetric);
+  if (llt.info() != Eigen::Success) [[unlikely]] {
+    return false;
+  }
+  inverse.noalias() = llt.solve(Eigen::Matrix<double, Size, Size>::Identity());
+  symmetrizeMatrix<Size>(inverse);
+  return true;
+}
+
 // Packed lower-triangular Recursive Woodbury layout:
 //   2D Quadrangle (single-layer): n blocks of P_j [tau(n)] + 1 block of D [tau(n)].
 //   3D Hexahedron (two-layer): n^2 blocks of P_{kj} [tau(n)] + n blocks of D_k [tau(n)] + 1 block of S_3 [tau(n^2)].
@@ -113,19 +138,6 @@ struct RecursiveWoodburyLayout {
 template <typename VolumeElementTrait>
   requires IsTensorProductElement<VolumeElementTrait>
 struct MassOperatorBase {
-  template <int Size>
-  [[nodiscard]] static bool invertSymmetricPositiveDefinite(const Eigen::Matrix<double, Size, Size>& matrix,
-                                                            Eigen::Matrix<double, Size, Size>& inverse) {
-    const Eigen::Matrix<double, Size, Size> symmetric = 0.5 * (matrix + matrix.transpose());
-    const Eigen::LLT<Eigen::Matrix<double, Size, Size>> llt(symmetric);
-    if (llt.info() != Eigen::Success) [[unlikely]] {
-      return false;
-    }
-    inverse.noalias() = llt.solve(Eigen::Matrix<double, Size, Size>::Identity());
-    inverse = 0.5 * (inverse + inverse.transpose());
-    return true;
-  }
-
   template <int Size, typename OutputScalar, int TotalScalars>
   static void packSymmetricBlock(const Eigen::Matrix<double, Size, Size>& block,
                                  Eigen::Vector<OutputScalar, TotalScalars>& packed, const Isize base_offset) {
@@ -159,7 +171,7 @@ struct MassOperatorBase {
       Eigen::Vector<double, VolumeElementTrait::kNodeNumber1d>& extra_interpolation_weight,
       Eigen::Matrix<double, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d>& transform_1d) {
     mass_matrix_1d = basis_1d.transpose() * weights_1d.asDiagonal() * basis_1d;
-    mass_matrix_1d = 0.5 * (mass_matrix_1d + mass_matrix_1d.transpose());
+    symmetrizeMatrix<VolumeElementTrait::kNodeNumber1d>(mass_matrix_1d);
     [[maybe_unused]] const bool mass_inverse_succeeded =
         invertSymmetricPositiveDefinite<VolumeElementTrait::kNodeNumber1d>(mass_matrix_1d, mass_matrix_inverse_1d);
     assert(mass_inverse_succeeded);
@@ -337,10 +349,107 @@ struct MassOperatorBase {
   }
 };
 
-// Pure-algebra Host mass operator (P1-P2 inherit affine/1D operators; P3-P5 add Recursive Woodbury operators).
+// Pure-algebra Host mass and reference-stiffness operators (specialized for tensor-product, Recursive Woodbury,
+// and simplex volume elements).
+template <typename VolumeElementTrait>
+struct MassOperator;
+
 template <typename VolumeElementTrait>
   requires IsTensorProductElement<VolumeElementTrait>
-struct MassOperator : MassOperatorBase<VolumeElementTrait> {};
+struct MassOperator<VolumeElementTrait> : MassOperatorBase<VolumeElementTrait> {};
+
+template <typename VolumeElementTrait>
+  requires IsSimplexElement<VolumeElementTrait>
+struct MassOperator<VolumeElementTrait> {
+  static void computeReferenceSimplexOperators(
+      const Eigen::Matrix<double, VolumeElementTrait::kQuadratureNumber, VolumeElementTrait::kBasisFunctionNumber>&
+          nodal_basis_function_double,
+      const Eigen::Matrix<double, VolumeElementTrait::kDimension * VolumeElementTrait::kQuadratureNumber,
+                          VolumeElementTrait::kBasisFunctionNumber>& nodal_gradient_basis_function_double,
+      const Eigen::Vector<double, VolumeElementTrait::kQuadratureNumber>& quadrature_weight_double,
+      Eigen::Matrix<double, VolumeElementTrait::kBasisFunctionNumber, VolumeElementTrait::kBasisFunctionNumber>&
+          reference_mass_matrix_inverse,
+      Eigen::Matrix<double, VolumeElementTrait::kBasisFunctionNumber,
+                    VolumeElementTrait::kDimension * VolumeElementTrait::kBasisFunctionNumber>&
+          reference_stiffness_matrix) {
+    const Eigen::Matrix<double, VolumeElementTrait::kBasisFunctionNumber, VolumeElementTrait::kBasisFunctionNumber>
+        mass_matrix = nodal_basis_function_double.transpose() * quadrature_weight_double.asDiagonal() *
+                      nodal_basis_function_double;
+    [[maybe_unused]] const bool mass_inverse_succeeded =
+        invertSymmetricPositiveDefinite<VolumeElementTrait::kBasisFunctionNumber>(mass_matrix,
+                                                                                  reference_mass_matrix_inverse);
+    assert(mass_inverse_succeeded);
+    for (Isize reference_axis = 0; reference_axis < VolumeElementTrait::kDimension; reference_axis++) {
+      reference_stiffness_matrix
+          .template middleCols<VolumeElementTrait::kBasisFunctionNumber>(reference_axis *
+                                                                         VolumeElementTrait::kBasisFunctionNumber)
+          .noalias() = nodal_basis_function_double.transpose() * quadrature_weight_double.asDiagonal() *
+                       nodal_gradient_basis_function_double.template middleRows<VolumeElementTrait::kQuadratureNumber>(
+                           reference_axis * VolumeElementTrait::kQuadratureNumber);
+    }
+  }
+
+  template <int Rows>
+  static void applyAffineMassInverse(
+      const Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& rhs,
+      const Eigen::Matrix<Real, VolumeElementTrait::kBasisFunctionNumber, VolumeElementTrait::kBasisFunctionNumber>&
+          reference_mass_matrix_inverse,
+      const Real inverse_jacobian_determinant,
+      Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& solution) {
+    solution.noalias() = (rhs * reference_mass_matrix_inverse) * inverse_jacobian_determinant;
+  }
+
+  template <int Rows>
+  static void applyAffineFaceOperator(
+      const Isize face_index,
+      const Eigen::Matrix<Real, Rows, VolumeElementTrait::kMaxAdjacencyNodeNumber>& face_projection,
+      const Eigen::Matrix<Real, VolumeElementTrait::kBasisFunctionNumber, VolumeElementTrait::kBasisFunctionNumber>&
+          reference_mass_matrix_inverse,
+      const Real inverse_jacobian_determinant,
+      Eigen::Matrix<Real, Rows, VolumeElementTrait::kMaxAdjacencyNodeNumber>& face_lift) {
+    static_assert(VolumeElementTrait::kAllAdjacencyNodeNumber ==
+                      VolumeElementTrait::kAdjacencyNumber * VolumeElementTrait::kMaxAdjacencyNodeNumber,
+                  "Simplex applyAffineFaceOperator requires uniform face node counts across all faces.");
+    const Eigen::Map<const Eigen::Vector<Isize, VolumeElementTrait::kMaxAdjacencyNodeNumber>> node_index(
+        VolumeElementTrait::kPerAdjacencyNodeIndex.data() +
+        VolumeElementTrait::kAdjacencyNodeSequence[static_cast<Usize>(face_index)]);
+    face_lift.noalias() =
+        (face_projection * reference_mass_matrix_inverse(node_index, node_index)) * inverse_jacobian_determinant;
+  }
+
+  // Exact strong-form volume gradient residual for affine simplices pulling constant C_E outside reference stiffness
+  // contractions (zero quadrature loop).
+  template <int Rows>
+  static void applyAffineVolumeGradient(
+      const Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& conserved_variable,
+      const Eigen::Matrix<Real, VolumeElementTrait::kBasisFunctionNumber,
+                          VolumeElementTrait::kDimension * VolumeElementTrait::kBasisFunctionNumber>&
+          reference_stiffness_matrix,
+      const Eigen::Matrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>&
+          affine_jacobian_cofactor,
+      Eigen::Matrix<Real, Rows * VolumeElementTrait::kDimension, VolumeElementTrait::kBasisFunctionNumber>&
+          volume_gradient_residual) {
+    std::array<Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>, VolumeElementTrait::kDimension>
+        reference_residual;
+    for (Isize reference_axis = 0; reference_axis < VolumeElementTrait::kDimension; reference_axis++) {
+      reference_residual[static_cast<Usize>(reference_axis)].noalias() =
+          conserved_variable * reference_stiffness_matrix
+                                   .template middleCols<VolumeElementTrait::kBasisFunctionNumber>(
+                                       reference_axis * VolumeElementTrait::kBasisFunctionNumber)
+                                   .transpose();
+    }
+    for (Isize component = 0; component < Rows; component++) {
+      for (Isize direction = 0; direction < VolumeElementTrait::kDimension; direction++) {
+        volume_gradient_residual.row(component * VolumeElementTrait::kDimension + direction).setZero();
+        for (Isize reference_axis = 0; reference_axis < VolumeElementTrait::kDimension; reference_axis++) {
+          volume_gradient_residual.row(component * VolumeElementTrait::kDimension + direction).noalias() +=
+              affine_jacobian_cofactor(direction, reference_axis) *
+              reference_residual[static_cast<Usize>(reference_axis)].row(component);
+        }
+      }
+    }
+  }
+};
 
 template <typename VolumeElementTrait>
   requires UsesRecursiveWoodburyMassInverse<VolumeElementTrait>
@@ -369,8 +478,7 @@ struct MassOperator<VolumeElementTrait> : MassOperatorBase<VolumeElementTrait> {
             jacobian_determinant_multiply_weight.template segment<VolumeElementTrait::kQuadratureNumber1d>(line_offset)
                 .asDiagonal() *
             basis_1d;
-        return Base::template invertSymmetricPositiveDefinite<VolumeElementTrait::kNodeNumber1d>(line_mass,
-                                                                                                 line_inverse);
+        return invertSymmetricPositiveDefinite<VolumeElementTrait::kNodeNumber1d>(line_mass, line_inverse);
       };
       Matrix1d schur_matrix;
       if (!invert_line(Layout::kExtraQuadratureIndex, schur_matrix)) {
@@ -385,8 +493,7 @@ struct MassOperator<VolumeElementTrait> : MassOperatorBase<VolumeElementTrait> {
         r_blocks[static_cast<Usize>(node_j)] = scale_j * line_inverse;
         schur_matrix += r_blocks[static_cast<Usize>(node_j)];
       }
-      return Base::template invertSymmetricPositiveDefinite<VolumeElementTrait::kNodeNumber1d>(schur_matrix,
-                                                                                               schur_block);
+      return invertSymmetricPositiveDefinite<VolumeElementTrait::kNodeNumber1d>(schur_matrix, schur_block);
     };
     if constexpr (VolumeElementTrait::kDimension == 2) {
       std::array<Matrix1d, VolumeElementTrait::kNodeNumber1d> p_blocks;
@@ -444,7 +551,7 @@ struct MassOperator<VolumeElementTrait> : MassOperatorBase<VolumeElementTrait> {
         }
       }
       Eigen::Matrix<double, Layout::kPlaneNodeNumber, Layout::kPlaneNodeNumber> s3;
-      if (!Base::template invertSymmetricPositiveDefinite<Layout::kPlaneNodeNumber>(s3_matrix, s3)) {
+      if (!invertSymmetricPositiveDefinite<Layout::kPlaneNodeNumber>(s3_matrix, s3)) {
         return false;
       }
       Base::template packSymmetricBlock<Layout::kPlaneNodeNumber>(s3, packed_base, Layout::offsetS3());
@@ -588,7 +695,7 @@ struct MassOperator<VolumeElementTrait> : MassOperatorBase<VolumeElementTrait> {
           face_operator(row, col) = face_solution(row, col_tensor);
         }
       }
-      face_operator = 0.5 * (face_operator + face_operator.transpose());
+      symmetrizeMatrix<Layout::kFaceNodeNumber>(face_operator);
       Base::template packSymmetricBlock<Layout::kFaceNodeNumber>(face_operator, packed_face_operators,
                                                                  Layout::offsetFaceOperator(face));
     }
@@ -611,9 +718,54 @@ struct MassOperator<VolumeElementTrait> : MassOperatorBase<VolumeElementTrait> {
 
 #ifdef SUBROSA_DG_GPU
 
+template <Isize Rows, Isize ElementBlock, Isize MaxTile>
+[[nodiscard]] consteval Isize selectDenseQuadratureTile() {
+  for (Isize tile = MaxTile; tile >= 1; tile /= 2) {
+    const Usize bytes = static_cast<Usize>(Rows * tile * ElementBlock) * sizeof(Real);
+    if (bytes <= Device::kTensorSharedMemoryBudget) {
+      return tile;
+    }
+  }
+  return 1;
+}
+
+template <int TotalRows, int Dimension, ViscousFluxEnum ViscousFluxType, typename RequiredScalarsFn>
+[[nodiscard]] consteval int selectAffineGradientBatchSize(RequiredScalarsFn required_scalars) {
+  if constexpr (ViscousFluxType == ViscousFluxEnum::BR2) {
+    constexpr Usize kHalfBudget{Device::kTensorSharedMemoryBudget / 2};
+    for (int batch = TotalRows; batch >= Dimension; batch--) {
+      if (TotalRows % batch == 0 && required_scalars(batch, true) * sizeof(Real) <= kHalfBudget) {
+        return batch;
+      }
+    }
+  }
+  for (int batch = TotalRows; batch >= 1; batch--) {
+    if (TotalRows % batch == 0 && required_scalars(batch, true) * sizeof(Real) <= Device::kTensorSharedMemoryBudget) {
+      return batch;
+    }
+  }
+  for (int batch = TotalRows; batch >= 1; batch--) {
+    if (TotalRows % batch == 0 && required_scalars(batch, false) * sizeof(Real) <= Device::kTensorSharedMemoryBudget) {
+      return batch;
+    }
+  }
+  return 1;
+}
+
+template <Isize TotalComponents, Isize FaceNodeNumber, Isize ThreadPerElement>
+[[nodiscard]] consteval Isize selectSingleSlotComponentGroup() {
+  for (Isize group = 1; group <= TotalComponents; group++) {
+    const Isize group_count = (TotalComponents + group - 1) / group;
+    if (group_count * FaceNodeNumber <= ThreadPerElement) {
+      return group;
+    }
+  }
+  return TotalComponents;
+}
+
 template <typename VolumeElementTrait, int ConservedVariableNumber>
   requires IsTensorProductElement<VolumeElementTrait>
-struct AffineMassUpdatePlan {
+struct AffineTensorMassUpdatePlan {
   using WorkGroup = Device::VolumeWorkGroup<VolumeElementTrait::kBasisFunctionNumber, ConservedVariableNumber>;
   using SharedMassInverse1d =
       Device::SharedDenseMatrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d>;
@@ -641,14 +793,14 @@ struct AffineMassUpdatePlan {
   static constexpr Usize kSharedBufferBytes{kSharedBufferSize * sizeof(Real)};
 
   static_assert(kSharedBufferBytes <= Device::kTensorSharedMemoryBudget,
-                makeStaticAssertMessage("AffineMassUpdatePlan shared memory (", kSharedBufferBytes,
+                makeStaticAssertMessage("AffineTensorMassUpdatePlan shared memory (", kSharedBufferBytes,
                                         " bytes) exceeds kTensorSharedMemoryBudget (",
                                         Device::kTensorSharedMemoryBudget, " bytes)."));
 };
 
 template <typename VolumeElementTrait, int ConservedVariableNumber>
   requires IsTensorProductElement<VolumeElementTrait>
-struct AffineVolumeGradientPlan {
+struct AffineTensorVolumeGradientPlan {
   using WorkGroup = Device::VolumeWorkGroup<VolumeElementTrait::kBasisFunctionNumber, ConservedVariableNumber>;
   using SharedOperator1d =
       Device::SharedDenseMatrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d>;
@@ -665,7 +817,7 @@ struct AffineVolumeGradientPlan {
   static constexpr Usize kSharedBufferBytes{kSharedBufferSize * sizeof(Real)};
 
   static_assert(kSharedBufferBytes <= Device::kTensorSharedMemoryBudget,
-                makeStaticAssertMessage("AffineVolumeGradientPlan shared memory (", kSharedBufferBytes,
+                makeStaticAssertMessage("AffineTensorVolumeGradientPlan shared memory (", kSharedBufferBytes,
                                         " bytes) exceeds kTensorSharedMemoryBudget (",
                                         Device::kTensorSharedMemoryBudget, " bytes)."));
 };
@@ -676,7 +828,7 @@ struct AffineVolumeGradientPlan {
 template <typename VolumeElementTrait, int ConservedVariableNumber, ViscousFluxEnum ViscousFluxType>
   requires(IsTensorProductElement<VolumeElementTrait> &&
            (ViscousFluxType == ViscousFluxEnum::BR1 || ViscousFluxType == ViscousFluxEnum::BR2))
-struct AffineGradientPlan {
+struct AffineTensorGradientPlan {
   using WorkGroup = Device::GradientWorkGroup<VolumeElementTrait::kBasisFunctionNumber>;
   using SharedMassInverse1d =
       Device::SharedDenseMatrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d>;
@@ -684,7 +836,7 @@ struct AffineGradientPlan {
                                                (ConservedVariableNumber + VolumeElementTrait::kDimension) *
                                                    VolumeElementTrait::kMaxAdjacencyQuadratureNumber>;
 
-  [[nodiscard]] static consteval Usize requiredScalars(const int batch_size, const bool stage_face) {
+  [[nodiscard]] static constexpr Usize requiredScalars(const int batch_size, const bool stage_face) {
     const Usize batch_scalars =
         static_cast<Usize>(batch_size * VolumeElementTrait::kBasisFunctionNumber * WorkGroup::kElementBlock);
     const Usize face_scalars =
@@ -703,29 +855,9 @@ struct AffineGradientPlan {
   // For three-buffer BR2, prefer a batch fitting within half the shared-memory budget (allowing >= 2 blocks/SM)
   // without collapsing below kDimension components per pass; BR1 keeps the largest divisor fitting the full budget so
   // single-pass rank-1 face factoring is preserved.
-  static constexpr int kBatchSize = []() consteval -> int {
-    constexpr int kTotalRows{ConservedVariableNumber * VolumeElementTrait::kDimension};
-    if constexpr (ViscousFluxType == ViscousFluxEnum::BR2) {
-      constexpr Usize kHalfBudget{Device::kTensorSharedMemoryBudget / 2};
-      for (int batch = kTotalRows; batch >= VolumeElementTrait::kDimension; batch--) {
-        if (kTotalRows % batch == 0 && requiredScalars(batch, true) * sizeof(Real) <= kHalfBudget) {
-          return batch;
-        }
-      }
-    }
-    for (int batch = kTotalRows; batch >= 1; batch--) {
-      if (kTotalRows % batch == 0 && requiredScalars(batch, true) * sizeof(Real) <= Device::kTensorSharedMemoryBudget) {
-        return batch;
-      }
-    }
-    for (int batch = kTotalRows; batch >= 1; batch--) {
-      if (kTotalRows % batch == 0 &&
-          requiredScalars(batch, false) * sizeof(Real) <= Device::kTensorSharedMemoryBudget) {
-        return batch;
-      }
-    }
-    return 1;
-  }();
+  static constexpr int kBatchSize{
+      selectAffineGradientBatchSize<ConservedVariableNumber * VolumeElementTrait::kDimension,
+                                    VolumeElementTrait::kDimension, ViscousFluxType>(requiredScalars)};
   static constexpr bool kStageFace{
       (VolumeElementTrait::kMaxAdjacencyQuadratureNumber > 1) &&
       (requiredScalars(kBatchSize, true) * sizeof(Real) <= Device::kTensorSharedMemoryBudget)};
@@ -756,11 +888,11 @@ struct AffineGradientPlan {
 
   static_assert(ViscousFluxType != ViscousFluxEnum::BR2 ||
                     2 * SharedFaceProjection::kBufferSize <= SharedBatch::kBufferSize,
-                "AffineGradientPlan requires buffer_b to fit both face projection and face contraction scratch.");
+                "AffineTensorGradientPlan requires buffer_b to fit both face projection and face contraction scratch.");
   static_assert(kSharedBufferSize == requiredScalars(kBatchSize, kStageFace),
-                "AffineGradientPlan offset layout must match requiredScalars.");
+                "AffineTensorGradientPlan offset layout must match requiredScalars.");
   static_assert(kSharedBufferBytes <= Device::kTensorSharedMemoryBudget,
-                makeStaticAssertMessage("AffineGradientPlan shared memory (", kSharedBufferBytes,
+                makeStaticAssertMessage("AffineTensorGradientPlan shared memory (", kSharedBufferBytes,
                                         " bytes) exceeds kTensorSharedMemoryBudget (",
                                         Device::kTensorSharedMemoryBudget, " bytes)."));
 };
@@ -804,20 +936,12 @@ struct RecursiveWoodburyBR2LiftPlan {
       Device::getGradientThreadPerElement<VolumeElementTrait::kBasisFunctionNumber>()};
   using WorkGroup = Device::ElementWorkGroup<kElementBlock, kThreadPerElement>;
   static constexpr Isize kNodesPerThread{WorkGroup::getColumnsPerThread(VolumeElementTrait::kBasisFunctionNumber)};
-  static constexpr Isize kComponentGroup = []() consteval -> Isize {
-    for (Isize group = 1; group <= ConservedVariableNumber * VolumeElementTrait::kDimension; group++) {
-      const Isize group_count = (ConservedVariableNumber * VolumeElementTrait::kDimension + group - 1) / group;
-      if (group_count * Layout::kFaceNodeNumber <= kThreadPerElement) {
-        return group;
-      }
-    }
-    return ConservedVariableNumber * VolumeElementTrait::kDimension;
-  }();
+  static constexpr Isize kComponentGroup{
+      selectSingleSlotComponentGroup<ConservedVariableNumber * VolumeElementTrait::kDimension, Layout::kFaceNodeNumber,
+                                     kThreadPerElement>()};
   static constexpr Isize kComponentGroupCount{
       (ConservedVariableNumber * VolumeElementTrait::kDimension + kComponentGroup - 1) / kComponentGroup};
   static constexpr Isize kLiftTaskCount{kComponentGroupCount * Layout::kFaceNodeNumber};
-  static constexpr bool kExactComponentDivision{(kComponentGroup * kComponentGroupCount) ==
-                                                ConservedVariableNumber * VolumeElementTrait::kDimension};
   static constexpr Isize kFaceScalars{ConservedVariableNumber * VolumeElementTrait::kDimension *
                                       Layout::kFaceNodeNumber};
   using SharedFaceProjection = Device::SharedMatrix<Real, ConservedVariableNumber * VolumeElementTrait::kDimension,
@@ -897,6 +1021,193 @@ struct DenseBR2GradientPlan {
                 makeStaticAssertMessage("DenseBR2GradientPlan shared memory (", kSharedBufferBytes,
                                         " bytes) exceeds kDeviceMaxSharedMemoryBytes (", kDeviceMaxSharedMemoryBytes,
                                         " bytes)."));
+};
+
+// Compile-time single-buffer SMEM plan for non-tensor-product volume quadrature (Line/Triangle/Tetrahedron/Pyramid).
+// Stages conserved variables, gradients, and rotating mesh velocity in shared memory whenever budget permits so
+// multi-tile quadrature loops eliminate repeated global L1/L2 traffic.
+template <typename VolumeElementTrait, int ConservedVariableNumber, bool HasGradient, bool HasSourceTerm,
+          bool IsAffine = false>
+  requires(!IsTensorProductElement<VolumeElementTrait> && (!IsAffine || IsSimplexElement<VolumeElementTrait>))
+struct DenseVolumeQuadraturePlan {
+  using WorkGroup = Device::VolumeWorkGroup<VolumeElementTrait::kBasisFunctionNumber>;
+  static constexpr Isize kColumnsPerThread{WorkGroup::getColumnsPerThread(VolumeElementTrait::kBasisFunctionNumber)};
+  static constexpr Isize kSharedFluxRows{ConservedVariableNumber * VolumeElementTrait::kDimension};
+  static constexpr Isize kSharedTotalRows{HasSourceTerm ? (kSharedFluxRows + ConservedVariableNumber)
+                                                        : kSharedFluxRows};
+  static constexpr Isize kQuadratureTile{
+      selectDenseQuadratureTile<kSharedTotalRows, WorkGroup::kElementBlock, WorkGroup::kThreadPerElement>()};
+  using SharedFlux = Device::SharedMatrix<Real, kSharedTotalRows, kQuadratureTile, WorkGroup::kElementBlock>;
+  using SharedWeight = Device::SharedDenseMatrix<Real, IsAffine ? VolumeElementTrait::kQuadratureNumber : 1, 1>;
+  using SharedConservedVariable =
+      Device::SharedMatrix<Real, ConservedVariableNumber, VolumeElementTrait::kBasisFunctionNumber,
+                           WorkGroup::kElementBlock>;
+  using SharedGradientVariable =
+      Device::SharedMatrix<Real, HasGradient ? (ConservedVariableNumber * VolumeElementTrait::kDimension) : 1,
+                           VolumeElementTrait::kBasisFunctionNumber, WorkGroup::kElementBlock>;
+  using SharedRotationVelocity = Device::SharedMatrix<Real, VolumeElementTrait::kDimension,
+                                                      VolumeElementTrait::kAllNodeNumber, WorkGroup::kElementBlock>;
+  static constexpr Usize kFluxOffset{0};
+  static constexpr Usize kWeightOffset{SharedFlux::kBufferSize};
+  static constexpr bool kStageWeight{
+      IsAffine && ((kWeightOffset + SharedWeight::kBufferSize) * sizeof(Real) <= Device::kTensorSharedMemoryBudget)};
+  static constexpr Usize kWeightSize{kStageWeight ? SharedWeight::kBufferSize : Usize{0}};
+  static constexpr Usize kConservedOffset{kWeightOffset + kWeightSize};
+  static constexpr bool kStageConservedVariable{
+      (kConservedOffset + SharedConservedVariable::kBufferSize) * sizeof(Real) <= Device::kTensorSharedMemoryBudget};
+  static constexpr Usize kConservedSize{kStageConservedVariable ? SharedConservedVariable::kBufferSize : Usize{0}};
+  static constexpr Usize kGradientOffset{kConservedOffset + kConservedSize};
+  static constexpr bool kStageGradientVariable{
+      HasGradient &&
+      ((kGradientOffset + SharedGradientVariable::kBufferSize) * sizeof(Real) <= Device::kTensorSharedMemoryBudget)};
+  static constexpr Usize kGradientSize{kStageGradientVariable ? SharedGradientVariable::kBufferSize : Usize{0}};
+  static constexpr Usize kRotationOffset{kGradientOffset + kGradientSize};
+  static constexpr bool kStageRotationVelocity{(kRotationOffset + SharedRotationVelocity::kBufferSize) * sizeof(Real) <=
+                                               Device::kTensorSharedMemoryBudget};
+  static constexpr Usize kRotationSize{kStageRotationVelocity ? SharedRotationVelocity::kBufferSize : Usize{0}};
+  static constexpr Usize kSharedBufferSize{kRotationOffset + kRotationSize};
+  static constexpr Usize kSharedBufferBytes{kSharedBufferSize * sizeof(Real)};
+
+  static_assert(kSharedBufferBytes <= Device::kTensorSharedMemoryBudget,
+                makeStaticAssertMessage("DenseVolumeQuadraturePlan shared memory (", kSharedBufferBytes,
+                                        " bytes) exceeds kTensorSharedMemoryBudget (",
+                                        Device::kTensorSharedMemoryBudget, " bytes)."));
+};
+
+// Compile-time single-buffer SMEM plan for non-affine dense volume gradient quadrature.
+template <typename VolumeElementTrait, int ConservedVariableNumber>
+  requires(!IsTensorProductElement<VolumeElementTrait>)
+struct DenseVolumeGradientPlan {
+  using WorkGroup = Device::VolumeWorkGroup<VolumeElementTrait::kBasisFunctionNumber>;
+  static constexpr Isize kColumnsPerThread{WorkGroup::getColumnsPerThread(VolumeElementTrait::kBasisFunctionNumber)};
+  static constexpr Isize kQuadratureTile{
+      selectDenseQuadratureTile<ConservedVariableNumber * VolumeElementTrait::kDimension, WorkGroup::kElementBlock,
+                                WorkGroup::kThreadPerElement>()};
+  using SharedWeightedGradient = Device::SharedMatrix<Real, ConservedVariableNumber * VolumeElementTrait::kDimension,
+                                                      kQuadratureTile, WorkGroup::kElementBlock>;
+  using SharedConservedVariable =
+      Device::SharedMatrix<Real, ConservedVariableNumber, VolumeElementTrait::kBasisFunctionNumber,
+                           WorkGroup::kElementBlock>;
+  static constexpr Usize kWeightedGradientOffset{0};
+  static constexpr Usize kConservedOffset{SharedWeightedGradient::kBufferSize};
+  static constexpr bool kStageConservedVariable{
+      (kConservedOffset + SharedConservedVariable::kBufferSize) * sizeof(Real) <= Device::kTensorSharedMemoryBudget};
+  static constexpr Usize kSharedBufferSize{kConservedOffset +
+                                           (kStageConservedVariable ? SharedConservedVariable::kBufferSize : Usize{0})};
+  static constexpr Usize kSharedBufferBytes{kSharedBufferSize * sizeof(Real)};
+
+  static_assert(kSharedBufferBytes <= Device::kTensorSharedMemoryBudget,
+                makeStaticAssertMessage("DenseVolumeGradientPlan shared memory (", kSharedBufferBytes,
+                                        " bytes) exceeds kTensorSharedMemoryBudget (",
+                                        Device::kTensorSharedMemoryBudget, " bytes)."));
+};
+
+// Compile-time single-buffer SMEM plan for affine simplex direct reference-stiffness volume gradient residual.
+template <typename VolumeElementTrait, int ConservedVariableNumber>
+  requires IsSimplexElement<VolumeElementTrait>
+struct AffineSimplexVolumeGradientPlan {
+  using WorkGroup = Device::VolumeWorkGroup<VolumeElementTrait::kBasisFunctionNumber>;
+  using SharedConservedVariable =
+      Device::SharedMatrix<Real, ConservedVariableNumber, VolumeElementTrait::kBasisFunctionNumber,
+                           WorkGroup::kElementBlock>;
+  static constexpr Usize kConservedOffset{0};
+  static constexpr Usize kSharedBufferSize{SharedConservedVariable::kBufferSize};
+  static constexpr Usize kSharedBufferBytes{kSharedBufferSize * sizeof(Real)};
+
+  static_assert(kSharedBufferBytes <= Device::kTensorSharedMemoryBudget,
+                makeStaticAssertMessage("AffineSimplexVolumeGradientPlan shared memory (", kSharedBufferBytes,
+                                        " bytes) exceeds kTensorSharedMemoryBudget (",
+                                        Device::kTensorSharedMemoryBudget, " bytes)."));
+};
+
+// Compile-time single-buffer SMEM plan for dense-mass and affine-simplex basis updates.
+template <typename VolumeElementTrait, int ConservedVariableNumber>
+  requires(!UsesRecursiveWoodburyMassInverse<VolumeElementTrait>)
+struct DenseMassUpdatePlan {
+  using WorkGroup = Device::VolumeWorkGroup<VolumeElementTrait::kBasisFunctionNumber, ConservedVariableNumber>;
+  using SharedResidual = Device::SharedMatrix<Real, ConservedVariableNumber, VolumeElementTrait::kBasisFunctionNumber,
+                                              WorkGroup::kElementBlock>;
+  using SharedFace =
+      Device::SharedFaceStaging<Real, WorkGroup::kElementBlock,
+                                ConservedVariableNumber * VolumeElementTrait::kMaxAdjacencyQuadratureNumber>;
+  static constexpr Usize kResidualOffset{0};
+  static constexpr Usize kFaceOffset{SharedResidual::kBufferSize};
+  static constexpr bool kStageFace{
+      (VolumeElementTrait::kMaxAdjacencyQuadratureNumber > 1) &&
+      ((kFaceOffset + SharedFace::kBufferSize) * sizeof(Real) <= Device::kTensorSharedMemoryBudget)};
+  static constexpr Usize kSharedBufferSize{kFaceOffset + (kStageFace ? SharedFace::kBufferSize : Usize{0})};
+  static constexpr Usize kSharedBufferBytes{kSharedBufferSize * sizeof(Real)};
+
+  static_assert(kSharedBufferBytes <= Device::kTensorSharedMemoryBudget,
+                makeStaticAssertMessage("DenseMassUpdatePlan shared memory (", kSharedBufferBytes,
+                                        " bytes) exceeds kTensorSharedMemoryBudget (",
+                                        Device::kTensorSharedMemoryBudget, " bytes)."));
+};
+
+// Compile-time single-buffer SMEM plan for affine simplex BR1/BR2 gradient reconstruction using shared M_ref^{-1} and
+// decoupled BR2 face lifting with coalesced G_face writeback.
+template <typename VolumeElementTrait, int ConservedVariableNumber, ViscousFluxEnum ViscousFluxType>
+  requires(IsSimplexElement<VolumeElementTrait> &&
+           (ViscousFluxType == ViscousFluxEnum::BR1 || ViscousFluxType == ViscousFluxEnum::BR2))
+struct AffineSimplexGradientPlan {
+  using WorkGroup = Device::GradientWorkGroup<VolumeElementTrait::kBasisFunctionNumber>;
+  using SharedFace = Device::SharedFaceStaging<Real, WorkGroup::kElementBlock,
+                                               (ConservedVariableNumber + VolumeElementTrait::kDimension) *
+                                                   VolumeElementTrait::kMaxAdjacencyQuadratureNumber>;
+
+  static_assert(VolumeElementTrait::kAllAdjacencyNodeNumber ==
+                    VolumeElementTrait::kAdjacencyNumber * VolumeElementTrait::kMaxAdjacencyNodeNumber,
+                "AffineSimplexGradientPlan requires uniform face node counts across all simplex faces.");
+
+  [[nodiscard]] static constexpr Usize requiredScalars(const int batch_size, const bool stage_face) {
+    const Usize batch_scalars =
+        static_cast<Usize>(batch_size * VolumeElementTrait::kBasisFunctionNumber * WorkGroup::kElementBlock);
+    const Usize face_scalars =
+        (stage_face && VolumeElementTrait::kMaxAdjacencyQuadratureNumber > 1) ? SharedFace::kBufferSize : Usize{0};
+    if constexpr (ViscousFluxType == ViscousFluxEnum::BR2) {
+      const Usize face_projection_scalars =
+          static_cast<Usize>(batch_size * VolumeElementTrait::kMaxAdjacencyNodeNumber * WorkGroup::kElementBlock);
+      return 2 * batch_scalars + face_projection_scalars + face_scalars;
+    } else {
+      return batch_scalars + face_scalars;
+    }
+  }
+
+  static constexpr int kBatchSize{
+      selectAffineGradientBatchSize<ConservedVariableNumber * VolumeElementTrait::kDimension,
+                                    VolumeElementTrait::kDimension, ViscousFluxType>(requiredScalars)};
+  static constexpr bool kStageFace{
+      (VolumeElementTrait::kMaxAdjacencyQuadratureNumber > 1) &&
+      (requiredScalars(kBatchSize, true) * sizeof(Real) <= Device::kTensorSharedMemoryBudget)};
+  using SharedBatch =
+      Device::SharedMatrix<Real, kBatchSize, VolumeElementTrait::kBasisFunctionNumber, WorkGroup::kElementBlock>;
+  using SharedResidual = SharedBatch;
+  using SharedFaceProjection =
+      Device::SharedMatrix<Real, kBatchSize, VolumeElementTrait::kMaxAdjacencyNodeNumber, WorkGroup::kElementBlock>;
+  static constexpr Isize kComponentGroup{
+      selectSingleSlotComponentGroup<kBatchSize, VolumeElementTrait::kMaxAdjacencyNodeNumber,
+                                     WorkGroup::kThreadPerElement>()};
+  static constexpr Isize kComponentGroupCount{(kBatchSize + kComponentGroup - 1) / kComponentGroup};
+  static constexpr Isize kLiftTaskCount{kComponentGroupCount * VolumeElementTrait::kMaxAdjacencyNodeNumber};
+  static constexpr Isize kBatchFaceScalars{kBatchSize * VolumeElementTrait::kMaxAdjacencyNodeNumber};
+  static constexpr Usize kResidualOffset{0};
+  static constexpr Usize kBaseOffset{SharedBatch::kBufferSize};
+  static constexpr Usize kFaceProjectionOffset{
+      (ViscousFluxType == ViscousFluxEnum::BR2) ? (kBaseOffset + SharedBatch::kBufferSize) : kBaseOffset};
+  static constexpr Usize kFaceOffset{(ViscousFluxType == ViscousFluxEnum::BR2)
+                                         ? (kFaceProjectionOffset + SharedFaceProjection::kBufferSize)
+                                         : SharedBatch::kBufferSize};
+  static constexpr Usize kSharedBufferSize{kFaceOffset + (kStageFace ? SharedFace::kBufferSize : Usize{0})};
+  static constexpr Usize kSharedBufferBytes{kSharedBufferSize * sizeof(Real)};
+
+  static_assert(ViscousFluxType != ViscousFluxEnum::BR2 || kLiftTaskCount <= WorkGroup::kThreadPerElement,
+                "AffineSimplexGradientPlan requires single-slot lift mapping (kLiftTaskCount <= kThreadPerElement).");
+  static_assert(kSharedBufferSize == requiredScalars(kBatchSize, kStageFace),
+                "AffineSimplexGradientPlan offset layout must match requiredScalars.");
+  static_assert(kSharedBufferBytes <= Device::kTensorSharedMemoryBudget,
+                makeStaticAssertMessage("AffineSimplexGradientPlan shared memory (", kSharedBufferBytes,
+                                        " bytes) exceeds kTensorSharedMemoryBudget (",
+                                        Device::kTensorSharedMemoryBudget, " bytes)."));
 };
 
 // Per-order register/SMEM caching policy for Recursive Woodbury device solvers:
@@ -1214,7 +1525,7 @@ struct TensorResidualScratchLayout {
 
 template <typename VolumeElementTrait, int ConservedVariableNumber>
   requires IsTensorProductElement<VolumeElementTrait>
-struct AffineResidualPlan {
+struct AffineTensorResidualPlan {
   using WorkGroup = Device::VolumeWorkGroup<VolumeElementTrait::kBasisFunctionNumber, ConservedVariableNumber>;
   using Scratch = TensorResidualScratchLayout<VolumeElementTrait, WorkGroup::kElementBlock, WorkGroup::kWorkGroupSize>;
   using SharedMassInverse1d =
@@ -1236,7 +1547,29 @@ struct AffineResidualPlan {
   static constexpr Usize kSharedBufferBytes{kSharedBufferSize * sizeof(Real)};
 
   static_assert(kSharedBufferBytes <= Device::kTensorSharedMemoryBudget,
-                makeStaticAssertMessage("AffineResidualPlan shared memory (", kSharedBufferBytes,
+                makeStaticAssertMessage("AffineTensorResidualPlan shared memory (", kSharedBufferBytes,
+                                        " bytes) exceeds kTensorSharedMemoryBudget (",
+                                        Device::kTensorSharedMemoryBudget, " bytes)."));
+};
+
+// Compile-time single-buffer SMEM plan for non-tensor-product mean-absolute-residual evaluation.
+template <typename VolumeElementTrait, int ConservedVariableNumber, bool IsAffine = false>
+  requires(!IsTensorProductElement<VolumeElementTrait> && (!IsAffine || IsSimplexElement<VolumeElementTrait>))
+struct DenseResidualPlan {
+  using WorkGroup = Device::VolumeWorkGroup<VolumeElementTrait::kBasisFunctionNumber, ConservedVariableNumber>;
+  static constexpr Isize kColumnsPerThread{WorkGroup::getColumnsPerThread(VolumeElementTrait::kBasisFunctionNumber)};
+  static constexpr int kReductionRows{IsAffine ? ConservedVariableNumber : (ConservedVariableNumber + 1)};
+  using SharedDerivative = Device::SharedMatrix<Real, ConservedVariableNumber, VolumeElementTrait::kBasisFunctionNumber,
+                                                WorkGroup::kElementBlock>;
+  using SharedReduction =
+      Device::SharedMatrix<Real, kReductionRows, WorkGroup::kThreadPerElement, WorkGroup::kElementBlock>;
+  static constexpr Usize kSharedBufferSize{std::max(SharedDerivative::kBufferSize, SharedReduction::kBufferSize)};
+  static constexpr Usize kSharedBufferBytes{kSharedBufferSize * sizeof(Real)};
+
+  static_assert(WorkGroup::kElementBlock == Device::kAoSoABlockSize,
+                "DenseResidualPlan assumes WorkGroup::kElementBlock == kAoSoABlockSize.");
+  static_assert(kSharedBufferBytes <= Device::kTensorSharedMemoryBudget,
+                makeStaticAssertMessage("DenseResidualPlan shared memory (", kSharedBufferBytes,
                                         " bytes) exceeds kTensorSharedMemoryBudget (",
                                         Device::kTensorSharedMemoryBudget, " bytes)."));
 };
@@ -1683,7 +2016,7 @@ struct MassOperatorDeviceBase {
       const Device::ArrayView<Real, ConservedVariableNumber * VolumeElementTrait::kDimension,
                               VolumeElementTrait::kBasisFunctionNumber>
           variable_volume_gradient_residual_array) {
-    using Plan = AffineVolumeGradientPlan<VolumeElementTrait, ConservedVariableNumber>;
+    using Plan = AffineTensorVolumeGradientPlan<VolumeElementTrait, ConservedVariableNumber>;
     using SharedComponent = Device::SharedMatrix<Real, 1, VolumeElementTrait::kBasisFunctionNumber, ElementBlock>;
     SharedComponent shared_a{shared_buffer, work_item.local_element_, Plan::kBufferAOffset};
     SharedComponent shared_b{shared_buffer, work_item.local_element_, Plan::kBufferBOffset};
@@ -1987,10 +2320,113 @@ struct MassOperatorDeviceBase {
   }
 };
 
-// Device pure-algebra mass operator (P1-P2 inherit base primitives; P3-P5 add Recursive Woodbury solvers).
+// Device pure-algebra mass and reference-stiffness operators (specialized for tensor-product, Recursive Woodbury,
+// and simplex volume elements).
+template <typename VolumeElementTrait>
+struct MassOperatorDevice;
+
 template <typename VolumeElementTrait>
   requires IsTensorProductElement<VolumeElementTrait>
-struct MassOperatorDevice : MassOperatorDeviceBase<VolumeElementTrait> {};
+struct MassOperatorDevice<VolumeElementTrait> : MassOperatorDeviceBase<VolumeElementTrait> {};
+
+template <typename VolumeElementTrait>
+  requires IsSimplexElement<VolumeElementTrait>
+struct MassOperatorDevice<VolumeElementTrait> {
+  // Multiply shared_matrix by column basis_index of symmetric dense matrix reference_mass_matrix_inverse.
+  // Indexing (basis_index, inner_index) exploits symmetry so warp lanes with adjacent basis_index read stride-1 from
+  // column-major dense storage.
+  template <int BatchRows, int ElementBlock>
+  [[gnu::always_inline]] static void multiplySharedBySymmetricDenseColumn(
+      const Device::SharedMatrix<Real, BatchRows, VolumeElementTrait::kBasisFunctionNumber, ElementBlock>&
+          shared_matrix,
+      const Device::DenseMatrixView<const Real, VolumeElementTrait::kBasisFunctionNumber,
+                                    VolumeElementTrait::kBasisFunctionNumber>
+          symmetric_dense_matrix,
+      const Isize basis_index, Device::StaticVector<Real, BatchRows>& result) {
+    result.setZero();
+#pragma clang loop unroll_count(4)
+    for (Isize inner_index = 0; inner_index < VolumeElementTrait::kBasisFunctionNumber; inner_index++) {
+      const Real matrix_value = symmetric_dense_matrix(basis_index, inner_index);
+#pragma unroll
+      for (Isize row = 0; row < BatchRows; row++) {
+        result(row) += shared_matrix(row, inner_index) * matrix_value;
+      }
+    }
+  }
+
+  // Apply direct affine simplex volume gradient residual using reference stiffness matrices K(i, r * N_p + j) and
+  // constant cofactor C_E (zero quadrature loop, stride-1 coalesced reads along basis_index).
+  template <int ConservedVariableNumber, int ElementBlock, int ThreadPerElement>
+  [[gnu::always_inline]] static void applyAffineVolumeGradientInShared(
+      const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const ElementBucketRange bucket,
+      const sycl::local_accessor<Real, 1>& shared_buffer,
+      const Device::DenseMatrixView<const Real, VolumeElementTrait::kBasisFunctionNumber,
+                                    VolumeElementTrait::kDimension * VolumeElementTrait::kBasisFunctionNumber>
+          reference_stiffness_matrix,
+      const Device::ArrayView<const Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>
+          affine_jacobian_cofactor_array,
+      const Device::ArrayView<const Real, ConservedVariableNumber, VolumeElementTrait::kBasisFunctionNumber>
+          variable_basis_function_coefficient_array,
+      const Device::ArrayView<Real, ConservedVariableNumber * VolumeElementTrait::kDimension,
+                              VolumeElementTrait::kBasisFunctionNumber>
+          variable_volume_gradient_residual_array) {
+    using Plan = AffineSimplexVolumeGradientPlan<VolumeElementTrait, ConservedVariableNumber>;
+    typename Plan::SharedConservedVariable shared_conserved_variable{shared_buffer, work_item.local_element_,
+                                                                     Plan::kConservedOffset};
+    if (work_item.isValid()) {
+      Device::loadMatrixToShared(work_item, variable_basis_function_coefficient_array.view(work_item.element_index_),
+                                 shared_conserved_variable);
+    }
+    work_item.barrier();
+    if (work_item.isValid()) {
+      const Device::MatrixView<const Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension>
+          affine_cofactor_view = affine_jacobian_cofactor_array.view(work_item.bucketIndex(bucket));
+      Device::StaticMatrix<Real, VolumeElementTrait::kDimension, VolumeElementTrait::kDimension> affine_cofactor;
+#pragma unroll
+      for (Isize reference_axis = 0; reference_axis < VolumeElementTrait::kDimension; reference_axis++) {
+#pragma unroll
+        for (Isize direction = 0; direction < VolumeElementTrait::kDimension; direction++) {
+          affine_cofactor(direction, reference_axis) = affine_cofactor_view(direction, reference_axis);
+        }
+      }
+      const Device::MatrixView<Real, ConservedVariableNumber * VolumeElementTrait::kDimension,
+                               VolumeElementTrait::kBasisFunctionNumber>
+          volume_gradient_residual = variable_volume_gradient_residual_array.view(work_item.element_index_);
+      for (Isize basis_index = work_item.local_thread_; basis_index < VolumeElementTrait::kBasisFunctionNumber;
+           basis_index += ThreadPerElement) {
+        Device::StaticMatrix<Real, ConservedVariableNumber, VolumeElementTrait::kDimension> reference_residual;
+        reference_residual.setZero();
+#pragma unroll
+        for (Isize reference_axis = 0; reference_axis < VolumeElementTrait::kDimension; reference_axis++) {
+          const Isize axis_column_offset = reference_axis * VolumeElementTrait::kBasisFunctionNumber;
+#pragma clang loop unroll_count(4)
+          for (Isize input_node = 0; input_node < VolumeElementTrait::kBasisFunctionNumber; input_node++) {
+            const Real stiffness_value = reference_stiffness_matrix(basis_index, axis_column_offset + input_node);
+#pragma unroll
+            for (Isize component = 0; component < ConservedVariableNumber; component++) {
+              reference_residual(component, reference_axis) +=
+                  shared_conserved_variable(component, input_node) * stiffness_value;
+            }
+          }
+        }
+#pragma unroll
+        for (Isize component = 0; component < ConservedVariableNumber; component++) {
+#pragma unroll
+          for (Isize direction = 0; direction < VolumeElementTrait::kDimension; direction++) {
+            Real physical_residual = 0.0_r;
+#pragma unroll
+            for (Isize reference_axis = 0; reference_axis < VolumeElementTrait::kDimension; reference_axis++) {
+              physical_residual +=
+                  affine_cofactor(direction, reference_axis) * reference_residual(component, reference_axis);
+            }
+            volume_gradient_residual(component * VolumeElementTrait::kDimension + direction, basis_index) =
+                physical_residual;
+          }
+        }
+      }
+    }
+  }
+};
 
 template <typename VolumeElementTrait>
   requires UsesRecursiveWoodburyMassInverse<VolumeElementTrait>

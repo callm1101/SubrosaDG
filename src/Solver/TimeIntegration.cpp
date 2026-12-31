@@ -366,10 +366,19 @@ inline void VolumeElementSolver<VolumeElementTrait, SimulationControl>::applyVol
     Eigen::Matrix<Real, Rows, VolumeElementTrait::kBasisFunctionNumber>& solution) {
   if constexpr (SupportsAffineGeometry<VolumeElementTrait>) {
     if (volume_element_mesh.isAffineElement(element_index)) {
-      MassOperator<VolumeElementTrait>::applyAffineMassInverseFromGmsh(
-          rhs, volume_element_mesh.mass_matrix_inverse_1d_,
-          volume_element_mesh.affine_inverse_jacobian_determinant_(volume_element_mesh.getAffineIndex(element_index)),
-          solution);
+      if constexpr (IsTensorProductElement<VolumeElementTrait>) {
+        MassOperator<VolumeElementTrait>::applyAffineMassInverseFromGmsh(
+            rhs, volume_element_mesh.mass_matrix_inverse_1d_,
+            volume_element_mesh.affine_inverse_jacobian_determinant_(volume_element_mesh.getAffineIndex(element_index)),
+            solution);
+      } else if constexpr (IsSimplexElement<VolumeElementTrait>) {
+        MassOperator<VolumeElementTrait>::applyAffineMassInverse(
+            rhs, volume_element_mesh.reference_mass_matrix_inverse_,
+            volume_element_mesh.affine_inverse_jacobian_determinant_(volume_element_mesh.getAffineIndex(element_index)),
+            solution);
+      } else {
+        static_assert(false, "Unsupported affine-capable volume element.");
+      }
       return;
     }
   }
@@ -494,13 +503,13 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::subtractAdjace
 
 template <typename VolumeElementTrait, typename SimulationControl>
 template <bool StoreResidual>
-inline void
-VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::updateAffineVolumeElementBasisFunctionCoefficient(
-    const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
-    const TimeIntegration<SimulationControl>& time_integration, const int rk_step, const ElementBucketRange bucket)
-  requires SupportsAffineGeometry<VolumeElementTrait>
+inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::
+    updateAffineTensorVolumeElementBasisFunctionCoefficient(
+        const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
+        const TimeIntegration<SimulationControl>& time_integration, const int rk_step, const ElementBucketRange bucket)
+  requires IsTensorProductElement<VolumeElementTrait>
 {
-  using Plan = AffineMassUpdatePlan<VolumeElementTrait, SimulationControl::kConservedVariableNumber>;
+  using Plan = AffineTensorMassUpdatePlan<VolumeElementTrait, SimulationControl::kConservedVariableNumber>;
   using WorkGroup = Plan::WorkGroup;
   using SharedMassInverse1d = Plan::SharedMassInverse1d;
   using SharedBatch = Plan::SharedBatch;
@@ -869,31 +878,34 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::
 }
 
 template <typename VolumeElementTrait, typename SimulationControl>
-template <bool StoreResidual>
+template <bool StoreResidual, bool IsAffine>
 inline void
 VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::updateDenseVolumeElementBasisFunctionCoefficient(
     const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
     const TimeIntegration<SimulationControl>& time_integration, const int rk_step, const ElementBucketRange bucket)
-  requires(!UsesRecursiveWoodburyMassInverse<VolumeElementTrait>)
+  requires(!UsesRecursiveWoodburyMassInverse<VolumeElementTrait> && (!IsAffine || IsSimplexElement<VolumeElementTrait>))
 {
-  using WorkGroup =
-      Device::VolumeWorkGroup<VolumeElementTrait::kBasisFunctionNumber, SimulationControl::kConservedVariableNumber>;
-  using SharedResidual = Device::SharedMatrix<Real, SimulationControl::kConservedVariableNumber,
-                                              VolumeElementTrait::kBasisFunctionNumber, WorkGroup::kElementBlock>;
-  using SharedFace = Device::SharedFaceStaging<Real, WorkGroup::kElementBlock,
-                                               SimulationControl::kConservedVariableNumber *
-                                                   VolumeElementTrait::kMaxAdjacencyQuadratureNumber>;
-  constexpr bool kStageFace = Device::canStageFaceInShared<SharedResidual::kBufferBytes, SharedFace::kBufferBytes,
-                                                           VolumeElementTrait::kMaxAdjacencyQuadratureNumber>();
+  using Plan = DenseMassUpdatePlan<VolumeElementTrait, SimulationControl::kConservedVariableNumber>;
+  using WorkGroup = Plan::WorkGroup;
+  using SharedResidual = Plan::SharedResidual;
+  using SharedFace = Plan::SharedFace;
   const Real coeff_last = TimeIntegration<SimulationControl>::kStepCoefficients[static_cast<Usize>(rk_step)][0];
   const Real coeff_current = TimeIntegration<SimulationControl>::kStepCoefficients[static_cast<Usize>(rk_step)][1];
-  const Real coeff_rhs = TimeIntegration<SimulationControl>::kStepCoefficients[static_cast<Usize>(rk_step)][2];
-  const Real delta_time = time_integration.delta_time_;
+  const Real coeff_rhs_dt = TimeIntegration<SimulationControl>::kStepCoefficients[static_cast<Usize>(rk_step)][2] *
+                            time_integration.delta_time_;
   const Device::DenseVectorView<const Real, VolumeElementTrait::kAllAdjacencyBasisValueNumber>
       nodal_adjacency_basis_function = volume_element_mesh.nodal_adjacency_basis_function_.view();
-  const Device::ArrayView<const Real, VolumeElementTrait::kBasisFunctionNumber,
-                          VolumeElementTrait::kBasisFunctionNumber>
-      local_mass_matrix_inverse_array = volume_element_mesh.local_mass_matrix_inverse_.view();
+  [[maybe_unused]] Device::DenseMatrixView<const Real, VolumeElementTrait::kBasisFunctionNumber,
+                                           VolumeElementTrait::kBasisFunctionNumber> reference_mass_matrix_inverse;
+  [[maybe_unused]] Device::ArrayView<const Real> affine_inverse_jacobian_determinant_array;
+  [[maybe_unused]] Device::ArrayView<const Real, VolumeElementTrait::kBasisFunctionNumber,
+                                     VolumeElementTrait::kBasisFunctionNumber> local_mass_matrix_inverse_array;
+  if constexpr (IsAffine) {
+    reference_mass_matrix_inverse = volume_element_mesh.reference_mass_matrix_inverse_.view();
+    affine_inverse_jacobian_determinant_array = volume_element_mesh.affine_inverse_jacobian_determinant_.view();
+  } else {
+    local_mass_matrix_inverse_array = volume_element_mesh.local_mass_matrix_inverse_.view();
+  }
   const Device::ArrayView<Real, SimulationControl::kConservedVariableNumber, VolumeElementTrait::kBasisFunctionNumber>
       variable_residual_array = this->variable_residual_.view();
   const Device::FaceContiguousArrayView<const Real, VolumeElementTrait, SimulationControl::kConservedVariableNumber>
@@ -904,29 +916,27 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::updateDenseVol
                           VolumeElementTrait::kBasisFunctionNumber>
       variable_basis_function_coefficient_last_array = this->variable_basis_function_coefficient_last_.view();
   queue.submit([&](sycl::handler& cgh) -> void {
-    sycl::local_accessor<Real, 1> shared_residual_buffer{sycl::range<1>{SharedResidual::kBufferSize}, cgh};
-    sycl::local_accessor<Real, 1> shared_face_buffer{sycl::range<1>{kStageFace ? SharedFace::kBufferSize : Usize{1}},
-                                                     cgh};
-    cgh.parallel_for(WorkGroup::getNdRange(bucket.count_), [=](sycl::nd_item<1> index) -> void {
+    sycl::local_accessor<Real, 1> shared_buffer{sycl::range<1>{Plan::kSharedBufferSize}, cgh};
+    cgh.parallel_for(WorkGroup::getNdRange(bucket.count_), [=] [[gnu::always_inline]] (sycl::nd_item<1> index) -> void {
       const typename WorkGroup::WorkItem work_item{index, bucket};
-      SharedResidual shared_residual{shared_residual_buffer, work_item.local_element_};
-      const SharedFace shared_face{shared_face_buffer};
+      SharedResidual shared_residual{shared_buffer, work_item.local_element_, Plan::kResidualOffset};
+      [[maybe_unused]] const SharedFace shared_face{shared_buffer, Plan::kStageFace ? Plan::kFaceOffset : Usize{0}};
       if (work_item.isValid()) {
-        const Device::MatrixView<const Real, SimulationControl::kConservedVariableNumber,
-                                 VolumeElementTrait::kBasisFunctionNumber>
-            variable_residual = variable_residual_array.view(work_item.element_index_);
-        for (Isize basis_index = work_item.local_thread_; basis_index < VolumeElementTrait::kBasisFunctionNumber;
-             basis_index += WorkGroup::kThreadPerElement) {
-          for (Isize component = 0; component < SimulationControl::kConservedVariableNumber; component++) {
-            shared_residual(component, basis_index) = variable_residual(component, basis_index);
-          }
-        }
+        Device::loadMatrixToShared(work_item, variable_residual_array.view(work_item.element_index_), shared_residual);
       }
       work_item.barrier();
-      VolumeElementSolverDevice::template subtractAdjacencyQuadratureProjectionFromShared<kStageFace, false>(
+      VolumeElementSolverDevice::template subtractAdjacencyQuadratureProjectionFromShared<Plan::kStageFace, false>(
           work_item, bucket, nodal_adjacency_basis_function, variable_adjacency_quadrature_array, shared_face,
           shared_residual);
       if (work_item.isValid()) {
+        Real scaled_coeff_rhs_dt = coeff_rhs_dt;
+        [[maybe_unused]] Device::MatrixView<const Real, VolumeElementTrait::kBasisFunctionNumber,
+                                            VolumeElementTrait::kBasisFunctionNumber> local_mass_matrix_inverse;
+        if constexpr (IsAffine) {
+          scaled_coeff_rhs_dt *= affine_inverse_jacobian_determinant_array(work_item.bucketIndex(bucket));
+        } else {
+          local_mass_matrix_inverse = local_mass_matrix_inverse_array.view(work_item.bucketIndex(bucket));
+        }
         [[maybe_unused]] const Device::MatrixView<Real, SimulationControl::kConservedVariableNumber,
                                                   VolumeElementTrait::kBasisFunctionNumber> variable_residual =
             variable_residual_array.view(work_item.element_index_);
@@ -938,22 +948,26 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::updateDenseVol
                                  VolumeElementTrait::kBasisFunctionNumber>
             variable_basis_function_coefficient_last =
                 variable_basis_function_coefficient_last_array.view(work_item.element_index_);
-        const Device::MatrixView<const Real, VolumeElementTrait::kBasisFunctionNumber,
-                                 VolumeElementTrait::kBasisFunctionNumber>
-            local_mass_matrix_inverse = local_mass_matrix_inverse_array.view(work_item.bucketIndex(bucket));
         for (Isize basis_index = work_item.local_thread_; basis_index < VolumeElementTrait::kBasisFunctionNumber;
              basis_index += WorkGroup::kThreadPerElement) {
           if constexpr (StoreResidual) {
+#pragma unroll
             for (Isize component = 0; component < SimulationControl::kConservedVariableNumber; component++) {
               variable_residual(component, basis_index) = shared_residual(component, basis_index);
             }
           }
           Device::StaticVector<Real, SimulationControl::kConservedVariableNumber> mass_sums;
-          Device::multiplySharedByMatrixColumn(shared_residual, local_mass_matrix_inverse, basis_index, mass_sums);
+          if constexpr (IsAffine) {
+            MassOperatorDevice<VolumeElementTrait>::multiplySharedBySymmetricDenseColumn(
+                shared_residual, reference_mass_matrix_inverse, basis_index, mass_sums);
+          } else {
+            Device::multiplySharedByMatrixColumn(shared_residual, local_mass_matrix_inverse, basis_index, mass_sums);
+          }
+#pragma unroll
           for (Isize component = 0; component < SimulationControl::kConservedVariableNumber; component++) {
             Real updated = variable_basis_function_coefficient(component, basis_index) * coeff_current;
             updated += coeff_last * variable_basis_function_coefficient_last(component, basis_index);
-            updated += coeff_rhs * delta_time * mass_sums(component);
+            updated += scaled_coeff_rhs_dt * mass_sums(component);
             variable_basis_function_coefficient(component, basis_index) = updated;
           }
         }
@@ -970,8 +984,15 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::updateVolumeEl
   auto dispatch = [&]<bool StoreResidual>() -> void {
     if constexpr (SupportsAffineGeometry<VolumeElementTrait>) {
       volume_element_mesh.forEachAffineBucket([&](const ElementBucketRange bucket) -> void {
-        this->template updateAffineVolumeElementBasisFunctionCoefficient<StoreResidual>(
-            volume_element_mesh, time_integration, rk_step, bucket);
+        if constexpr (IsTensorProductElement<VolumeElementTrait>) {
+          this->template updateAffineTensorVolumeElementBasisFunctionCoefficient<StoreResidual>(
+              volume_element_mesh, time_integration, rk_step, bucket);
+        } else if constexpr (IsSimplexElement<VolumeElementTrait>) {
+          this->template updateDenseVolumeElementBasisFunctionCoefficient<StoreResidual, true>(
+              volume_element_mesh, time_integration, rk_step, bucket);
+        } else {
+          static_assert(false, "Unsupported affine-capable volume element.");
+        }
       });
     }
     const ElementBucketRange non_affine_bucket = volume_element_mesh.nonAffineBucket();
@@ -980,7 +1001,7 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::updateVolumeEl
         this->template updateRecursiveWoodburyVolumeElementBasisFunctionCoefficient<StoreResidual>(
             volume_element_mesh, time_integration, rk_step, non_affine_bucket);
       } else {
-        this->template updateDenseVolumeElementBasisFunctionCoefficient<StoreResidual>(
+        this->template updateDenseVolumeElementBasisFunctionCoefficient<StoreResidual, false>(
             volume_element_mesh, time_integration, rk_step, non_affine_bucket);
       }
     }
@@ -1070,13 +1091,13 @@ inline void Solver<SimulationControl>::computeMeanAbsoluteResidual(const Mesh<Si
 #ifdef SUBROSA_DG_GPU
 template <typename VolumeElementTrait, typename SimulationControl>
 inline void
-VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::computeAffineVolumeElementMeanAbsoluteResidual(
+VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::computeAffineTensorVolumeElementMeanAbsoluteResidual(
     const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
     Device::Array<Real, SimulationControl::kConservedVariableNumber>& residual_partial_buffer, Isize& partial_offset,
     const ElementBucketRange bucket)
-  requires SupportsAffineGeometry<VolumeElementTrait>
+  requires IsTensorProductElement<VolumeElementTrait>
 {
-  using Plan = AffineResidualPlan<VolumeElementTrait, SimulationControl::kConservedVariableNumber>;
+  using Plan = AffineTensorResidualPlan<VolumeElementTrait, SimulationControl::kConservedVariableNumber>;
   using WorkGroup = Plan::WorkGroup;
   using Scratch = Plan::Scratch;
   using SharedMassInverse1d = Plan::SharedMassInverse1d;
@@ -1085,13 +1106,7 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::computeAffineV
   using SharedVector = Plan::SharedVector;
   static_assert(WorkGroup::kElementBlock == Device::kAoSoABlockSize,
                 "Mean-absolute-residual partial buffer sizing assumes WorkGroup::kElementBlock == kAoSoABlockSize.");
-  constexpr Real kInverseReferenceVolume = []() consteval -> Real {
-    Real reference_volume = 1.0_r;
-    for (Usize axis = 0; axis < VolumeElementTrait::kDimension; axis++) {
-      reference_volume *= VolumeElementTrait::kReferenceAxisLength[axis];
-    }
-    return 1.0_r / reference_volume;
-  }();
+  constexpr Real kInverseReferenceVolume{1.0_r / VolumeElementTrait::kReferenceVolume};
   const Isize output_offset = partial_offset;
   partial_offset += (bucket.count_ + WorkGroup::kElementBlock - 1) / WorkGroup::kElementBlock;
   const Device::DenseMatrixView<const Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d>
@@ -1283,21 +1298,17 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::
 }
 
 template <typename VolumeElementTrait, typename SimulationControl>
+template <bool IsAffine>
 inline void
 VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::computeDenseVolumeElementMeanAbsoluteResidual(
     const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh,
     Device::Array<Real, SimulationControl::kConservedVariableNumber>& residual_partial_buffer, Isize& partial_offset,
     const ElementBucketRange bucket)
-  requires(!UsesRecursiveWoodburyMassInverse<VolumeElementTrait>)
+  requires(!UsesRecursiveWoodburyMassInverse<VolumeElementTrait> && (!IsAffine || IsSimplexElement<VolumeElementTrait>))
 {
   const Device::ArrayView<const Real, SimulationControl::kConservedVariableNumber,
                           VolumeElementTrait::kBasisFunctionNumber>
       variable_residual_array = this->variable_residual_.view();
-  const Device::ArrayView<const Real, VolumeElementTrait::kBasisFunctionNumber,
-                          VolumeElementTrait::kBasisFunctionNumber>
-      local_mass_matrix_inverse_array = volume_element_mesh.local_mass_matrix_inverse_.view();
-  const Device::ArrayView<const Real, VolumeElementTrait::kQuadratureNumber> weights_array =
-      volume_element_mesh.jacobian_determinant_multiply_weight_.view();
   const Device::ArrayView<Real, SimulationControl::kConservedVariableNumber> partial_buffer_array =
       residual_partial_buffer.view();
   if constexpr (IsTensorProductElement<VolumeElementTrait>) {
@@ -1313,6 +1324,11 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::computeDenseVo
     const Device::DenseMatrixView<const Real, VolumeElementTrait::kQuadratureNumber1d,
                                   VolumeElementTrait::kNodeNumber1d>
         basis_1d = volume_element_mesh.basis_1d_.view();
+    const Device::ArrayView<const Real, VolumeElementTrait::kBasisFunctionNumber,
+                            VolumeElementTrait::kBasisFunctionNumber>
+        local_mass_matrix_inverse_array = volume_element_mesh.local_mass_matrix_inverse_.view();
+    const Device::ArrayView<const Real, VolumeElementTrait::kQuadratureNumber> weights_array =
+        volume_element_mesh.jacobian_determinant_multiply_weight_.view();
     queue.submit([&](sycl::handler& cgh) -> void {
       sycl::local_accessor<Real, 1> shared_buffer{sycl::range<1>{Plan::kSharedBufferSize}, cgh};
       cgh.parallel_for(
@@ -1364,59 +1380,79 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::computeDenseVo
           });
     });
   } else {
-    using WorkGroup =
-        Device::VolumeWorkGroup<VolumeElementTrait::kBasisFunctionNumber, SimulationControl::kConservedVariableNumber>;
-    static_assert(WorkGroup::kElementBlock == Device::kAoSoABlockSize,
-                  "Mean-absolute-residual partial buffer sizing assumes WorkGroup::kElementBlock == kAoSoABlockSize.");
-    constexpr Isize kColumnsPerThread = WorkGroup::getColumnsPerThread(VolumeElementTrait::kBasisFunctionNumber);
-    using SharedDerivative = Device::SharedMatrix<Real, SimulationControl::kConservedVariableNumber,
-                                                  VolumeElementTrait::kBasisFunctionNumber, WorkGroup::kElementBlock>;
-    using SharedReduction = Device::SharedMatrix<Real, SimulationControl::kConservedVariableNumber + 1,
-                                                 WorkGroup::kThreadPerElement, WorkGroup::kElementBlock>;
-    constexpr Usize kSharedBufferSize = std::max(SharedDerivative::kBufferSize, SharedReduction::kBufferSize);
-    static_assert(kSharedBufferSize * sizeof(Real) <= kDeviceMaxSharedMemoryBytes,
-                  makeStaticAssertMessage(
-                      "Dense mean-absolute-residual shared memory (", kSharedBufferSize * sizeof(Real),
-                      " bytes) exceeds kDeviceMaxSharedMemoryBytes (", kDeviceMaxSharedMemoryBytes, " bytes)."));
+    using Plan = DenseResidualPlan<VolumeElementTrait, SimulationControl::kConservedVariableNumber, IsAffine>;
+    using WorkGroup = Plan::WorkGroup;
+    using SharedDerivative = Plan::SharedDerivative;
+    using SharedReduction = Plan::SharedReduction;
+    [[maybe_unused]] const Real inverse_reference_volume = [&]() -> Real {
+      if constexpr (IsAffine) {
+        return volume_element_mesh.reference_quadrature_weight_sum_inverse_;
+      } else {
+        return 0.0_r;
+      }
+    }();
     const Isize output_offset = partial_offset;
     partial_offset += (bucket.count_ + WorkGroup::kElementBlock - 1) / WorkGroup::kElementBlock;
     const Device::DenseMatrixView<const Real, VolumeElementTrait::kQuadratureNumber,
                                   VolumeElementTrait::kBasisFunctionNumber>
         nodal_basis_function = volume_element_mesh.nodal_basis_function_.view();
+    [[maybe_unused]] Device::DenseMatrixView<const Real, VolumeElementTrait::kBasisFunctionNumber,
+                                             VolumeElementTrait::kBasisFunctionNumber> reference_mass_matrix_inverse;
+    [[maybe_unused]] Device::DenseVectorView<const Real, VolumeElementTrait::kQuadratureNumber>
+        reference_quadrature_weight;
+    [[maybe_unused]] Device::ArrayView<const Real> affine_inverse_jacobian_determinant_array;
+    [[maybe_unused]] Device::ArrayView<const Real, VolumeElementTrait::kBasisFunctionNumber,
+                                       VolumeElementTrait::kBasisFunctionNumber> local_mass_matrix_inverse_array;
+    [[maybe_unused]] Device::ArrayView<const Real, VolumeElementTrait::kQuadratureNumber> weights_array;
+    if constexpr (IsAffine) {
+      reference_mass_matrix_inverse = volume_element_mesh.reference_mass_matrix_inverse_.view();
+      reference_quadrature_weight = volume_element_mesh.reference_quadrature_weight_.view();
+      affine_inverse_jacobian_determinant_array = volume_element_mesh.affine_inverse_jacobian_determinant_.view();
+    } else {
+      local_mass_matrix_inverse_array = volume_element_mesh.local_mass_matrix_inverse_.view();
+      weights_array = volume_element_mesh.jacobian_determinant_multiply_weight_.view();
+    }
     queue.submit([&](sycl::handler& cgh) -> void {
-      sycl::local_accessor<Real, 1> shared_buffer{sycl::range<1>{kSharedBufferSize}, cgh};
+      sycl::local_accessor<Real, 1> shared_buffer{sycl::range<1>{Plan::kSharedBufferSize}, cgh};
       cgh.parallel_for(
           WorkGroup::getNdRange(bucket.count_), [=] [[gnu::always_inline]] (sycl::nd_item<1> index) -> void {
             const typename WorkGroup::WorkItem work_item{index, bucket};
             SharedDerivative shared_matrix{shared_buffer, work_item.local_element_};
             if (work_item.isValid()) {
-              const Device::MatrixView<const Real, SimulationControl::kConservedVariableNumber,
-                                       VolumeElementTrait::kBasisFunctionNumber>
-                  variable_residual = variable_residual_array.view(work_item.element_index_);
-              for (Isize basis_index = work_item.local_thread_; basis_index < VolumeElementTrait::kBasisFunctionNumber;
-                   basis_index += WorkGroup::kThreadPerElement) {
-                for (Isize component = 0; component < SimulationControl::kConservedVariableNumber; component++) {
-                  shared_matrix(component, basis_index) = variable_residual(component, basis_index);
-                }
-              }
+              Device::loadMatrixToShared(work_item, variable_residual_array.view(work_item.element_index_),
+                                         shared_matrix);
             }
             work_item.barrier();
-            Device::StaticMatrix<Real, SimulationControl::kConservedVariableNumber, kColumnsPerThread>
+            Device::StaticMatrix<Real, SimulationControl::kConservedVariableNumber, Plan::kColumnsPerThread>
                 derivative_columns;
             if (work_item.isValid()) {
-              const Device::MatrixView<const Real, VolumeElementTrait::kBasisFunctionNumber,
-                                       VolumeElementTrait::kBasisFunctionNumber>
-                  local_mass_matrix_inverse = local_mass_matrix_inverse_array.view(work_item.bucketIndex(bucket));
+              [[maybe_unused]] Real inverse_jacobian_determinant = 0.0_r;
+              [[maybe_unused]] Device::MatrixView<const Real, VolumeElementTrait::kBasisFunctionNumber,
+                                                  VolumeElementTrait::kBasisFunctionNumber> local_mass_matrix_inverse;
+              if constexpr (IsAffine) {
+                inverse_jacobian_determinant = affine_inverse_jacobian_determinant_array(work_item.bucketIndex(bucket));
+              } else {
+                local_mass_matrix_inverse = local_mass_matrix_inverse_array.view(work_item.bucketIndex(bucket));
+              }
 #pragma unroll
-              for (Isize column_index = 0; column_index < kColumnsPerThread; column_index++) {
+              for (Isize column_index = 0; column_index < Plan::kColumnsPerThread; column_index++) {
                 const Isize basis_index = work_item.local_thread_ + column_index * WorkGroup::kThreadPerElement;
                 if (basis_index < VolumeElementTrait::kBasisFunctionNumber) {
                   Device::StaticVector<Real, SimulationControl::kConservedVariableNumber> mass_sums;
-                  Device::multiplySharedByMatrixColumn(shared_matrix, local_mass_matrix_inverse, basis_index,
-                                                       mass_sums);
+                  if constexpr (IsAffine) {
+                    MassOperatorDevice<VolumeElementTrait>::multiplySharedBySymmetricDenseColumn(
+                        shared_matrix, reference_mass_matrix_inverse, basis_index, mass_sums);
 #pragma unroll
-                  for (Isize component = 0; component < SimulationControl::kConservedVariableNumber; component++) {
-                    derivative_columns(component, column_index) = mass_sums(component);
+                    for (Isize component = 0; component < SimulationControl::kConservedVariableNumber; component++) {
+                      derivative_columns(component, column_index) = mass_sums(component) * inverse_jacobian_determinant;
+                    }
+                  } else {
+                    Device::multiplySharedByMatrixColumn(shared_matrix, local_mass_matrix_inverse, basis_index,
+                                                         mass_sums);
+#pragma unroll
+                    for (Isize component = 0; component < SimulationControl::kConservedVariableNumber; component++) {
+                      derivative_columns(component, column_index) = mass_sums(component);
+                    }
                   }
                 }
               }
@@ -1424,7 +1460,7 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::computeDenseVo
             work_item.barrier();
             if (work_item.isValid()) {
 #pragma unroll
-              for (Isize column_index = 0; column_index < kColumnsPerThread; column_index++) {
+              for (Isize column_index = 0; column_index < Plan::kColumnsPerThread; column_index++) {
                 const Isize basis_index = work_item.local_thread_ + column_index * WorkGroup::kThreadPerElement;
                 if (basis_index < VolumeElementTrait::kBasisFunctionNumber) {
 #pragma unroll
@@ -1435,26 +1471,29 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::computeDenseVo
               }
             }
             work_item.barrier();
-            Real local_volume = 0.0_r;
+            [[maybe_unused]] Real local_volume = 0.0_r;
             Device::StaticVector<Real, SimulationControl::kConservedVariableNumber> local_integral;
             local_integral.setZero();
             if (work_item.isValid()) {
-              const Device::VectorView<const Real, VolumeElementTrait::kQuadratureNumber> weights =
-                  weights_array.view(work_item.bucketIndex(bucket));
+              [[maybe_unused]] Device::VectorView<const Real, VolumeElementTrait::kQuadratureNumber> weights;
+              if constexpr (!IsAffine) {
+                weights = weights_array.view(work_item.bucketIndex(bucket));
+              }
               for (Isize quadrature_index = work_item.local_thread_;
                    quadrature_index < VolumeElementTrait::kQuadratureNumber;
                    quadrature_index += WorkGroup::kThreadPerElement) {
-                const Real weight = weights(quadrature_index);
-                local_volume += weight;
-                Device::StaticVector<Real, SimulationControl::kConservedVariableNumber> values;
-                values.setZero();
-                for (Isize basis_index = 0; basis_index < VolumeElementTrait::kBasisFunctionNumber; basis_index++) {
-                  const Real basis_value = nodal_basis_function(quadrature_index, basis_index);
-#pragma unroll
-                  for (Isize component = 0; component < SimulationControl::kConservedVariableNumber; component++) {
-                    values(component) += shared_matrix(component, basis_index) * basis_value;
+                const Real weight = [&]() -> Real {
+                  if constexpr (IsAffine) {
+                    return reference_quadrature_weight(quadrature_index);
+                  } else {
+                    return weights(quadrature_index);
                   }
+                }();
+                if constexpr (!IsAffine) {
+                  local_volume += weight;
                 }
+                Device::StaticVector<Real, SimulationControl::kConservedVariableNumber> values;
+                Device::multiplySharedByMatrixRow(shared_matrix, nodal_basis_function, quadrature_index, values);
 #pragma unroll
                 for (Isize component = 0; component < SimulationControl::kConservedVariableNumber; component++) {
                   local_integral(component) += weight * sycl::fabs(values(component));
@@ -1468,13 +1507,15 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::computeDenseVo
               for (Isize component = 0; component < SimulationControl::kConservedVariableNumber; component++) {
                 shared_reduction(component, work_item.local_thread_) = local_integral(component);
               }
-              shared_reduction(SimulationControl::kConservedVariableNumber, work_item.local_thread_) = local_volume;
+              if constexpr (!IsAffine) {
+                shared_reduction(SimulationControl::kConservedVariableNumber, work_item.local_thread_) = local_volume;
+              }
             }
             work_item.barrier();
             for (Isize stride = WorkGroup::kThreadPerElement / 2; stride > 0; stride /= 2) {
               if (work_item.isValid() && work_item.local_thread_ < stride) {
 #pragma unroll
-                for (Isize row = 0; row < SimulationControl::kConservedVariableNumber + 1; row++) {
+                for (Isize row = 0; row < Plan::kReductionRows; row++) {
                   shared_reduction(row, work_item.local_thread_) +=
                       shared_reduction(row, work_item.local_thread_ + stride);
                 }
@@ -1489,8 +1530,12 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::computeDenseVo
               for (Isize local_element = 0; local_element < WorkGroup::kElementBlock; local_element++) {
                 if (group_element_base + local_element < bucket.count_) {
                   const SharedReduction element_reduction{shared_buffer, local_element};
-                  group_sum += element_reduction(local_id, 0) /
-                               element_reduction(SimulationControl::kConservedVariableNumber, 0);
+                  if constexpr (IsAffine) {
+                    group_sum += element_reduction(local_id, 0) * inverse_reference_volume;
+                  } else {
+                    group_sum += element_reduction(local_id, 0) /
+                                 element_reduction(SimulationControl::kConservedVariableNumber, 0);
+                  }
                 }
               }
               partial_buffer_array.view(output_offset + work_item.groupId())(local_id) = group_sum;
@@ -1506,8 +1551,15 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::co
     Device::Array<Real, SimulationControl::kConservedVariableNumber>& residual_partial_buffer, Isize& partial_offset) {
   if constexpr (SupportsAffineGeometry<VolumeElementTrait>) {
     volume_element_mesh.forEachAffineBucket([&](const ElementBucketRange bucket) -> void {
-      this->computeAffineVolumeElementMeanAbsoluteResidual(volume_element_mesh, residual_partial_buffer, partial_offset,
-                                                           bucket);
+      if constexpr (IsTensorProductElement<VolumeElementTrait>) {
+        this->computeAffineTensorVolumeElementMeanAbsoluteResidual(volume_element_mesh, residual_partial_buffer,
+                                                                   partial_offset, bucket);
+      } else if constexpr (IsSimplexElement<VolumeElementTrait>) {
+        this->template computeDenseVolumeElementMeanAbsoluteResidual<true>(volume_element_mesh, residual_partial_buffer,
+                                                                           partial_offset, bucket);
+      } else {
+        static_assert(false, "Unsupported affine-capable volume element.");
+      }
     });
   }
   const ElementBucketRange non_affine_bucket = volume_element_mesh.nonAffineBucket();
@@ -1516,8 +1568,8 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::co
       this->computeRecursiveWoodburyVolumeElementMeanAbsoluteResidual(volume_element_mesh, residual_partial_buffer,
                                                                       partial_offset, non_affine_bucket);
     } else {
-      this->computeDenseVolumeElementMeanAbsoluteResidual(volume_element_mesh, residual_partial_buffer, partial_offset,
-                                                          non_affine_bucket);
+      this->template computeDenseVolumeElementMeanAbsoluteResidual<false>(volume_element_mesh, residual_partial_buffer,
+                                                                          partial_offset, non_affine_bucket);
     }
   }
 }

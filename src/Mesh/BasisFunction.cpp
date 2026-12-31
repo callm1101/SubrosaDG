@@ -20,6 +20,7 @@
 #include <cmath>
 #include <format>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Mesh/Polynomial.cpp"
@@ -144,6 +145,43 @@ struct VolumeElementBasisFunctionData<VolumeElementTrait> {
 };
 
 template <typename VolumeElementTrait>
+  requires IsSimplexElement<VolumeElementTrait>
+struct VolumeElementBasisFunctionData<VolumeElementTrait> {
+  Real reference_quadrature_weight_sum_inverse_{1.0_r / VolumeElementTrait::kReferenceVolume};
+  Eigen::Matrix<Real, VolumeElementTrait::kBasisFunctionNumber, VolumeElementTrait::kBasisFunctionNumber>
+      reference_mass_matrix_inverse_;
+  // Stored as N_p x (d * N_p) with col = reference_axis * N_p + j and row = i:
+  //   K(i, r * N_p + j) = sum_q w_q * phi_i(q) * dphi_j/dxi_r(q),
+  // so host computes R_ref[r] = U * K_r^T and device threads indexed by i read stride-1 coalesced columns.
+  Eigen::Matrix<Real, VolumeElementTrait::kBasisFunctionNumber,
+                VolumeElementTrait::kDimension * VolumeElementTrait::kBasisFunctionNumber>
+      reference_stiffness_matrix_;
+  // Retained in double precision so FP32 builds still run affine geometry/GCL preprocessing in FP64.
+  Eigen::Matrix<double, VolumeElementTrait::kDimension * VolumeElementTrait::kQuadratureNumber,
+                VolumeElementTrait::kBasisFunctionNumber>
+      nodal_gradient_basis_function_double_;
+  Eigen::Vector<double, VolumeElementTrait::kQuadratureNumber> quadrature_weight_double_;
+
+  void initializeBasisFunctionData() {}
+
+  void initializeSimplexReferenceOperators(
+      const Eigen::Matrix<double, VolumeElementTrait::kQuadratureNumber, VolumeElementTrait::kBasisFunctionNumber>&
+          nodal_basis_function_double) {
+    Eigen::Matrix<double, VolumeElementTrait::kBasisFunctionNumber, VolumeElementTrait::kBasisFunctionNumber>
+        reference_mass_matrix_inverse_double;
+    Eigen::Matrix<double, VolumeElementTrait::kBasisFunctionNumber,
+                  VolumeElementTrait::kDimension * VolumeElementTrait::kBasisFunctionNumber>
+        reference_stiffness_matrix_double;
+    MassOperator<VolumeElementTrait>::computeReferenceSimplexOperators(
+        nodal_basis_function_double, this->nodal_gradient_basis_function_double_, this->quadrature_weight_double_,
+        reference_mass_matrix_inverse_double, reference_stiffness_matrix_double);
+    this->reference_quadrature_weight_sum_inverse_ = static_cast<Real>(1.0 / this->quadrature_weight_double_.sum());
+    this->reference_mass_matrix_inverse_ = reference_mass_matrix_inverse_double.template cast<Real>();
+    this->reference_stiffness_matrix_ = reference_stiffness_matrix_double.template cast<Real>();
+  }
+};
+
+template <typename VolumeElementTrait>
 struct VolumeElementBasisFunction : ElementBasisFunction<VolumeElementTrait>,
                                     VolumeElementBasisFunctionData<VolumeElementTrait> {
   Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber, VolumeElementTrait::kBasisFunctionNumber>
@@ -192,30 +230,48 @@ struct VolumeElementBasisFunction : ElementBasisFunction<VolumeElementTrait>,
   VolumeElementBasisFunction() {
 #ifndef __SYCL_DEVICE_ONLY__
     this->initializeBasisFunctionData();
-    const auto& [local_coordinate, _] = getElementGaussQuadrature<VolumeElementTrait>();
-    std::vector<double> nodal_basis_functions{
+    const std::pair<std::vector<double>, std::vector<double>> quadrature =
+        getElementGaussQuadrature<VolumeElementTrait>();
+    const std::vector<double>& local_coordinate = quadrature.first;
+    const std::vector<double> nodal_basis_functions{
         getLagrangeBasisFunction<VolumeElementTrait::kElementType, VolumeElementTrait::kPolynomialOrder>(
             local_coordinate, false)};
-    for (Isize i = 0; i < VolumeElementTrait::kQuadratureNumber; i++) {
-      for (Isize j = 0; j < VolumeElementTrait::kBasisFunctionNumber; j++) {
-        this->nodal_basis_function_(i, j) = static_cast<Real>(
-            nodal_basis_functions[static_cast<Usize>(i * VolumeElementTrait::kBasisFunctionNumber + j)]);
+    const std::vector<double> nodal_gradient_basis_functions{
+        getLagrangeBasisFunction<VolumeElementTrait::kElementType, VolumeElementTrait::kPolynomialOrder>(
+            local_coordinate, true)};
+    if constexpr (IsSimplexElement<VolumeElementTrait>) {
+      Eigen::Matrix<double, VolumeElementTrait::kQuadratureNumber, VolumeElementTrait::kBasisFunctionNumber>
+          nodal_basis_function_double;
+      for (Isize i = 0; i < VolumeElementTrait::kQuadratureNumber; i++) {
+        this->quadrature_weight_double_(i) = quadrature.second[static_cast<Usize>(i)];
+        for (Isize j = 0; j < VolumeElementTrait::kBasisFunctionNumber; j++) {
+          nodal_basis_function_double(i, j) =
+              nodal_basis_functions[static_cast<Usize>(i * VolumeElementTrait::kBasisFunctionNumber + j)];
+          for (Isize k = 0; k < VolumeElementTrait::kDimension; k++) {
+            this->nodal_gradient_basis_function_double_(k * VolumeElementTrait::kQuadratureNumber + i, j) =
+                nodal_gradient_basis_functions[static_cast<Usize>(
+                    (i * VolumeElementTrait::kBasisFunctionNumber + j) * 3 + k)];
+          }
+        }
+      }
+      this->nodal_basis_function_ = nodal_basis_function_double.template cast<Real>();
+      this->nodal_gradient_basis_function_ = this->nodal_gradient_basis_function_double_.template cast<Real>();
+      this->initializeSimplexReferenceOperators(nodal_basis_function_double);
+    } else {
+      for (Isize i = 0; i < VolumeElementTrait::kQuadratureNumber; i++) {
+        for (Isize j = 0; j < VolumeElementTrait::kBasisFunctionNumber; j++) {
+          this->nodal_basis_function_(i, j) = static_cast<Real>(
+              nodal_basis_functions[static_cast<Usize>(i * VolumeElementTrait::kBasisFunctionNumber + j)]);
+          for (Isize k = 0; k < VolumeElementTrait::kDimension; k++) {
+            this->nodal_gradient_basis_function_(k * VolumeElementTrait::kQuadratureNumber + i, j) =
+                static_cast<Real>(nodal_gradient_basis_functions[static_cast<Usize>(
+                    (i * VolumeElementTrait::kBasisFunctionNumber + j) * 3 + k)]);
+          }
+        }
       }
     }
     this->nodal_least_squares_inverse_ =
         (this->nodal_basis_function_.transpose() * this->nodal_basis_function_).inverse();
-    std::vector<double> nodal_gradient_basis_functions{
-        getLagrangeBasisFunction<VolumeElementTrait::kElementType, VolumeElementTrait::kPolynomialOrder>(
-            local_coordinate, true)};
-    for (Isize i = 0; i < VolumeElementTrait::kQuadratureNumber; i++) {
-      for (Isize j = 0; j < VolumeElementTrait::kBasisFunctionNumber; j++) {
-        for (Isize k = 0; k < VolumeElementTrait::kDimension; k++) {
-          this->nodal_gradient_basis_function_(k * VolumeElementTrait::kQuadratureNumber + i, j) =
-              static_cast<Real>(nodal_gradient_basis_functions[static_cast<Usize>(
-                  (i * VolumeElementTrait::kBasisFunctionNumber + j) * 3 + k)]);
-        }
-      }
-    }
     static_for<VolumeElementTrait::kAdjacencyNumber>([this]<Usize I>() {
       using FaceTrait =
           AdjacencyElementTrait<VolumeElementTrait::kPerAdjacencyType[I], VolumeElementTrait::kPolynomialOrder>;
@@ -246,7 +302,7 @@ struct VolumeElementBasisFunction : ElementBasisFunction<VolumeElementTrait>,
 // Non-tensor-product volume elements retain dense nodal and gradient basis tables for volume quadrature and residual
 // evaluation kernels.
 template <typename VolumeElementTrait>
-struct VolumeElementBasisFunctionDataDevice {
+struct DenseVolumeElementBasisFunctionDataDevice {
   Device::Matrix<Real, VolumeElementTrait::kQuadratureNumber, VolumeElementTrait::kBasisFunctionNumber>
       nodal_basis_function_;
   Device::Matrix<Real, VolumeElementTrait::kBasisFunctionNumber, VolumeElementTrait::kQuadratureNumber>
@@ -258,7 +314,7 @@ struct VolumeElementBasisFunctionDataDevice {
                  VolumeElementTrait::kDimension * VolumeElementTrait::kQuadratureNumber>
       nodal_gradient_basis_function_transpose_;
 
-  void transferBasisFunctionDataToDevice(
+  void transferDenseBasisFunctionDataToDevice(
       const VolumeElementBasisFunction<VolumeElementTrait>& volume_element_basis_function) {
     Utils::transferToDevice(volume_element_basis_function.nodal_basis_function_, this->nodal_basis_function_);
     Utils::transferToDeviceTranspose(volume_element_basis_function.nodal_basis_function_,
@@ -267,6 +323,44 @@ struct VolumeElementBasisFunctionDataDevice {
                             this->nodal_gradient_basis_function_);
     Utils::transferToDeviceTranspose(volume_element_basis_function.nodal_gradient_basis_function_,
                                      this->nodal_gradient_basis_function_transpose_);
+  }
+};
+
+template <typename VolumeElementTrait>
+struct VolumeElementBasisFunctionDataDevice : DenseVolumeElementBasisFunctionDataDevice<VolumeElementTrait> {
+  void transferBasisFunctionDataToDevice(
+      const VolumeElementBasisFunction<VolumeElementTrait>& volume_element_basis_function) {
+    this->transferDenseBasisFunctionDataToDevice(volume_element_basis_function);
+  }
+};
+
+// Simplex volume elements (Triangle/Tetrahedron) keep dense volume basis tables for volume quadrature and non-affine
+// elements while adding compact reference quadrature weights, inverse mass, and gradient stiffness tables for affine
+// elements.
+template <typename VolumeElementTrait>
+  requires IsSimplexElement<VolumeElementTrait>
+struct VolumeElementBasisFunctionDataDevice<VolumeElementTrait>
+    : DenseVolumeElementBasisFunctionDataDevice<VolumeElementTrait> {
+  Real reference_quadrature_weight_sum_inverse_{1.0_r / VolumeElementTrait::kReferenceVolume};
+  Device::Vector<Real, VolumeElementTrait::kQuadratureNumber> reference_quadrature_weight_;
+  Device::Matrix<Real, VolumeElementTrait::kBasisFunctionNumber, VolumeElementTrait::kBasisFunctionNumber>
+      reference_mass_matrix_inverse_;
+  Device::Matrix<Real, VolumeElementTrait::kBasisFunctionNumber,
+                 VolumeElementTrait::kDimension * VolumeElementTrait::kBasisFunctionNumber>
+      reference_stiffness_matrix_;
+
+  void transferBasisFunctionDataToDevice(
+      const VolumeElementBasisFunction<VolumeElementTrait>& volume_element_basis_function) {
+    this->transferDenseBasisFunctionDataToDevice(volume_element_basis_function);
+    this->reference_quadrature_weight_sum_inverse_ =
+        volume_element_basis_function.reference_quadrature_weight_sum_inverse_;
+    const Eigen::Vector<Real, VolumeElementTrait::kQuadratureNumber> reference_quadrature_weight =
+        volume_element_basis_function.quadrature_weight_double_.template cast<Real>();
+    Utils::transferToDevice(reference_quadrature_weight, this->reference_quadrature_weight_);
+    Utils::transferToDevice(volume_element_basis_function.reference_mass_matrix_inverse_,
+                            this->reference_mass_matrix_inverse_);
+    Utils::transferToDevice(volume_element_basis_function.reference_stiffness_matrix_,
+                            this->reference_stiffness_matrix_);
   }
 };
 

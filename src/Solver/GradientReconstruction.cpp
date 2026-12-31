@@ -17,6 +17,7 @@
 
 #include <Eigen/Core>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 #ifdef SUBROSA_DG_GPU
 #include <sycl/sycl.hpp>
@@ -59,10 +60,19 @@ inline void VolumeElementSolver<VolumeElementTrait, SimulationControl>::applyBR2
 {
   if constexpr (SupportsAffineGeometry<VolumeElementTrait>) {
     if (volume_element_mesh.isAffineElement(element_index)) {
-      MassOperator<VolumeElementTrait>::applyAffineFaceOperator(
-          static_cast<Isize>(FaceIndex), face_projection, volume_element_mesh.mass_matrix_inverse_1d_,
-          volume_element_mesh.affine_inverse_jacobian_determinant_(volume_element_mesh.getAffineIndex(element_index)),
-          face_lift);
+      if constexpr (IsTensorProductElement<VolumeElementTrait>) {
+        MassOperator<VolumeElementTrait>::applyAffineFaceOperator(
+            static_cast<Isize>(FaceIndex), face_projection, volume_element_mesh.mass_matrix_inverse_1d_,
+            volume_element_mesh.affine_inverse_jacobian_determinant_(volume_element_mesh.getAffineIndex(element_index)),
+            face_lift);
+      } else if constexpr (IsSimplexElement<VolumeElementTrait>) {
+        MassOperator<VolumeElementTrait>::applyAffineFaceOperator(
+            static_cast<Isize>(FaceIndex), face_projection, volume_element_mesh.reference_mass_matrix_inverse_,
+            volume_element_mesh.affine_inverse_jacobian_determinant_(volume_element_mesh.getAffineIndex(element_index)),
+            face_lift);
+      } else {
+        static_assert(false, "Unsupported affine-capable volume element.");
+      }
       return;
     }
   }
@@ -481,12 +491,60 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::projectRank1Fa
 }
 
 template <typename VolumeElementTrait, typename SimulationControl>
-inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::updateAffineVolumeElementBR1Gradient(
+template <Isize ComponentGroup, Isize TotalComponents, typename Body>
+[[gnu::always_inline]] inline void
+VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::forEachValidSingleSlotComponent(
+    const Isize component_start, Body&& body) {
+  constexpr bool kExactDivision{(TotalComponents % ComponentGroup) == 0};
+#pragma unroll
+  for (Isize delta_component = 0; delta_component < ComponentGroup; delta_component++) {
+    if constexpr (kExactDivision) {
+      body(delta_component, component_start + delta_component);
+    } else {
+      if (delta_component + 1 < ComponentGroup || component_start + delta_component < TotalComponents) {
+        body(delta_component, component_start + delta_component);
+      }
+    }
+  }
+}
+
+template <typename VolumeElementTrait, typename SimulationControl>
+template <int FaceNodeNumber, int BatchSize, int ElementBlock, int ThreadPerElement>
+[[gnu::always_inline]] inline void
+VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::writeStagedFaceGradientToGlobal(
+    const Device::ElementWorkItem<ElementBlock, ThreadPerElement>& work_item, const ElementBucketRange bucket,
+    const sycl::local_accessor<Real, 1>& shared_buffer, const Usize staging_offset, const Isize face_index,
+    const Isize component_base,
+    const Device::FaceContiguousArrayView<Real, VolumeElementTrait,
+                                          SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+                                          FaceExtentEnum::Node>
+        variable_interface_gradient_basis_function_coefficient_array) {
+  constexpr Isize kBatchFaceScalars{BatchSize * FaceNodeNumber};
+  const Isize local_id = work_item.localId();
+  const Isize write_local_element = local_id / ThreadPerElement;
+  const Isize write_lane = local_id % ThreadPerElement;
+  const Isize write_bucket_element = work_item.groupElementBase() + write_local_element;
+  if (write_bucket_element < bucket.count_) {
+    const Device::FaceMatrixView<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+                                 FaceNodeNumber>
+        face_gradient = variable_interface_gradient_basis_function_coefficient_array.template face<FaceNodeNumber>(
+            bucket.global_offset_ + write_bucket_element, face_index);
+    Real* const destination = face_gradient.data() + component_base * FaceNodeNumber;
+    const Usize staging_base = staging_offset + static_cast<Usize>(write_local_element * kBatchFaceScalars);
+    for (Isize scalar_index = write_lane; scalar_index < kBatchFaceScalars; scalar_index += ThreadPerElement) {
+      destination[scalar_index] = shared_buffer[staging_base + static_cast<Usize>(scalar_index)];
+    }
+  }
+}
+
+template <typename VolumeElementTrait, typename SimulationControl>
+inline void
+VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::updateAffineTensorVolumeElementBR1Gradient(
     const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, const ElementBucketRange bucket)
-  requires SupportsAffineGeometry<VolumeElementTrait>
+  requires IsTensorProductElement<VolumeElementTrait>
 {
   using Plan =
-      AffineGradientPlan<VolumeElementTrait, SimulationControl::kConservedVariableNumber, ViscousFluxEnum::BR1>;
+      AffineTensorGradientPlan<VolumeElementTrait, SimulationControl::kConservedVariableNumber, ViscousFluxEnum::BR1>;
   using WorkGroup = Plan::WorkGroup;
   using SharedMassInverse1d = Plan::SharedMassInverse1d;
   using SharedBatch = Plan::SharedBatch;
@@ -573,12 +631,13 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::up
 }
 
 template <typename VolumeElementTrait, typename SimulationControl>
-inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::updateAffineVolumeElementBR2Gradient(
+inline void
+VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::updateAffineTensorVolumeElementBR2Gradient(
     const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, const ElementBucketRange bucket)
-  requires SupportsAffineGeometry<VolumeElementTrait>
+  requires IsTensorProductElement<VolumeElementTrait>
 {
   using Plan =
-      AffineGradientPlan<VolumeElementTrait, SimulationControl::kConservedVariableNumber, ViscousFluxEnum::BR2>;
+      AffineTensorGradientPlan<VolumeElementTrait, SimulationControl::kConservedVariableNumber, ViscousFluxEnum::BR2>;
   using WorkGroup = Plan::WorkGroup;
   using SharedMassInverse1d = Plan::SharedMassInverse1d;
   using SharedBatch = Plan::SharedBatch;
@@ -679,26 +738,10 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::up
                 }
               });
           // Coalesced warp-contiguous writeback of the current batch's face gradient slice to FaceContiguousArray.
-          const Isize local_id = work_item.localId();
-          const Isize write_local_element = local_id / WorkGroup::kThreadPerElement;
-          const Isize write_lane = local_id % WorkGroup::kThreadPerElement;
-          const Isize write_bucket_element = work_item.groupElementBase() + write_local_element;
-          if (write_bucket_element < bucket.count_) {
-            const Device::FaceMatrixView<Real,
-                                         SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
-                                         VolumeElementTrait::kMaxAdjacencyNodeNumber>
-                face_gradient = variable_interface_gradient_basis_function_coefficient_array
-                                    .template face<VolumeElementTrait::kMaxAdjacencyNodeNumber>(
-                                        bucket.global_offset_ + write_bucket_element, face_index);
-            Real* const destination =
-                face_gradient.data() + component_base * VolumeElementTrait::kMaxAdjacencyNodeNumber;
-            const Usize staging_base =
-                Plan::kFaceWritebackOffset + static_cast<Usize>(write_local_element * Plan::kBatchFaceScalars);
-            for (Isize scalar_index = write_lane; scalar_index < Plan::kBatchFaceScalars;
-                 scalar_index += WorkGroup::kThreadPerElement) {
-              destination[scalar_index] = shared_buffer[staging_base + static_cast<Usize>(scalar_index)];
-            }
-          }
+          VolumeElementSolverDevice::template writeStagedFaceGradientToGlobal<
+              VolumeElementTrait::kMaxAdjacencyNodeNumber, Plan::kBatchSize>(
+              work_item, bucket, shared_buffer, Plan::kFaceWritebackOffset, face_index, component_base,
+              variable_interface_gradient_basis_function_coefficient_array);
           work_item.barrier();
         }
         const SharedBatch total_solution =
@@ -716,6 +759,178 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::up
             for (Isize local_component = 0; local_component < Plan::kBatchSize; local_component++) {
               variable_gradient_basis_function_coefficient(component_base + local_component, gmsh_node) =
                   total_solution(local_component, tensor_node);
+            }
+          }
+        }
+        if constexpr (Plan::kBatchSize < SimulationControl::kConservedVariableNumber * SimulationControl::kDimension) {
+          if (component_base + Plan::kBatchSize <
+              SimulationControl::kConservedVariableNumber * SimulationControl::kDimension) {
+            work_item.barrier();
+          }
+        }
+      }
+    });
+  });
+}
+
+template <typename VolumeElementTrait, typename SimulationControl>
+inline void
+VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::updateAffineSimplexVolumeElementBR2Gradient(
+    const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, const ElementBucketRange bucket)
+  requires IsSimplexElement<VolumeElementTrait>
+{
+  using Plan =
+      AffineSimplexGradientPlan<VolumeElementTrait, SimulationControl::kConservedVariableNumber, ViscousFluxEnum::BR2>;
+  using WorkGroup = Plan::WorkGroup;
+  using SharedBatch = Plan::SharedBatch;
+  using SharedFaceProjection = Plan::SharedFaceProjection;
+  using SharedFace = Plan::SharedFace;
+  const Device::DenseVectorView<const Real, VolumeElementTrait::kAllAdjacencyBasisValueNumber>
+      nodal_adjacency_basis_function = volume_element_mesh.nodal_adjacency_basis_function_.view();
+  const Device::DenseMatrixView<const Real, VolumeElementTrait::kBasisFunctionNumber,
+                                VolumeElementTrait::kBasisFunctionNumber>
+      reference_mass_matrix_inverse = volume_element_mesh.reference_mass_matrix_inverse_.view();
+  const Device::ArrayView<const Real> affine_inverse_jacobian_determinant_array =
+      volume_element_mesh.affine_inverse_jacobian_determinant_.view();
+  const Device::ArrayView<const Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+                          VolumeElementTrait::kBasisFunctionNumber>
+      variable_volume_gradient_residual_array = this->variable_volume_gradient_residual_.view();
+  const Device::FaceContiguousArrayView<const Real, VolumeElementTrait, SimulationControl::kConservedVariableNumber>
+      variable_gradient_adjacency_quadrature_array = this->variable_gradient_adjacency_quadrature_.view();
+  const Device::FaceContiguousArrayView<const Real, VolumeElementTrait, VolumeElementTrait::kDimension>
+      adjacency_normal_vector_array = volume_element_mesh.adjacency_normal_vector_.view();
+  [[maybe_unused]] const Device::ArrayView<const std::uint8_t, VolumeElementTrait::kAdjacencyNumber>
+      br2_face_multiplier_array = volume_element_mesh.br2_face_multiplier_.view();
+  const Device::FaceContiguousArrayView<Real, VolumeElementTrait,
+                                        SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+                                        FaceExtentEnum::Node>
+      variable_interface_gradient_basis_function_coefficient_array =
+          this->variable_interface_gradient_basis_function_coefficient_.view();
+  const Device::ArrayView<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+                          VolumeElementTrait::kBasisFunctionNumber>
+      variable_gradient_basis_function_coefficient_array = this->variable_gradient_basis_function_coefficient_.view();
+  queue.submit([&](sycl::handler& cgh) -> void {
+    sycl::local_accessor<Real, 1> shared_buffer{sycl::range<1>{Plan::kSharedBufferSize}, cgh};
+    cgh.parallel_for(WorkGroup::getNdRange(bucket.count_), [=] [[gnu::always_inline]] (sycl::nd_item<1> index) -> void {
+      const typename WorkGroup::WorkItem work_item{index, bucket};
+      SharedBatch shared_residual{shared_buffer, work_item.local_element_, Plan::kResidualOffset};
+      SharedBatch shared_base{shared_buffer, work_item.local_element_, Plan::kBaseOffset};
+      SharedFaceProjection shared_face_projection{shared_buffer, work_item.local_element_, Plan::kFaceProjectionOffset};
+      [[maybe_unused]] const SharedFace shared_face{shared_buffer, Plan::kStageFace ? Plan::kFaceOffset : Usize{0}};
+      const Real inverse_jacobian_determinant =
+          work_item.isValid() ? affine_inverse_jacobian_determinant_array(work_item.bucketIndex(bucket)) : 0.0_r;
+      for (Isize component_base = 0;
+           component_base < SimulationControl::kConservedVariableNumber * SimulationControl::kDimension;
+           component_base += Plan::kBatchSize) {
+        if (work_item.isValid()) {
+          Device::loadMatrixToShared(work_item, variable_volume_gradient_residual_array.view(work_item.element_index_),
+                                     shared_residual, component_base);
+        }
+        work_item.barrier();
+        if (work_item.isValid()) {
+          for (Isize basis_index = work_item.local_thread_; basis_index < VolumeElementTrait::kBasisFunctionNumber;
+               basis_index += WorkGroup::kThreadPerElement) {
+            Device::StaticVector<Real, Plan::kBatchSize> base_sums;
+            MassOperatorDevice<VolumeElementTrait>::multiplySharedBySymmetricDenseColumn(
+                shared_residual, reference_mass_matrix_inverse, basis_index, base_sums);
+#pragma unroll
+            for (Isize local_component = 0; local_component < Plan::kBatchSize; local_component++) {
+              shared_base(local_component, basis_index) = base_sums(local_component) * inverse_jacobian_determinant;
+            }
+          }
+        }
+        work_item.barrier();
+#pragma clang loop unroll(disable)
+        for (Usize face = 0; face < VolumeElementTrait::kAdjacencyNumber; face++) {
+          const Isize face_index = static_cast<Isize>(face);
+          const Isize node_start = VolumeElementTrait::kAdjacencyNodeSequence[face];
+          VolumeElementSolverDevice::template projectRank1FaceGradientToShared<false, false, Plan::kStageFace>(
+              work_item, bucket, nodal_adjacency_basis_function, variable_gradient_adjacency_quadrature_array,
+              adjacency_normal_vector_array, face, component_base, shared_face, shared_face_projection);
+          Device::StaticVector<Real, Plan::kComponentGroup> face_gradient_values;
+          if (work_item.isValid()) {
+            const Isize task = work_item.local_thread_;
+            if (task < Plan::kLiftTaskCount) {
+              const Isize face_node_a = task % VolumeElementTrait::kMaxAdjacencyNodeNumber;
+              const Isize component_group = task / VolumeElementTrait::kMaxAdjacencyNodeNumber;
+              const Isize component_start = component_group * Plan::kComponentGroup;
+              const Isize volume_node_a =
+                  VolumeElementTrait::kPerAdjacencyNodeIndex[static_cast<Usize>(node_start + face_node_a)];
+              VolumeElementSolverDevice::template forEachValidSingleSlotComponent<Plan::kComponentGroup,
+                                                                                  Plan::kBatchSize>(
+                  component_start,
+                  [&] [[gnu::always_inline]] (const Isize /*delta_component*/, const Isize local_component) -> void {
+                    shared_residual(local_component, volume_node_a) +=
+                        shared_face_projection(local_component, face_node_a);
+                  });
+              Device::StaticVector<Real, Plan::kComponentGroup> lift_sums;
+              lift_sums.setZero();
+#pragma clang loop unroll_count(4)
+              for (Isize face_node_b = 0; face_node_b < VolumeElementTrait::kMaxAdjacencyNodeNumber; face_node_b++) {
+                const Isize volume_node_b =
+                    VolumeElementTrait::kPerAdjacencyNodeIndex[static_cast<Usize>(node_start + face_node_b)];
+                const Real mass_inverse = reference_mass_matrix_inverse(volume_node_a, volume_node_b);
+                VolumeElementSolverDevice::template forEachValidSingleSlotComponent<Plan::kComponentGroup,
+                                                                                    Plan::kBatchSize>(
+                    component_start,
+                    [&] [[gnu::always_inline]] (const Isize delta_component, const Isize local_component) -> void {
+                      lift_sums(delta_component) += shared_face_projection(local_component, face_node_b) * mass_inverse;
+                    });
+              }
+              const Real face_lift_scale = VolumeElementSolverDevice::getBR2StabilizationFactor(
+                                               br2_face_multiplier_array, work_item.element_index_, face_index) *
+                                           inverse_jacobian_determinant;
+              VolumeElementSolverDevice::template forEachValidSingleSlotComponent<Plan::kComponentGroup,
+                                                                                  Plan::kBatchSize>(
+                  component_start,
+                  [&] [[gnu::always_inline]] (const Isize delta_component, const Isize local_component) -> void {
+                    face_gradient_values(delta_component) =
+                        shared_base(local_component, volume_node_a) + face_lift_scale * lift_sums(delta_component);
+                  });
+            }
+          }
+          // Repurpose shared_face_projection storage as per-element row-major staging for coalesced G_face writeback.
+          work_item.barrier();
+          if (work_item.isValid()) {
+            const Isize task = work_item.local_thread_;
+            if (task < Plan::kLiftTaskCount) {
+              const Isize face_node_a = task % VolumeElementTrait::kMaxAdjacencyNodeNumber;
+              const Isize component_group = task / VolumeElementTrait::kMaxAdjacencyNodeNumber;
+              const Isize component_start = component_group * Plan::kComponentGroup;
+              const Usize staging_base =
+                  Plan::kFaceProjectionOffset + static_cast<Usize>(work_item.local_element_ * Plan::kBatchFaceScalars);
+              VolumeElementSolverDevice::template forEachValidSingleSlotComponent<Plan::kComponentGroup,
+                                                                                  Plan::kBatchSize>(
+                  component_start,
+                  [&] [[gnu::always_inline]] (const Isize delta_component, const Isize local_component) -> void {
+                    shared_buffer[staging_base +
+                                  static_cast<Usize>(local_component * VolumeElementTrait::kMaxAdjacencyNodeNumber +
+                                                     face_node_a)] = face_gradient_values(delta_component);
+                  });
+            }
+          }
+          work_item.barrier();
+          VolumeElementSolverDevice::template writeStagedFaceGradientToGlobal<
+              VolumeElementTrait::kMaxAdjacencyNodeNumber, Plan::kBatchSize>(
+              work_item, bucket, shared_buffer, Plan::kFaceProjectionOffset, face_index, component_base,
+              variable_interface_gradient_basis_function_coefficient_array);
+          work_item.barrier();
+        }
+        // Apply M_E^{-1} to the accumulated total residual R_total = R_base + sum_f E_f P_f.
+        if (work_item.isValid()) {
+          const Device::MatrixView<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+                                   VolumeElementTrait::kBasisFunctionNumber>
+              variable_gradient_basis_function_coefficient =
+                  variable_gradient_basis_function_coefficient_array.view(work_item.element_index_);
+          for (Isize basis_index = work_item.local_thread_; basis_index < VolumeElementTrait::kBasisFunctionNumber;
+               basis_index += WorkGroup::kThreadPerElement) {
+            Device::StaticVector<Real, Plan::kBatchSize> total_sums;
+            MassOperatorDevice<VolumeElementTrait>::multiplySharedBySymmetricDenseColumn(
+                shared_residual, reference_mass_matrix_inverse, basis_index, total_sums);
+#pragma unroll
+            for (Isize local_component = 0; local_component < Plan::kBatchSize; local_component++) {
+              variable_gradient_basis_function_coefficient(component_base + local_component, basis_index) =
+                  total_sums(local_component) * inverse_jacobian_determinant;
             }
           }
         }
@@ -829,20 +1044,7 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::assembleRecurs
                            Plan::kNodesPerThread>
           face_residual_sum;
       face_residual_sum.setZero();
-      auto for_each_valid_component = [&] [[gnu::always_inline]] (const Isize component_start, auto&& body) -> void {
-#pragma unroll
-        for (Isize delta_component = 0; delta_component < Plan::kComponentGroup; delta_component++) {
-          if constexpr (Plan::kExactComponentDivision) {
-            body(delta_component, component_start + delta_component);
-          } else {
-            if (delta_component + 1 < Plan::kComponentGroup ||
-                component_start + delta_component <
-                    SimulationControl::kConservedVariableNumber * SimulationControl::kDimension) {
-              body(delta_component, component_start + delta_component);
-            }
-          }
-        }
-      };
+      constexpr Isize kTotalComponents{SimulationControl::kConservedVariableNumber * SimulationControl::kDimension};
 #pragma clang loop unroll(disable)
       for (Usize face = 0; face < VolumeElementTrait::kAdjacencyNumber; face++) {
         const Isize face_index = static_cast<Isize>(face);
@@ -883,7 +1085,8 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::assembleRecurs
 #pragma clang loop unroll_count(4)
             for (Isize face_node_b = 0; face_node_b < Layout::kFaceNodeNumber; face_node_b++) {
               const Real operator_value = shared_face_operator(0, packedSymmetricIndex(face_node_a, face_node_b));
-              for_each_valid_component(
+              VolumeElementSolverDevice::template forEachValidSingleSlotComponent<Plan::kComponentGroup,
+                                                                                  kTotalComponents>(
                   component_start,
                   [&] [[gnu::always_inline]] (const Isize delta_component, const Isize component) -> void {
                     lift_sums(delta_component) += shared_face_projection(component, face_node_b) * operator_value;
@@ -896,7 +1099,8 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::assembleRecurs
                 base_gradient = variable_gradient_basis_function_coefficient_array.view(work_item.element_index_);
             const Real stabilization_factor = VolumeElementSolverDevice::getBR2StabilizationFactor(
                 br2_face_multiplier_array, work_item.element_index_, face_index);
-            for_each_valid_component(
+            VolumeElementSolverDevice::template forEachValidSingleSlotComponent<Plan::kComponentGroup,
+                                                                                kTotalComponents>(
                 component_start,
                 [&] [[gnu::always_inline]] (const Isize delta_component, const Isize component) -> void {
                   face_gradient_values(delta_component) =
@@ -914,7 +1118,8 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::assembleRecurs
             const Isize component_start = component_group * Plan::kComponentGroup;
             const Usize staging_base =
                 Plan::kFaceProjectionOffset + static_cast<Usize>(work_item.local_element_ * Plan::kFaceScalars);
-            for_each_valid_component(
+            VolumeElementSolverDevice::template forEachValidSingleSlotComponent<Plan::kComponentGroup,
+                                                                                kTotalComponents>(
                 component_start,
                 [&] [[gnu::always_inline]] (const Isize delta_component, const Isize component) -> void {
                   shared_buffer[staging_base + static_cast<Usize>(component * Layout::kFaceNodeNumber + face_node_a)] =
@@ -923,24 +1128,9 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::assembleRecurs
           }
         }
         work_item.barrier();
-        const Isize write_local_element = local_id / WorkGroup::kThreadPerElement;
-        const Isize write_lane = local_id % WorkGroup::kThreadPerElement;
-        const Isize write_bucket_element = group_element_base + write_local_element;
-        if (write_bucket_element < bucket.count_) {
-          const Device::FaceMatrixView<Real,
-                                       SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
-                                       Layout::kFaceNodeNumber>
-              face_gradient =
-                  variable_interface_gradient_basis_function_coefficient_array.template face<Layout::kFaceNodeNumber>(
-                      bucket.global_offset_ + write_bucket_element, face_index);
-          Real* const destination = face_gradient.data();
-          const Usize staging_base =
-              Plan::kFaceProjectionOffset + static_cast<Usize>(write_local_element * Plan::kFaceScalars);
-          for (Isize scalar_index = write_lane; scalar_index < Plan::kFaceScalars;
-               scalar_index += WorkGroup::kThreadPerElement) {
-            destination[scalar_index] = shared_buffer[staging_base + static_cast<Usize>(scalar_index)];
-          }
-        }
+        VolumeElementSolverDevice::template writeStagedFaceGradientToGlobal<Layout::kFaceNodeNumber, kTotalComponents>(
+            work_item, bucket, shared_buffer, Plan::kFaceProjectionOffset, face_index, 0,
+            variable_interface_gradient_basis_function_coefficient_array);
         work_item.barrier();
       }
       // Write r_total = r_b + sum_f E_f p_f to variable_gradient_basis_function_coefficient_ for the final solve.
@@ -1082,19 +1272,36 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::solveRecursive
 }
 
 template <typename VolumeElementTrait, typename SimulationControl>
+template <bool IsAffine>
 inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::updateDenseVolumeElementBR1Gradient(
     const VolumeElementMeshDevice<VolumeElementTrait>& volume_element_mesh, const ElementBucketRange bucket)
-  requires(!UsesRecursiveWoodburyMassInverse<VolumeElementTrait>)
+  requires(!UsesRecursiveWoodburyMassInverse<VolumeElementTrait> && (!IsAffine || IsSimplexElement<VolumeElementTrait>))
 {
-  using Plan = DenseBR1GradientPlan<VolumeElementTrait, SimulationControl::kConservedVariableNumber>;
+  using Plan = decltype([]() consteval {
+    if constexpr (IsAffine) {
+      return std::type_identity<AffineSimplexGradientPlan<
+          VolumeElementTrait, SimulationControl::kConservedVariableNumber, ViscousFluxEnum::BR1>>{};
+    } else {
+      return std::type_identity<
+          DenseBR1GradientPlan<VolumeElementTrait, SimulationControl::kConservedVariableNumber>>{};
+    }
+  }())::type;
   using WorkGroup = Plan::WorkGroup;
   using SharedResidual = Plan::SharedResidual;
   using SharedFace = Plan::SharedFace;
   const Device::DenseVectorView<const Real, VolumeElementTrait::kAllAdjacencyBasisValueNumber>
       nodal_adjacency_basis_function = volume_element_mesh.nodal_adjacency_basis_function_.view();
-  const Device::ArrayView<const Real, VolumeElementTrait::kBasisFunctionNumber,
-                          VolumeElementTrait::kBasisFunctionNumber>
-      local_mass_matrix_inverse_array = volume_element_mesh.local_mass_matrix_inverse_.view();
+  [[maybe_unused]] Device::DenseMatrixView<const Real, VolumeElementTrait::kBasisFunctionNumber,
+                                           VolumeElementTrait::kBasisFunctionNumber> reference_mass_matrix_inverse;
+  [[maybe_unused]] Device::ArrayView<const Real> affine_inverse_jacobian_determinant_array;
+  [[maybe_unused]] Device::ArrayView<const Real, VolumeElementTrait::kBasisFunctionNumber,
+                                     VolumeElementTrait::kBasisFunctionNumber> local_mass_matrix_inverse_array;
+  if constexpr (IsAffine) {
+    reference_mass_matrix_inverse = volume_element_mesh.reference_mass_matrix_inverse_.view();
+    affine_inverse_jacobian_determinant_array = volume_element_mesh.affine_inverse_jacobian_determinant_.view();
+  } else {
+    local_mass_matrix_inverse_array = volume_element_mesh.local_mass_matrix_inverse_.view();
+  }
   const Device::ArrayView<const Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
                           VolumeElementTrait::kBasisFunctionNumber>
       variable_volume_gradient_residual_array = this->variable_volume_gradient_residual_.view();
@@ -1111,22 +1318,18 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::up
       const typename WorkGroup::WorkItem work_item{index, bucket};
       SharedResidual shared_residual{shared_buffer, work_item.local_element_, Plan::kResidualOffset};
       [[maybe_unused]] const SharedFace shared_face{shared_buffer, Plan::kStageFace ? Plan::kFaceOffset : Usize{0}};
+      [[maybe_unused]] Real inverse_jacobian_determinant = 1.0_r;
+      if constexpr (IsAffine) {
+        if (work_item.isValid()) {
+          inverse_jacobian_determinant = affine_inverse_jacobian_determinant_array(work_item.bucketIndex(bucket));
+        }
+      }
       for (Isize component_base = 0;
            component_base < SimulationControl::kConservedVariableNumber * SimulationControl::kDimension;
            component_base += Plan::kBatchSize) {
         if (work_item.isValid()) {
-          const Device::MatrixView<const Real,
-                                   SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
-                                   VolumeElementTrait::kBasisFunctionNumber>
-              volume_gradient_residual = variable_volume_gradient_residual_array.view(work_item.element_index_);
-          for (Isize basis_index = work_item.local_thread_; basis_index < VolumeElementTrait::kBasisFunctionNumber;
-               basis_index += WorkGroup::kThreadPerElement) {
-#pragma unroll
-            for (Isize local_component = 0; local_component < Plan::kBatchSize; local_component++) {
-              shared_residual(local_component, basis_index) =
-                  volume_gradient_residual(component_base + local_component, basis_index);
-            }
-          }
+          Device::loadMatrixToShared(work_item, variable_volume_gradient_residual_array.view(work_item.element_index_),
+                                     shared_residual, component_base);
         }
         work_item.barrier();
 #pragma clang loop unroll(disable)
@@ -1136,9 +1339,11 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::up
               adjacency_normal_vector_array, face, component_base, shared_face, shared_residual);
         }
         if (work_item.isValid()) {
-          const Device::MatrixView<const Real, VolumeElementTrait::kBasisFunctionNumber,
-                                   VolumeElementTrait::kBasisFunctionNumber>
-              local_mass_matrix_inverse = local_mass_matrix_inverse_array.view(work_item.bucketIndex(bucket));
+          [[maybe_unused]] Device::MatrixView<const Real, VolumeElementTrait::kBasisFunctionNumber,
+                                              VolumeElementTrait::kBasisFunctionNumber> local_mass_matrix_inverse;
+          if constexpr (!IsAffine) {
+            local_mass_matrix_inverse = local_mass_matrix_inverse_array.view(work_item.bucketIndex(bucket));
+          }
           const Device::MatrixView<Real, SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
                                    VolumeElementTrait::kBasisFunctionNumber>
               variable_gradient_basis_function_coefficient =
@@ -1146,11 +1351,21 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::up
           for (Isize basis_index = work_item.local_thread_; basis_index < VolumeElementTrait::kBasisFunctionNumber;
                basis_index += WorkGroup::kThreadPerElement) {
             Device::StaticVector<Real, Plan::kBatchSize> mass_sums;
-            Device::multiplySharedByMatrixColumn(shared_residual, local_mass_matrix_inverse, basis_index, mass_sums);
+            if constexpr (IsAffine) {
+              MassOperatorDevice<VolumeElementTrait>::multiplySharedBySymmetricDenseColumn(
+                  shared_residual, reference_mass_matrix_inverse, basis_index, mass_sums);
+            } else {
+              Device::multiplySharedByMatrixColumn(shared_residual, local_mass_matrix_inverse, basis_index, mass_sums);
+            }
 #pragma unroll
             for (Isize local_component = 0; local_component < Plan::kBatchSize; local_component++) {
-              variable_gradient_basis_function_coefficient(component_base + local_component, basis_index) =
-                  mass_sums(local_component);
+              if constexpr (IsAffine) {
+                variable_gradient_basis_function_coefficient(component_base + local_component, basis_index) =
+                    mass_sums(local_component) * inverse_jacobian_determinant;
+              } else {
+                variable_gradient_basis_function_coefficient(component_base + local_component, basis_index) =
+                    mass_sums(local_component);
+              }
             }
           }
         }
@@ -1210,18 +1425,8 @@ inline void VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::up
            component_base < SimulationControl::kConservedVariableNumber * SimulationControl::kDimension;
            component_base += Plan::kBatchSize) {
         if (work_item.isValid()) {
-          const Device::MatrixView<const Real,
-                                   SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
-                                   VolumeElementTrait::kBasisFunctionNumber>
-              volume_gradient_residual = variable_volume_gradient_residual_array.view(work_item.element_index_);
-          for (Isize basis_index = work_item.local_thread_; basis_index < VolumeElementTrait::kBasisFunctionNumber;
-               basis_index += WorkGroup::kThreadPerElement) {
-#pragma unroll
-            for (Isize local_component = 0; local_component < Plan::kBatchSize; local_component++) {
-              shared_total(local_component, basis_index) =
-                  volume_gradient_residual(component_base + local_component, basis_index);
-            }
-          }
+          Device::loadMatrixToShared(work_item, variable_volume_gradient_residual_array.view(work_item.element_index_),
+                                     shared_total, component_base);
         }
         work_item.barrier();
         if (work_item.isValid()) {
@@ -1328,7 +1533,13 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::updateVolumeEl
     if constexpr (SimulationControl::kViscousFlux == ViscousFluxEnum::BR1) {
       if constexpr (SupportsAffineGeometry<VolumeElementTrait>) {
         volume_element_mesh.forEachAffineBucket([&](const ElementBucketRange bucket) -> void {
-          this->updateAffineVolumeElementBR1Gradient(volume_element_mesh, bucket);
+          if constexpr (IsTensorProductElement<VolumeElementTrait>) {
+            this->updateAffineTensorVolumeElementBR1Gradient(volume_element_mesh, bucket);
+          } else if constexpr (IsSimplexElement<VolumeElementTrait>) {
+            this->template updateDenseVolumeElementBR1Gradient<true>(volume_element_mesh, bucket);
+          } else {
+            static_assert(false, "Unsupported affine-capable volume element.");
+          }
         });
       }
       const ElementBucketRange non_affine_bucket = volume_element_mesh.nonAffineBucket();
@@ -1337,13 +1548,19 @@ VolumeElementSolverDevice<VolumeElementTrait, SimulationControl>::updateVolumeEl
           this->assembleRecursiveWoodburyVolumeElementBR1GradientResidual(volume_element_mesh, non_affine_bucket);
           this->template solveRecursiveWoodburyVolumeElementGradientBatch<true>(volume_element_mesh, non_affine_bucket);
         } else {
-          this->updateDenseVolumeElementBR1Gradient(volume_element_mesh, non_affine_bucket);
+          this->template updateDenseVolumeElementBR1Gradient<false>(volume_element_mesh, non_affine_bucket);
         }
       }
     } else if constexpr (SimulationControl::kViscousFlux == ViscousFluxEnum::BR2) {
       if constexpr (SupportsAffineGeometry<VolumeElementTrait>) {
         volume_element_mesh.forEachAffineBucket([&](const ElementBucketRange bucket) -> void {
-          this->updateAffineVolumeElementBR2Gradient(volume_element_mesh, bucket);
+          if constexpr (IsTensorProductElement<VolumeElementTrait>) {
+            this->updateAffineTensorVolumeElementBR2Gradient(volume_element_mesh, bucket);
+          } else if constexpr (IsSimplexElement<VolumeElementTrait>) {
+            this->updateAffineSimplexVolumeElementBR2Gradient(volume_element_mesh, bucket);
+          } else {
+            static_assert(false, "Unsupported affine-capable volume element.");
+          }
         });
       }
       const ElementBucketRange non_affine_bucket = volume_element_mesh.nonAffineBucket();
