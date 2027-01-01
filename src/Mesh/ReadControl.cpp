@@ -1092,6 +1092,7 @@ struct Mesh : MeshData<SimulationControl> {
         adjacency_element_mesh.computeAdjacencyElementInterfaceCandidateCache(rotation_center, rotation_axis);
       }
     });
+    gmsh::clear();
     if constexpr (IsNS<SimulationControl::kEquationModel>) {
       this->computeVolumeElementAdjacencyNormalVector();
       if constexpr (SimulationControl::kViscousFlux == ViscousFluxEnum::BR2) {

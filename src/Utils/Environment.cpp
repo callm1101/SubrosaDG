@@ -38,6 +38,7 @@ struct Environment {
     gmsh::option::setNumber("General.NumThreads", kNumberOfPhysicalCores - 1);
 #endif  // SUBROSA_DG_DEVELOP
     gmsh::option::setNumber("Mesh.SaveAll", 1);
+    gmsh::option::setNumber("Mesh.Reproducible", 1);
   }
 
   ~Environment() { gmsh::finalize(); }

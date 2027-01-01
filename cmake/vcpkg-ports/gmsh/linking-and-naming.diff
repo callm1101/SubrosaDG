@@ -1,17 +1,16 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 46937b2..67ddec5 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -1748,6 +1748,7 @@ endforeach()
+@@ -1825,6 +1825,7 @@ endforeach()
  if(ENABLE_BUILD_LIB)
    add_library(lib STATIC ${GMSH_SRC})
    set_target_properties(lib PROPERTIES OUTPUT_NAME gmsh)
 +  target_link_libraries(lib ${LINK_LIBRARIES})
    if(MSVC)
-     set_target_properties(lib PROPERTIES DEBUG_POSTFIX d)
-     if(ENABLE_MSVC_STATIC_RUNTIME)
-@@ -1793,26 +1794,23 @@ endif()
-
+     # the three targets are called gmsh: give their debug files different names
+     set_target_properties(lib PROPERTIES DEBUG_POSTFIX d
+@@ -1884,26 +1885,23 @@ endif()
+ 
  # binary targets
  if(HAVE_FLTK)
 -  if(ENABLE_BUILD_DYNAMIC)
@@ -44,6 +43,6 @@ index 46937b2..67ddec5 100644
  endif()
 -target_link_libraries(gmsh ${LINK_LIBRARIES})
 +set_target_properties(gmsh PROPERTIES PDB_NAME gmsh.exe)
-
- # OS specific linker options
- if(WIN32 AND NOT MSVC)
+ 
+ if(HAVE_MATGMSH AND (TARGET shared OR TARGET lib))
+   if(TARGET shared)

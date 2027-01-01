@@ -174,10 +174,15 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::getAdjacenc
 {
   std::vector<std::size_t> adjacency_node_tags;
   gmsh::model::mesh::getElementEdgeNodes(VolumeElementTrait::kGmshTypeNumber, adjacency_node_tags);
-  std::vector<std::size_t> adjacency_basic_node_tags;
-  gmsh::model::mesh::getElementEdgeNodes(VolumeElementTrait::kGmshTypeNumber, adjacency_basic_node_tags, -1, true);
   const Usize all_adjacency_number =
       static_cast<Usize>(adjacency_node_tags.size() / AdjacencyElementTrait::kAllNodeNumber);
+  std::vector<std::size_t> adjacency_basic_node_tags(all_adjacency_number * AdjacencyElementTrait::kBasicNodeNumber);
+  for (Usize i = 0; i < all_adjacency_number; i++) {
+    for (Usize j = 0; j < AdjacencyElementTrait::kBasicNodeNumber; j++) {
+      adjacency_basic_node_tags[i * AdjacencyElementTrait::kBasicNodeNumber + j] =
+          adjacency_node_tags[i * AdjacencyElementTrait::kAllNodeNumber + j];
+    }
+  }
   std::vector<std::size_t> edge_tags;
   std::vector<int> edge_orientations;
   gmsh::model::mesh::getEdges(adjacency_basic_node_tags, edge_tags, edge_orientations);
@@ -225,17 +230,21 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::getAdjacenc
   requires Is2dElement<AdjacencyElementTrait>
 {
   std::vector<std::size_t> adjacency_node_tags;
-  gmsh::model::mesh::getElementFaceNodes(VolumeElementTrait::kGmshTypeNumber, AdjacencyElementTrait::kBasicNodeNumber,
-                                         adjacency_node_tags);
-  std::vector<std::size_t> adjacency_basic_node_tags;
-  gmsh::model::mesh::getElementFaceNodes(VolumeElementTrait::kGmshTypeNumber, AdjacencyElementTrait::kBasicNodeNumber,
-                                         adjacency_basic_node_tags, -1, true);
+  gmsh::model::mesh::getElementFaceNodesByType(VolumeElementTrait::kGmshTypeNumber,
+                                               AdjacencyElementTrait::kBasicNodeNumber, adjacency_node_tags);
   const Usize all_adjacency_number =
       static_cast<Usize>(adjacency_node_tags.size() / AdjacencyElementTrait::kAllNodeNumber);
+  std::vector<std::size_t> adjacency_basic_node_tags(all_adjacency_number * AdjacencyElementTrait::kBasicNodeNumber);
+  for (Usize i = 0; i < all_adjacency_number; i++) {
+    for (Usize j = 0; j < AdjacencyElementTrait::kBasicNodeNumber; j++) {
+      adjacency_basic_node_tags[i * AdjacencyElementTrait::kBasicNodeNumber + j] =
+          adjacency_node_tags[i * AdjacencyElementTrait::kAllNodeNumber + j];
+    }
+  }
   std::vector<std::size_t> face_tags;
   std::vector<int> face_orientations;
-  gmsh::model::mesh::getFaces(AdjacencyElementTrait::kBasicNodeNumber, adjacency_basic_node_tags, face_tags,
-                              face_orientations);
+  gmsh::model::mesh::getFacesByType(AdjacencyElementTrait::kBasicNodeNumber, adjacency_basic_node_tags, face_tags,
+                                    face_orientations);
   std::vector<std::size_t> element_tags;
   std::vector<std::size_t> element_node_tags;
   gmsh::model::mesh::getElementsByType(VolumeElementTrait::kGmshTypeNumber, element_tags, element_node_tags);
@@ -423,12 +432,12 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::fixAdjacenc
       }
       std::vector<std::size_t> face_tags_master;
       std::vector<int> face_orientations_master;
-      gmsh::model::mesh::getFaces(AdjacencyElementTrait::kBasicNodeNumber, basic_node_tags_master, face_tags_master,
-                                  face_orientations_master);
+      gmsh::model::mesh::getFacesByType(AdjacencyElementTrait::kBasicNodeNumber, basic_node_tags_master,
+                                        face_tags_master, face_orientations_master);
       std::vector<std::size_t> face_tags;
       std::vector<int> face_orientations;
-      gmsh::model::mesh::getFaces(AdjacencyElementTrait::kBasicNodeNumber, basic_node_tags, face_tags,
-                                  face_orientations);
+      gmsh::model::mesh::getFacesByType(AdjacencyElementTrait::kBasicNodeNumber, basic_node_tags, face_tags,
+                                        face_orientations);
       for (const auto [raw_face_tag_master, raw_face_tag] : std::views::zip(face_tags_master, face_tags)) {
         const Isize face_tag_master = static_cast<Isize>(raw_face_tag_master);
         const Isize face_tag = static_cast<Isize>(raw_face_tag);
@@ -826,26 +835,16 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::getAdjacencyElementInte
     const Eigen::Matrix<Real, AdjacencyElementTrait::kDimension + 1, Eigen::Dynamic>& node_coordinate,
     const AdjacencyElementMeshSupplemental<AdjacencyElementTrait>& adjacency_element_mesh_supplemental,
     MeshPhysical& physical) {
-  std::size_t max_tag;
-  gmsh::model::mesh::getMaxElementTag(max_tag);
-  const int entity_tag = gmsh::model::addDiscreteEntity(AdjacencyElementTrait::kDimension);
-  std::vector<std::size_t> interior_gmsh_tag(static_cast<Usize>(this->interior_number_));
-  std::vector<std::size_t> interior_node_tag(
-      static_cast<Usize>(this->interior_number_ * AdjacencyElementTrait::kAllNodeNumber));
   for (const auto [index, interior_tag] :
        std::views::enumerate(std::views::concat(adjacency_element_mesh_supplemental.interior_static_tag_,
                                                 adjacency_element_mesh_supplemental.interior_rotate_tag_))) {
-    const Isize i = static_cast<Isize>(index);
-    const Isize element_index = i;
-    interior_gmsh_tag[static_cast<Usize>(i)] = max_tag + static_cast<std::size_t>(i) + 1;
+    const Isize element_index = static_cast<Isize>(index);
     const PerAdjacencyElementInformation<AdjacencyElementTrait>& adjacency_element_information =
         adjacency_element_mesh_supplemental.information_map_.at(interior_tag);
     for (Isize j = 0; j < AdjacencyElementTrait::kAllNodeNumber; j++) {
       this->node_coordinate_(element_index).col(j) =
           node_coordinate.col(adjacency_element_information.node_tag_[static_cast<Usize>(j)] - 1);
       this->node_tag_(element_index)(j) = adjacency_element_information.node_tag_[static_cast<Usize>(j)];
-      interior_node_tag[static_cast<Usize>(i * AdjacencyElementTrait::kAllNodeNumber + j)] =
-          static_cast<std::size_t>(adjacency_element_information.node_tag_[static_cast<Usize>(j)]);
     }
     this->adjacency_right_rotation_(element_index) = adjacency_element_information.right_rotation_;
     const AdjacencyParentRecord& left_parent = adjacency_element_information.parents_[0];
@@ -860,8 +859,6 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::getAdjacencyElementInte
         .gmsh_type_ = right_parent.gmsh_type_};
     this->node_coordinate_initial_(element_index) = this->node_coordinate_(element_index);
   }
-  gmsh::model::mesh::addElementsByType(entity_tag, AdjacencyElementTrait::kGmshTypeNumber, interior_gmsh_tag,
-                                       interior_node_tag);
 }
 
 template <typename AdjacencyElementTrait>
@@ -906,12 +903,6 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::getAdjacencyElementInte
     const Eigen::Matrix<Real, AdjacencyElementTrait::kDimension + 1, Eigen::Dynamic>& node_coordinate,
     const AdjacencyElementMeshSupplemental<AdjacencyElementTrait>& adjacency_element_mesh_supplemental,
     MeshPhysical& physical) {
-  std::size_t max_tag;
-  gmsh::model::mesh::getMaxElementTag(max_tag);
-  const int entity_tag = gmsh::model::addDiscreteEntity(AdjacencyElementTrait::kDimension);
-  std::vector<std::size_t> interface_gmsh_tag(2 * static_cast<Usize>(this->interface_number_));
-  std::vector<std::size_t> interface_node_tag(
-      2 * static_cast<Usize>(this->interface_number_ * AdjacencyElementTrait::kAllNodeNumber));
   for (Isize i = 0; i < this->interface_number_; i++) {
     const PerAdjacencyElementInformation<AdjacencyElementTrait>& adjacency_element_information =
         adjacency_element_mesh_supplemental.information_map_.at(
@@ -920,9 +911,6 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::getAdjacencyElementInte
       const bool is_static = parent_record.interior_condition_type_ == InteriorConditionEnum::Static;
       const Isize interface_local_index = i + (is_static ? 0 : this->interface_number_);
       const Isize element_index = this->interior_number_ + this->boundary_number_ + interface_local_index;
-      interface_gmsh_tag[static_cast<Usize>(interface_local_index)] =
-          max_tag + static_cast<std::size_t>(i) + 1UZ +
-          static_cast<std::size_t>(parent) * static_cast<std::size_t>(this->interface_number_);
       this->boundary_condition_type_(element_index) =
           is_static ? BoundaryConditionEnum::InterfaceStatic : BoundaryConditionEnum::InterfaceRotate;
       const std::array<Isize, AdjacencyElementTrait::kAllNodeNumber>& parent_node_tag =
@@ -931,8 +919,6 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::getAdjacencyElementInte
         const Isize node_tag = parent_node_tag[static_cast<Usize>(j)];
         this->node_tag_(element_index)(j) = node_tag;
         this->node_coordinate_(element_index).col(j) = node_coordinate.col(node_tag - 1);
-        interface_node_tag[static_cast<Usize>(interface_local_index * AdjacencyElementTrait::kAllNodeNumber + j)] =
-            static_cast<std::size_t>(node_tag);
       }
       this->left_parent_(element_index) = {
           .index_ = physical.gmsh_tag_to_element_physical_information_.at(parent_record.gmsh_tag_).element_index_,
@@ -941,8 +927,6 @@ inline void AdjacencyElementMesh<AdjacencyElementTrait>::getAdjacencyElementInte
       this->node_coordinate_initial_(element_index) = this->node_coordinate_(element_index);
     }
   }
-  gmsh::model::mesh::addElementsByType(entity_tag, AdjacencyElementTrait::kGmshTypeNumber, interface_gmsh_tag,
-                                       interface_node_tag);
 }
 
 template <typename AdjacencyElementTrait>

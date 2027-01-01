@@ -1,7 +1,7 @@
 vcpkg_download_distfile(ARCHIVE
     URLS "https://gmsh.info/src/gmsh-${VERSION}-source.tgz"
     FILENAME "gmsh-${VERSION}-source.tgz"
-    SHA512 f757688ed08b0c37ad3ebcf98b7661c385a434f83672fcad9c7f406afecc00fb1df6ef955a7ac76e54662ef95bcf2ca8a5d133c02603122ba5507f2d5359674e
+    SHA512 33673d7f2655080b88dcf87a55fbaeab23470502225ef02a4fbee368d1e0a41dfe0107e22db904db4b0a1b756b3a6e555f4c192d719bd7937badc1c5f6149ebf
 )
 vcpkg_extract_source_archive(
     SOURCE_PATH
@@ -29,21 +29,22 @@ vcpkg_cmake_configure(
         -DENABLE_SYSTEM_CONTRIB=OFF
         # Manually enable some features
         -DENABLE_MESH=ON
-        -DENABLE_ALGLIB=ON
-        -DENABLE_ANN=ON
         -DENABLE_BLOSSOM=ON
         -DENABLE_EIGEN=ON
+        -DENABLE_GMM=ON
+        -DENABLE_OCTREE_SIZE_FIELD=ON
         -DENABLE_OPENMP=ON
         -DENABLE_OPTHOM=ON
+        -DENABLE_SOLVER=ON
         -DENABLE_TINYOBJLOADER=ON
         # Not implement
         -DENABLE_BLAS_LAPACK=OFF
-        -DENABLE_CAIRO=OFF
         -DENABLE_PROFILE=OFF
         -DENABLE_CGNS=OFF
         -DENABLE_CGNS_CPEX0045=OFF
+        -DENABLE_FFMPEG=OFF
         -DENABLE_GRAPHICS=OFF # Requires mesh, post, plugins and onelab
-        -DENABLE_GMP=OFF
+        -DENABLE_HIERARCHICAL_BASIS=OFF
         -DENABLE_PARSER=OFF
         -DENABLE_PLUGINS=OFF
         -DENABLE_POST=OFF
@@ -51,32 +52,34 @@ vcpkg_cmake_configure(
         -DENABLE_PRIVATE_API=OFF
         -DENABLE_PRO=OFF
         -DENABLE_QUADMESHINGTOOLS=OFF
-        -DENABLE_TOUCHBAR=OFF
         -DENABLE_VISUDEV=OFF
         -DENABLE_WRAP_JAVA=OFF
         -DENABLE_WRAP_PYTHON=OFF
         # Optional features, disable by default
+        -DENABLE_BOUNDARY_LAYERS=OFF
+        -DENABLE_DISCRETECAD=OFF
+        -DENABLE_DUAL_MESH=OFF
+        -DENABLE_MATGMSH=OFF
         -DENABLE_MPI=OFF
+        -DENABLE_NONCONFORMAL_REFINEMENT=OFF
         -DENABLE_OCC=OFF
         -DENABLE_OCC_CAF=OFF
         -DENABLE_OCC_STATIC=OFF
         -DENABLE_OCC_TBB=OFF
         -DENABLE_ZIPPER=OFF
-        # Requies dependencies which not included in vcpkg yet
+        # Requires dependencies which not included in vcpkg yet
         -DENABLE_3M=OFF
         -DENABLE_BAMG=OFF
-        -DENABLE_DINTEGRATION=OFF
         -DENABLE_DOMHEX=OFF
         -DENABLE_FLTK=OFF # Needs executable fltk-config
         -DENABLE_GEOMETRYCENTRAL=OFF
         -DENABLE_GETDP=OFF
-        -DENABLE_GMM=OFF
         -DENABLE_HXT=OFF
-        -DENABLE_KBIPACK=OFF
         -DENABLE_MATHEX=OFF
         -DENABLE_MED=OFF
         -DENABLE_MESQUITE=OFF
         -DENABLE_METIS=OFF
+        -DENABLE_MTMETIS=OFF
         -DENABLE_MMG=OFF
         -DENABLE_MPEG_ENCODE=OFF
         -DENABLE_MUMPS=OFF
@@ -85,20 +88,12 @@ vcpkg_cmake_configure(
         -DENABLE_NUMPY=OFF
         -DENABLE_PETSC4PY=OFF
         -DENABLE_ONELAB=OFF
-        -DENABLE_ONELAB_METAMODEL=OFF
         -DENABLE_OPENACC=OFF
-        -DENABLE_OSMESA=OFF
-        -DENABLE_P4EST=OFF
         -DENABLE_PETSC=OFF
-        -DENABLE_QUADTRI=OFF
-        -DENABLE_REVOROPT=OFF
         -DENABLE_SLEPC=OFF
-        -DENABLE_SOLVER=OFF
         -DENABLE_TCMALLOC=OFF
         -DENABLE_TINYXML2=OFF
-        -DENABLE_UNTANGLE=OFF
         -DENABLE_VOROPP=OFF
-        -DENABLE_WINSLOWUNTANGLER=OFF
         # experimental
         -DENABLE_BUILD_ANDROID=OFF
         -DENABLE_BUILD_IOS=OFF
@@ -106,6 +101,7 @@ vcpkg_cmake_configure(
         -DENABLE_OS_SPECIFIC_INSTALL=OFF # Needs system permission
         -DENABLE_RPATH=OFF # Should use dependencies in vcpkg
         -DENABLE_TESTS=OFF
+        -DENABLE_GUI_TESTS=OFF
 )
 
 vcpkg_cmake_install()
