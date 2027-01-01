@@ -1,0 +1,136 @@
+# Antigravity workspace ignore rules for SubrosaDG
+# Uses standard .gitignore glob syntax to isolate build artifacts,
+# duplicate worktrees, caches, and personal scripts from agent indexing/access.
+
+# ==========================================
+# Build outputs, CMake & vcpkg artifacts
+# ==========================================
+[Bb]uild/
+[Dd]ebug/
+[Dd]ebugPublic/
+[Rr]elease/
+[Rr]eleases/
+x64/
+x86/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+bld/
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+
+CMakeLists.txt.user
+CMakeCache.txt
+CMakeFiles/
+CMakeScripts/
+Testing/
+Makefile
+build.ninja
+cmake_install.cmake
+install_manifest.txt
+compile_commands.json
+CTestTestfile.cmake
+_deps/
+vcpkg_installed/
+
+# Compiled binaries, objects & libraries
+*.d
+*.slo
+*.lo
+*.o
+*.gch
+*.pch
+*.so
+*.dylib
+*.dll
+*.mod
+*.smod
+*.lai
+*.la
+*.a
+*.lib
+*.exe
+*.out
+*.app
+
+# ==========================================
+# Worktrees
+# ==========================================
+/worktree/
+
+# ==========================================
+# Caches, VCS, Sync & IDE/OS metadata
+# ==========================================
+.git/
+.[Cc]ache/
+*.[Cc]ache
+.stfolder/
+.stignore
+.sync.ffs_db
+.vscode/
+.idea/
+.VSCodeCounter/
+.gdbinit
+.lldbinit
+.DS_Store
+*.DS_Store
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
+# ==========================================
+# Generated docs & LaTeX auxiliary files
+# ==========================================
+docs/html/
+docs/latex/
+docs/xml/
+
+*.aux
+*.lof
+*.log
+*.lot
+*.fls
+*.toc
+*.fmt
+*.fot
+*.cb
+*.cb2
+.*.lb
+*.dvi
+*.xdv
+*-converted-to.*
+*.ps
+*.eps
+*.bbl
+*.bcf
+*.blg
+*-blx.aux
+*-blx.bib
+*.run.xml
+*.fdb_latexmk
+*.synctex.gz
+*.synctex(busy)
+*.synctex.gz(busy)
+*.pdfsync
+
+# ==========================================
+# Binary media & large simulation/mesh outputs
+# ==========================================
+*.pdf
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.mp4
+*.mov
+*.vtu
+*.vtk
+*.pvd
+*.pvtu
+*.msh
+*.cgns
+*.h5
+*.hdf5
