@@ -72,13 +72,13 @@ struct Lagrange {
 
   static void value(const Scalar coordinate, std::array<Scalar, kNodeNumber>& basis_value) {
     for (Isize i = 0; i < kNodeNumber; i++) {
-      Scalar product = kWeights[static_cast<Usize>(i)];
+      Scalar product = static_cast<Scalar>(1.0);
       for (Isize j = 0; j < kNodeNumber; j++) {
         if (j != i) {
           product *= (coordinate - kNodes[static_cast<Usize>(j)]);
         }
       }
-      basis_value[static_cast<Usize>(i)] = product;
+      basis_value[static_cast<Usize>(i)] = kWeights[static_cast<Usize>(i)] * product;
     }
   }
 

@@ -17,7 +17,7 @@
 
 #include <Eigen/Core>
 #include <array>
-#include <cmath>
+#include <cassert>
 #include <format>
 #include <string>
 #include <utility>
@@ -38,28 +38,184 @@ namespace SubrosaDG {
 
 template <ElementEnum ElementType, int PolynomialOrder>
 std::vector<double> getLagrangePoints() {
-  constexpr int kElementGmshTypeNumber{getElementGmshTypeNumber<ElementType, PolynomialOrder>()};
-  std::string element_name;
-  int dim;
-  int order;
-  int num_nodes;
-  std::vector<double> local_node_coord;
-  int num_primary_nodes;
-  gmsh::model::mesh::getElementProperties(kElementGmshTypeNumber, element_name, dim, order, num_nodes, local_node_coord,
-                                          num_primary_nodes);
-  return local_node_coord;
+  if constexpr (ElementType == ElementEnum::Line || ElementType == ElementEnum::Quadrangle ||
+                ElementType == ElementEnum::Hexahedron) {
+    constexpr int kDimension{getElementDimension<ElementType>()};
+    constexpr int kNodeNumber1d{Lagrange<PolynomialOrder, double>::kNodeNumber};
+    constexpr int kNodeNumber{getElementNodeNumber<ElementType, PolynomialOrder>()};
+    constexpr std::array<int, kNodeNumber> kTensorToGmsh{
+        getElementTensorToGmshNodeIndex<ElementType, PolynomialOrder>()};
+    std::vector<double> local_node_coord(static_cast<Usize>(kNodeNumber * kDimension), 0.0);
+    if constexpr (ElementType == ElementEnum::Line) {
+      for (int i = 0; i < kNodeNumber1d; i++) {
+        const Usize gmsh_node = static_cast<Usize>(kTensorToGmsh[static_cast<Usize>(i)]);
+        local_node_coord[gmsh_node] = Lagrange<PolynomialOrder, double>::kNodes[static_cast<Usize>(i)];
+      }
+    } else if constexpr (ElementType == ElementEnum::Quadrangle) {
+      for (int j = 0; j < kNodeNumber1d; j++) {
+        for (int i = 0; i < kNodeNumber1d; i++) {
+          const Usize tensor_node = static_cast<Usize>(i + kNodeNumber1d * j);
+          const Usize gmsh_node = static_cast<Usize>(kTensorToGmsh[tensor_node]);
+          local_node_coord[gmsh_node * 2] = Lagrange<PolynomialOrder, double>::kNodes[static_cast<Usize>(i)];
+          local_node_coord[gmsh_node * 2 + 1] = Lagrange<PolynomialOrder, double>::kNodes[static_cast<Usize>(j)];
+        }
+      }
+    } else if constexpr (ElementType == ElementEnum::Hexahedron) {
+      for (int k = 0; k < kNodeNumber1d; k++) {
+        for (int j = 0; j < kNodeNumber1d; j++) {
+          for (int i = 0; i < kNodeNumber1d; i++) {
+            const Usize tensor_node = static_cast<Usize>(i + kNodeNumber1d * (j + kNodeNumber1d * k));
+            const Usize gmsh_node = static_cast<Usize>(kTensorToGmsh[tensor_node]);
+            local_node_coord[gmsh_node * 3] = Lagrange<PolynomialOrder, double>::kNodes[static_cast<Usize>(i)];
+            local_node_coord[gmsh_node * 3 + 1] = Lagrange<PolynomialOrder, double>::kNodes[static_cast<Usize>(j)];
+            local_node_coord[gmsh_node * 3 + 2] = Lagrange<PolynomialOrder, double>::kNodes[static_cast<Usize>(k)];
+          }
+        }
+      }
+    } else {
+      static_assert(false, "Unsupported tensor-product ElementEnum.");
+    }
+    return local_node_coord;
+  } else {
+    constexpr int kElementGmshTypeNumber{getElementGmshTypeNumber<ElementType, PolynomialOrder>()};
+    std::string element_name;
+    int dim;
+    int order;
+    int num_nodes;
+    std::vector<double> local_node_coord;
+    int num_primary_nodes;
+    gmsh::model::mesh::getElementProperties(kElementGmshTypeNumber, element_name, dim, order, num_nodes,
+                                            local_node_coord, num_primary_nodes);
+    return local_node_coord;
+  }
 }
 
 template <ElementEnum ElementType, int PolynomialOrder>
 std::vector<double> getLagrangeBasisFunction(const std::vector<double>& local_coordinate, const bool is_gradient) {
-  constexpr int kElementGmshTypeNumber{getElementGmshTypeNumber<ElementType, PolynomialOrder>()};
-  int num_components;
-  std::vector<double> basis_functions;
-  int num_orientations;
-  gmsh::model::mesh::getBasisFunctions(kElementGmshTypeNumber, local_coordinate,
-                                       std::format("{}Lagrange{}", is_gradient ? "Grad" : "", PolynomialOrder),
-                                       num_components, basis_functions, num_orientations);
-  return basis_functions;
+  if constexpr (ElementType == ElementEnum::Line || ElementType == ElementEnum::Quadrangle ||
+                ElementType == ElementEnum::Hexahedron) {
+    constexpr int kNodeNumber1d{Lagrange<PolynomialOrder, double>::kNodeNumber};
+    constexpr int kBasisFunctionNumber{getElementBasisFunctionNumber<ElementType, PolynomialOrder>()};
+    constexpr std::array<int, kBasisFunctionNumber> kTensorToGmsh{
+        getElementTensorToGmshNodeIndex<ElementType, PolynomialOrder>()};
+    const Usize point_number = static_cast<Usize>(local_coordinate.size() / 3);
+    const Usize component_number = is_gradient ? 3U : 1U;
+    std::vector<double> basis_functions(point_number * static_cast<Usize>(kBasisFunctionNumber) * component_number,
+                                        0.0);
+    std::array<double, kNodeNumber1d> basis_xi{};
+    std::array<double, kNodeNumber1d> derivative_xi{};
+    if constexpr (ElementType == ElementEnum::Line) {
+      for (Usize point_index = 0; point_index < point_number; point_index++) {
+        const double xi = local_coordinate[point_index * 3];
+        if (is_gradient) {
+          Lagrange<PolynomialOrder, double>::valueAndDerivative(xi, basis_xi, derivative_xi);
+          for (int i = 0; i < kNodeNumber1d; i++) {
+            const Usize gmsh_node = static_cast<Usize>(kTensorToGmsh[static_cast<Usize>(i)]);
+            basis_functions[(point_index * static_cast<Usize>(kBasisFunctionNumber) + gmsh_node) * 3] =
+                derivative_xi[static_cast<Usize>(i)];
+          }
+        } else {
+          Lagrange<PolynomialOrder, double>::value(xi, basis_xi);
+          for (int i = 0; i < kNodeNumber1d; i++) {
+            const Usize gmsh_node = static_cast<Usize>(kTensorToGmsh[static_cast<Usize>(i)]);
+            basis_functions[point_index * static_cast<Usize>(kBasisFunctionNumber) + gmsh_node] =
+                basis_xi[static_cast<Usize>(i)];
+          }
+        }
+      }
+    } else if constexpr (ElementType == ElementEnum::Quadrangle) {
+      std::array<double, kNodeNumber1d> basis_eta{};
+      std::array<double, kNodeNumber1d> derivative_eta{};
+      for (Usize point_index = 0; point_index < point_number; point_index++) {
+        const double xi = local_coordinate[point_index * 3];
+        const double eta = local_coordinate[point_index * 3 + 1];
+        if (is_gradient) {
+          Lagrange<PolynomialOrder, double>::valueAndDerivative(xi, basis_xi, derivative_xi);
+          Lagrange<PolynomialOrder, double>::valueAndDerivative(eta, basis_eta, derivative_eta);
+          for (int j = 0; j < kNodeNumber1d; j++) {
+            for (int i = 0; i < kNodeNumber1d; i++) {
+              const Usize tensor_node = static_cast<Usize>(i + kNodeNumber1d * j);
+              const Usize gmsh_node = static_cast<Usize>(kTensorToGmsh[tensor_node]);
+              const Usize output_offset = (point_index * static_cast<Usize>(kBasisFunctionNumber) + gmsh_node) * 3;
+              basis_functions[output_offset] = derivative_xi[static_cast<Usize>(i)] * basis_eta[static_cast<Usize>(j)];
+              basis_functions[output_offset + 1] =
+                  basis_xi[static_cast<Usize>(i)] * derivative_eta[static_cast<Usize>(j)];
+            }
+          }
+        } else {
+          Lagrange<PolynomialOrder, double>::value(xi, basis_xi);
+          Lagrange<PolynomialOrder, double>::value(eta, basis_eta);
+          for (int j = 0; j < kNodeNumber1d; j++) {
+            for (int i = 0; i < kNodeNumber1d; i++) {
+              const Usize tensor_node = static_cast<Usize>(i + kNodeNumber1d * j);
+              const Usize gmsh_node = static_cast<Usize>(kTensorToGmsh[tensor_node]);
+              basis_functions[point_index * static_cast<Usize>(kBasisFunctionNumber) + gmsh_node] =
+                  basis_xi[static_cast<Usize>(i)] * basis_eta[static_cast<Usize>(j)];
+            }
+          }
+        }
+      }
+    } else if constexpr (ElementType == ElementEnum::Hexahedron) {
+      std::array<double, kNodeNumber1d> basis_eta{};
+      std::array<double, kNodeNumber1d> derivative_eta{};
+      std::array<double, kNodeNumber1d> basis_zeta{};
+      std::array<double, kNodeNumber1d> derivative_zeta{};
+      for (Usize point_index = 0; point_index < point_number; point_index++) {
+        const double xi = local_coordinate[point_index * 3];
+        const double eta = local_coordinate[point_index * 3 + 1];
+        const double zeta = local_coordinate[point_index * 3 + 2];
+        if (is_gradient) {
+          Lagrange<PolynomialOrder, double>::valueAndDerivative(xi, basis_xi, derivative_xi);
+          Lagrange<PolynomialOrder, double>::valueAndDerivative(eta, basis_eta, derivative_eta);
+          Lagrange<PolynomialOrder, double>::valueAndDerivative(zeta, basis_zeta, derivative_zeta);
+          for (int k = 0; k < kNodeNumber1d; k++) {
+            for (int j = 0; j < kNodeNumber1d; j++) {
+              const double eta_zeta = basis_eta[static_cast<Usize>(j)] * basis_zeta[static_cast<Usize>(k)];
+              const double derivative_eta_zeta =
+                  derivative_eta[static_cast<Usize>(j)] * basis_zeta[static_cast<Usize>(k)];
+              const double eta_derivative_zeta =
+                  basis_eta[static_cast<Usize>(j)] * derivative_zeta[static_cast<Usize>(k)];
+              for (int i = 0; i < kNodeNumber1d; i++) {
+                const Usize tensor_node = static_cast<Usize>(i + kNodeNumber1d * (j + kNodeNumber1d * k));
+                const Usize gmsh_node = static_cast<Usize>(kTensorToGmsh[tensor_node]);
+                const Usize output_offset = (point_index * static_cast<Usize>(kBasisFunctionNumber) + gmsh_node) * 3;
+                basis_functions[output_offset] = derivative_xi[static_cast<Usize>(i)] * eta_zeta;
+                basis_functions[output_offset + 1] = basis_xi[static_cast<Usize>(i)] * derivative_eta_zeta;
+                basis_functions[output_offset + 2] = basis_xi[static_cast<Usize>(i)] * eta_derivative_zeta;
+              }
+            }
+          }
+        } else {
+          Lagrange<PolynomialOrder, double>::value(xi, basis_xi);
+          Lagrange<PolynomialOrder, double>::value(eta, basis_eta);
+          Lagrange<PolynomialOrder, double>::value(zeta, basis_zeta);
+          for (int k = 0; k < kNodeNumber1d; k++) {
+            for (int j = 0; j < kNodeNumber1d; j++) {
+              const double eta_zeta = basis_eta[static_cast<Usize>(j)] * basis_zeta[static_cast<Usize>(k)];
+              for (int i = 0; i < kNodeNumber1d; i++) {
+                const Usize tensor_node = static_cast<Usize>(i + kNodeNumber1d * (j + kNodeNumber1d * k));
+                const Usize gmsh_node = static_cast<Usize>(kTensorToGmsh[tensor_node]);
+                basis_functions[point_index * static_cast<Usize>(kBasisFunctionNumber) + gmsh_node] =
+                    basis_xi[static_cast<Usize>(i)] * eta_zeta;
+              }
+            }
+          }
+        }
+      }
+    } else {
+      static_assert(false, "Unsupported tensor-product ElementEnum.");
+    }
+    return basis_functions;
+  } else {
+    constexpr int kElementGmshTypeNumber{getElementGmshTypeNumber<ElementType, PolynomialOrder>()};
+    int num_components;
+    std::vector<double> basis_functions;
+    int num_orientations;
+    gmsh::model::mesh::getBasisFunctions(kElementGmshTypeNumber, local_coordinate,
+                                         std::format("{}Lagrange{}", is_gradient ? "Grad" : "", PolynomialOrder),
+                                         num_components, basis_functions, num_orientations);
+    return basis_functions;
+  }
 }
 
 template <typename ElementTrait>
@@ -198,33 +354,29 @@ struct VolumeElementBasisFunction : ElementBasisFunction<VolumeElementTrait>,
 
   template <typename AdjacencyElementTrait>
   std::vector<double> getVolumeElementPerAdjacencyBasisFunction(
-      const Eigen::Matrix<Real, VolumeElementTrait::kDimension, AdjacencyElementTrait::kBasicNodeNumber>&
+      const Eigen::Matrix<double, VolumeElementTrait::kDimension, AdjacencyElementTrait::kBasicNodeNumber>&
           adjacency_basic_node_coordinate) {
-    const auto& [local_coordinate, _] =
+    const std::pair<std::vector<double>, std::vector<double>> face_quadrature =
         getGaussQuadrature<AdjacencyElementTrait::kElementType, AdjacencyElementTrait::kQuadratureOrder>();
-    std::vector<double> basis_functions{
-        getLagrangeBasisFunction<AdjacencyElementTrait::kElementType, 1>(local_coordinate, false)};
+    const std::vector<double> basis_functions{
+        getLagrangeBasisFunction<AdjacencyElementTrait::kElementType, 1>(face_quadrature.first, false)};
     constexpr int kAdjacencyElementP1BasisFunctionNumber =
         getElementBasisFunctionNumber<AdjacencyElementTrait::kElementType, 1>();
-    Eigen::Matrix<Real, AdjacencyElementTrait::kQuadratureNumber, kAdjacencyElementP1BasisFunctionNumber>
+    Eigen::Matrix<double, AdjacencyElementTrait::kQuadratureNumber, kAdjacencyElementP1BasisFunctionNumber>
         adjacency_basis_function_value;
     for (Isize i = 0; i < AdjacencyElementTrait::kQuadratureNumber; i++) {
       for (Isize j = 0; j < kAdjacencyElementP1BasisFunctionNumber; j++) {
         adjacency_basis_function_value(i, j) =
-            static_cast<Real>(basis_functions[static_cast<Usize>(i * kAdjacencyElementP1BasisFunctionNumber + j)]);
+            basis_functions[static_cast<Usize>(i * kAdjacencyElementP1BasisFunctionNumber + j)];
       }
     }
-    Eigen::Matrix<Real, 3, AdjacencyElementTrait::kQuadratureNumber> volume_local_coordinate{
-        Eigen::Matrix<Real, 3, AdjacencyElementTrait::kQuadratureNumber>::Zero()};
+    Eigen::Matrix<double, 3, AdjacencyElementTrait::kQuadratureNumber> volume_local_coordinate{
+        Eigen::Matrix<double, 3, AdjacencyElementTrait::kQuadratureNumber>::Zero()};
     volume_local_coordinate(Eigen::seqN(Eigen::fix<0>, Eigen::fix<VolumeElementTrait::kDimension>),
                             Eigen::placeholders::all) =
         adjacency_basic_node_coordinate * adjacency_basis_function_value.transpose();
-    const Eigen::Matrix<double, 3, AdjacencyElementTrait::kQuadratureNumber> adjacency_local_coord_double =
-        volume_local_coordinate.template cast<double>();
     return getLagrangeBasisFunction<VolumeElementTrait::kElementType, VolumeElementTrait::kPolynomialOrder>(
-        {adjacency_local_coord_double.data(),
-         adjacency_local_coord_double.data() + adjacency_local_coord_double.size()},
-        false);
+        {volume_local_coordinate.data(), volume_local_coordinate.data() + volume_local_coordinate.size()}, false);
   }
 
   VolumeElementBasisFunction() {
@@ -239,14 +391,19 @@ struct VolumeElementBasisFunction : ElementBasisFunction<VolumeElementTrait>,
     const std::vector<double> nodal_gradient_basis_functions{
         getLagrangeBasisFunction<VolumeElementTrait::kElementType, VolumeElementTrait::kPolynomialOrder>(
             local_coordinate, true)};
+    Eigen::Matrix<double, VolumeElementTrait::kQuadratureNumber, VolumeElementTrait::kBasisFunctionNumber>
+        nodal_basis_function_double;
+    for (Isize i = 0; i < VolumeElementTrait::kQuadratureNumber; i++) {
+      for (Isize j = 0; j < VolumeElementTrait::kBasisFunctionNumber; j++) {
+        nodal_basis_function_double(i, j) =
+            nodal_basis_functions[static_cast<Usize>(i * VolumeElementTrait::kBasisFunctionNumber + j)];
+      }
+    }
+    this->nodal_basis_function_ = nodal_basis_function_double.template cast<Real>();
     if constexpr (IsSimplexElement<VolumeElementTrait>) {
-      Eigen::Matrix<double, VolumeElementTrait::kQuadratureNumber, VolumeElementTrait::kBasisFunctionNumber>
-          nodal_basis_function_double;
       for (Isize i = 0; i < VolumeElementTrait::kQuadratureNumber; i++) {
         this->quadrature_weight_double_(i) = quadrature.second[static_cast<Usize>(i)];
         for (Isize j = 0; j < VolumeElementTrait::kBasisFunctionNumber; j++) {
-          nodal_basis_function_double(i, j) =
-              nodal_basis_functions[static_cast<Usize>(i * VolumeElementTrait::kBasisFunctionNumber + j)];
           for (Isize k = 0; k < VolumeElementTrait::kDimension; k++) {
             this->nodal_gradient_basis_function_double_(k * VolumeElementTrait::kQuadratureNumber + i, j) =
                 nodal_gradient_basis_functions[static_cast<Usize>(
@@ -254,14 +411,11 @@ struct VolumeElementBasisFunction : ElementBasisFunction<VolumeElementTrait>,
           }
         }
       }
-      this->nodal_basis_function_ = nodal_basis_function_double.template cast<Real>();
       this->nodal_gradient_basis_function_ = this->nodal_gradient_basis_function_double_.template cast<Real>();
       this->initializeSimplexReferenceOperators(nodal_basis_function_double);
     } else {
       for (Isize i = 0; i < VolumeElementTrait::kQuadratureNumber; i++) {
         for (Isize j = 0; j < VolumeElementTrait::kBasisFunctionNumber; j++) {
-          this->nodal_basis_function_(i, j) = static_cast<Real>(
-              nodal_basis_functions[static_cast<Usize>(i * VolumeElementTrait::kBasisFunctionNumber + j)]);
           for (Isize k = 0; k < VolumeElementTrait::kDimension; k++) {
             this->nodal_gradient_basis_function_(k * VolumeElementTrait::kQuadratureNumber + i, j) =
                 static_cast<Real>(nodal_gradient_basis_functions[static_cast<Usize>(
@@ -271,26 +425,49 @@ struct VolumeElementBasisFunction : ElementBasisFunction<VolumeElementTrait>,
       }
     }
     this->nodal_least_squares_inverse_ =
-        (this->nodal_basis_function_.transpose() * this->nodal_basis_function_).inverse();
+        (nodal_basis_function_double.transpose() * nodal_basis_function_double).inverse().template cast<Real>();
     static_for<VolumeElementTrait::kAdjacencyNumber>([this]<Usize I>() {
       using FaceTrait =
           AdjacencyElementTrait<VolumeElementTrait::kPerAdjacencyType[I], VolumeElementTrait::kPolynomialOrder>;
-      Eigen::Matrix<Real, VolumeElementTrait::kDimension, FaceTrait::kBasicNodeNumber> adjacency_basic_node_coordinate;
-      for (Isize j = 0; j < FaceTrait::kBasicNodeNumber; j++) {
-        adjacency_basic_node_coordinate.col(j) =
-            this->lagrange_node_coordinate_.col(VolumeElementTrait::kPerAdjacencyNodeIndex[static_cast<Usize>(
-                VolumeElementTrait::kAdjacencyNodeSequence[I] + j)]);
-      }
-      const std::vector<double> nodal_adjacency_basis_function{
-          this->getVolumeElementPerAdjacencyBasisFunction<FaceTrait>(adjacency_basic_node_coordinate)};
-      for (Isize a = 0; a < FaceTrait::kBasisFunctionNumber; a++) {
-        const Isize n = VolumeElementTrait::kPerAdjacencyNodeIndex[static_cast<Usize>(
-            VolumeElementTrait::kAdjacencyNodeSequence[I] + a)];
-        for (Isize j = 0; j < FaceTrait::kQuadratureNumber; j++) {
-          this->nodal_adjacency_basis_function_(VolumeElementTrait::kAdjacencyBasisValueSequence[I] +
-                                                a * FaceTrait::kQuadratureNumber + j) =
-              static_cast<Real>(
-                  nodal_adjacency_basis_function[static_cast<Usize>(j * VolumeElementTrait::kBasisFunctionNumber + n)]);
+      if constexpr (FaceTrait::kElementType == ElementEnum::Point) {
+        this->nodal_adjacency_basis_function_(VolumeElementTrait::kAdjacencyBasisValueSequence[I]) = 1.0_r;
+      } else if constexpr (FaceTrait::kElementType == ElementEnum::Line ||
+                           FaceTrait::kElementType == ElementEnum::Quadrangle) {
+        // The restriction of the volume Lagrange basis onto a Line or Quadrangle face equals the face's own Lagrange
+        // basis in Gmsh's canonical face node order (matching kPerAdjacencyNodeIndex).
+        const std::pair<std::vector<double>, std::vector<double>> face_quadrature =
+            getGaussQuadrature<FaceTrait::kElementType, FaceTrait::kQuadratureOrder>();
+        const std::vector<double> face_basis_functions{
+            getLagrangeBasisFunction<FaceTrait::kElementType, VolumeElementTrait::kPolynomialOrder>(
+                face_quadrature.first, false)};
+        for (Isize a = 0; a < FaceTrait::kBasisFunctionNumber; a++) {
+          for (Isize j = 0; j < FaceTrait::kQuadratureNumber; j++) {
+            this->nodal_adjacency_basis_function_(VolumeElementTrait::kAdjacencyBasisValueSequence[I] +
+                                                  a * FaceTrait::kQuadratureNumber + j) =
+                static_cast<Real>(face_basis_functions[static_cast<Usize>(j * FaceTrait::kBasisFunctionNumber + a)]);
+          }
+        }
+      } else {
+        Eigen::Matrix<double, VolumeElementTrait::kDimension, FaceTrait::kBasicNodeNumber>
+            adjacency_basic_node_coordinate;
+        for (Isize j = 0; j < FaceTrait::kBasicNodeNumber; j++) {
+          adjacency_basic_node_coordinate.col(j) =
+              this->lagrange_node_coordinate_
+                  .col(VolumeElementTrait::kPerAdjacencyNodeIndex[static_cast<Usize>(
+                      VolumeElementTrait::kAdjacencyNodeSequence[I] + j)])
+                  .template cast<double>();
+        }
+        const std::vector<double> nodal_adjacency_basis_function{
+            this->getVolumeElementPerAdjacencyBasisFunction<FaceTrait>(adjacency_basic_node_coordinate)};
+        for (Isize a = 0; a < FaceTrait::kBasisFunctionNumber; a++) {
+          const Isize n = VolumeElementTrait::kPerAdjacencyNodeIndex[static_cast<Usize>(
+              VolumeElementTrait::kAdjacencyNodeSequence[I] + a)];
+          for (Isize j = 0; j < FaceTrait::kQuadratureNumber; j++) {
+            this->nodal_adjacency_basis_function_(VolumeElementTrait::kAdjacencyBasisValueSequence[I] +
+                                                  a * FaceTrait::kQuadratureNumber + j) =
+                static_cast<Real>(nodal_adjacency_basis_function[static_cast<Usize>(
+                    j * VolumeElementTrait::kBasisFunctionNumber + n)]);
+          }
         }
       }
     });
@@ -411,6 +588,11 @@ struct AdjacencyElementBasisFunction : ElementBasisFunction<AdjacencyElementTrai
   Eigen::Matrix<Real, AdjacencyElementTrait::kDimension * AdjacencyElementTrait::kQuadratureNumber,
                 AdjacencyElementTrait::kBasisFunctionNumber>
       nodal_gradient_basis_function_;
+  // Retained in double precision so FP32 builds still compute face Jacobians and normals in FP64.
+  Eigen::Matrix<double, AdjacencyElementTrait::kDimension * AdjacencyElementTrait::kQuadratureNumber,
+                AdjacencyElementTrait::kBasisFunctionNumber>
+      nodal_gradient_basis_function_double_;
+  Eigen::Vector<double, AdjacencyElementTrait::kQuadratureNumber> quadrature_weight_double_;
   Eigen::Matrix<Isize, AdjacencyElementTrait::kDimension, AdjacencyElementTrait::kBasisFunctionNumber>
       lagrange_tensor_index_;
 
@@ -418,36 +600,48 @@ struct AdjacencyElementBasisFunction : ElementBasisFunction<AdjacencyElementTrai
 #ifndef __SYCL_DEVICE_ONLY__
     if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Line ||
                   AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
+      constexpr int kNodeNumber1d{Lagrange<AdjacencyElementTrait::kPolynomialOrder, double>::kNodeNumber};
+      constexpr std::array<int, AdjacencyElementTrait::kBasisFunctionNumber> kGmshToTensor{
+          getElementGmshToTensorNodeIndex<AdjacencyElementTrait::kElementType,
+                                          AdjacencyElementTrait::kPolynomialOrder>()};
       for (Isize i = 0; i < AdjacencyElementTrait::kBasisFunctionNumber; i++) {
-        for (Isize j = 0; j < AdjacencyElementTrait::kDimension; j++) {
-          const Real scaled = (this->lagrange_node_coordinate_(j, i) + 1.0_r) * 0.5_r *
-                              static_cast<Real>(AdjacencyElementTrait::kPolynomialOrder);
-          this->lagrange_tensor_index_(j, i) = static_cast<Isize>(std::llround(scaled));
+        const int tensor_node = kGmshToTensor[static_cast<Usize>(i)];
+        if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Line) {
+          this->lagrange_tensor_index_(0, i) = static_cast<Isize>(tensor_node);
+        } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
+          this->lagrange_tensor_index_(0, i) = static_cast<Isize>(tensor_node % kNodeNumber1d);
+          this->lagrange_tensor_index_(1, i) = static_cast<Isize>(tensor_node / kNodeNumber1d);
         }
       }
     }
-    const auto& [local_coordinate, _] =
+    const std::pair<std::vector<double>, std::vector<double>> quadrature =
         getGaussQuadrature<AdjacencyElementTrait::kElementType, AdjacencyElementTrait::kQuadratureOrder>();
-    std::vector<double> nodal_basis_functions{
+    const std::vector<double>& local_coordinate = quadrature.first;
+    const std::vector<double>& weights = quadrature.second;
+    const std::vector<double> nodal_basis_functions{
         getLagrangeBasisFunction<AdjacencyElementTrait::kElementType, AdjacencyElementTrait::kPolynomialOrder>(
             local_coordinate, false)};
     for (Isize i = 0; i < AdjacencyElementTrait::kQuadratureNumber; i++) {
+      this->quadrature_weight_double_(i) = weights[static_cast<Usize>(i)];
       for (Isize j = 0; j < AdjacencyElementTrait::kBasisFunctionNumber; j++) {
         this->nodal_basis_function_(i, j) = static_cast<Real>(
             nodal_basis_functions[static_cast<Usize>(i * AdjacencyElementTrait::kBasisFunctionNumber + j)]);
       }
     }
-    std::vector<double> gradient_basis_functions{
-        getLagrangeBasisFunction<AdjacencyElementTrait::kElementType, AdjacencyElementTrait::kPolynomialOrder>(
-            local_coordinate, true)};
-    for (Isize i = 0; i < AdjacencyElementTrait::kQuadratureNumber; i++) {
-      for (Isize j = 0; j < AdjacencyElementTrait::kBasisFunctionNumber; j++) {
-        for (Isize k = 0; k < AdjacencyElementTrait::kDimension; k++) {
-          this->nodal_gradient_basis_function_(k * AdjacencyElementTrait::kQuadratureNumber + i, j) =
-              static_cast<Real>(gradient_basis_functions[static_cast<Usize>(
-                  (i * AdjacencyElementTrait::kBasisFunctionNumber + j) * 3 + k)]);
+    if constexpr (AdjacencyElementTrait::kDimension > 0) {
+      const std::vector<double> gradient_basis_functions{
+          getLagrangeBasisFunction<AdjacencyElementTrait::kElementType, AdjacencyElementTrait::kPolynomialOrder>(
+              local_coordinate, true)};
+      for (Isize i = 0; i < AdjacencyElementTrait::kQuadratureNumber; i++) {
+        for (Isize j = 0; j < AdjacencyElementTrait::kBasisFunctionNumber; j++) {
+          for (Isize k = 0; k < AdjacencyElementTrait::kDimension; k++) {
+            this->nodal_gradient_basis_function_double_(k * AdjacencyElementTrait::kQuadratureNumber + i, j) =
+                gradient_basis_functions[static_cast<Usize>((i * AdjacencyElementTrait::kBasisFunctionNumber + j) * 3 +
+                                                            k)];
+          }
         }
       }
+      this->nodal_gradient_basis_function_ = this->nodal_gradient_basis_function_double_.template cast<Real>();
     }
 #endif  // __SYCL_DEVICE_ONLY__
   }

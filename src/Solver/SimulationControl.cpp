@@ -1306,11 +1306,19 @@ consteval int getVolumeElementQuadratureNumber1d() {
   }
 }
 
-// Column-major lexicographic tensor node index (i + n1 * j or i + n1 * (j + n1 * k)) to Gmsh node index.
+// Column-major lexicographic tensor node index (i, i + n1 * j, or i + n1 * (j + n1 * k)) to Gmsh node index.
 template <ElementEnum ElementType, int PolynomialOrder>
 consteval std::array<int, getElementNodeNumber<ElementType, PolynomialOrder>()> getElementTensorToGmshNodeIndex() {
   using enum ElementEnum;
-  if constexpr (ElementType == Quadrangle) {
+  if constexpr (ElementType == Line) {
+    std::array<int, PolynomialOrder + 1> mapping{};
+    mapping[0] = 0;
+    mapping[static_cast<Usize>(PolynomialOrder)] = 1;
+    for (int i = 1; i < PolynomialOrder; i++) {
+      mapping[static_cast<Usize>(i)] = i + 1;
+    }
+    return mapping;
+  } else if constexpr (ElementType == Quadrangle) {
     if constexpr (PolynomialOrder == 1) {
       return {0, 1, 3, 2};
     } else if constexpr (PolynomialOrder == 2) {
