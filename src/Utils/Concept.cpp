@@ -98,6 +98,15 @@ template <EquationModelEnum EquationModelType>
 concept IsIncompressible = EquationModelType == EquationModelEnum::IncompressibleEuler ||
                            EquationModelType == EquationModelEnum::IncompressibleNS;
 
+template <EquationModelEnum EquationModelType, EquationOfStateEnum EquationOfStateType,
+          ConvectiveFluxEnum ConvectiveFluxType>
+concept IsSupportedConvectiveFlux =
+    (EquationOfStateType == EquationOfStateEnum::IdealGas && IsCompressible<EquationModelType> &&
+     (ConvectiveFluxType == ConvectiveFluxEnum::LaxFriedrichs || ConvectiveFluxType == ConvectiveFluxEnum::HLLC ||
+      ConvectiveFluxType == ConvectiveFluxEnum::Roe || ConvectiveFluxType == ConvectiveFluxEnum::TRRS)) ||
+    (EquationOfStateType == EquationOfStateEnum::WeakCompressibleFluid && IsIncompressible<EquationModelType> &&
+     (ConvectiveFluxType == ConvectiveFluxEnum::LaxFriedrichs || ConvectiveFluxType == ConvectiveFluxEnum::TRRS));
+
 bool isWall(const BoundaryConditionEnum boundary_condition_type) {
   using enum BoundaryConditionEnum;
   return boundary_condition_type == IsoThermalNonSlipWall || boundary_condition_type == AdiabaticSlipWall ||

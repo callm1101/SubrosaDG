@@ -61,8 +61,6 @@ template <typename SimulationControl>
     return "IncEuler";
   } else if constexpr (SimulationControl::kEquationModel == EquationModelEnum::IncompressibleNS) {
     return "IncNS";
-  } else if constexpr (SimulationControl::kEquationModel == EquationModelEnum::CompressibleRANS) {
-    return "CRANS";
   } else {
     return magic_enum::enum_name(SimulationControl::kEquationModel);
   }
@@ -76,8 +74,6 @@ template <typename SimulationControl>
     return "HLLC";
   } else if constexpr (SimulationControl::kConvectiveFlux == ConvectiveFluxEnum::Roe) {
     return "Roe";
-  } else if constexpr (SimulationControl::kConvectiveFlux == ConvectiveFluxEnum::Central) {
-    return "Central";
   } else if constexpr (SimulationControl::kConvectiveFlux == ConvectiveFluxEnum::TRRS) {
     return "TRRS";
   } else {
@@ -87,8 +83,7 @@ template <typename SimulationControl>
 
 template <typename SimulationControl>
 [[nodiscard]] constexpr std::string_view getViscousFluxShortName() {
-  if constexpr (IsNS<SimulationControl::kEquationModel> ||
-                SimulationControl::kEquationModel == EquationModelEnum::CompressibleRANS) {
+  if constexpr (IsNS<SimulationControl::kEquationModel>) {
     if constexpr (SimulationControl::kViscousFlux == ViscousFluxEnum::BR1) {
       return "BR1";
     } else if constexpr (SimulationControl::kViscousFlux == ViscousFluxEnum::BR2) {

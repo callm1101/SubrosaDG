@@ -1586,16 +1586,6 @@ consteval int getConservedVariableNumber() {
   }
 }
 
-template <int Dimension, EquationModelEnum EquationModelType, TurbulenceModelEnum TurbulenceModelType>
-  requires(EquationModelType == EquationModelEnum::CompressibleRANS)
-consteval int getConservedVariableNumber() {
-  if constexpr (TurbulenceModelType == TurbulenceModelEnum::SA) {
-    return Dimension + 3;
-  } else {
-    static_assert(false, "Unsupported TurbulenceModelEnum.");
-  }
-}
-
 template <int Dimension, EquationModelEnum EquationModelType>
 consteval int getComputationalVariableNumber() {
   if constexpr (EquationModelType == EquationModelEnum::CompressibleEuler ||
@@ -1605,16 +1595,6 @@ consteval int getComputationalVariableNumber() {
     return Dimension + 3;
   } else {
     static_assert(false, "Unsupported EquationModelEnum.");
-  }
-}
-
-template <int Dimension, EquationModelEnum EquationModelType, TurbulenceModelEnum TurbulenceModelType>
-  requires(EquationModelType == EquationModelEnum::CompressibleRANS)
-consteval int getComputationalVariableNumber() {
-  if constexpr (TurbulenceModelType == TurbulenceModelEnum::SA) {
-    return Dimension + 4;
-  } else {
-    static_assert(false, "Unsupported TurbulenceModelEnum.");
   }
 }
 
@@ -1627,16 +1607,6 @@ consteval int getPrimitiveVariableNumber() {
     return Dimension + 2;
   } else {
     static_assert(false, "Unsupported EquationModelEnum.");
-  }
-}
-
-template <int Dimension, EquationModelEnum EquationModelType, TurbulenceModelEnum TurbulenceModelType>
-  requires(EquationModelType == EquationModelEnum::CompressibleRANS)
-consteval int getPrimitiveVariableNumber() {
-  if constexpr (TurbulenceModelType == TurbulenceModelEnum::SA) {
-    return Dimension + 3;
-  } else {
-    static_assert(false, "Unsupported TurbulenceModelEnum.");
   }
 }
 
@@ -1659,6 +1629,7 @@ struct NumericalControl {
 
 template <ThermodynamicModelEnum ThermodynamicModelType, EquationOfStateEnum EquationOfStateType,
           ConvectiveFluxEnum ConvectiveFluxType>
+  requires(IsSupportedConvectiveFlux<EquationModelEnum::CompressibleEuler, EquationOfStateType, ConvectiveFluxType>)
 struct CompressibleEulerVariable {
   static constexpr EquationModelEnum kEquationModel{EquationModelEnum::CompressibleEuler};
   static constexpr ThermodynamicModelEnum kThermodynamicModel{ThermodynamicModelType};
@@ -1670,7 +1641,8 @@ struct CompressibleEulerVariable {
 
 template <ThermodynamicModelEnum ThermodynamicModelType, EquationOfStateEnum EquationOfStateType,
           TransportModelEnum TransportModelType, ConvectiveFluxEnum ConvectiveFluxType, ViscousFluxEnum ViscousFluxType>
-  requires(ViscousFluxType != ViscousFluxEnum::None)
+  requires(ViscousFluxType != ViscousFluxEnum::None &&
+           IsSupportedConvectiveFlux<EquationModelEnum::CompressibleNS, EquationOfStateType, ConvectiveFluxType>)
 struct CompressibleNSVariable {
   static constexpr EquationModelEnum kEquationModel{EquationModelEnum::CompressibleNS};
   static constexpr ThermodynamicModelEnum kThermodynamicModel{ThermodynamicModelType};
@@ -1682,6 +1654,7 @@ struct CompressibleNSVariable {
 
 template <ThermodynamicModelEnum ThermodynamicModelType, EquationOfStateEnum EquationOfStateType,
           ConvectiveFluxEnum ConvectiveFluxType>
+  requires(IsSupportedConvectiveFlux<EquationModelEnum::IncompressibleEuler, EquationOfStateType, ConvectiveFluxType>)
 struct IncompressibleEulerVariable {
   static constexpr EquationModelEnum kEquationModel{EquationModelEnum::IncompressibleEuler};
   static constexpr ThermodynamicModelEnum kThermodynamicModel{ThermodynamicModelType};
@@ -1693,7 +1666,8 @@ struct IncompressibleEulerVariable {
 
 template <ThermodynamicModelEnum ThermodynamicModelType, EquationOfStateEnum EquationOfStateType,
           TransportModelEnum TransportModelType, ConvectiveFluxEnum ConvectiveFluxType, ViscousFluxEnum ViscousFluxType>
-  requires(ViscousFluxType != ViscousFluxEnum::None)
+  requires(ViscousFluxType != ViscousFluxEnum::None &&
+           IsSupportedConvectiveFlux<EquationModelEnum::IncompressibleNS, EquationOfStateType, ConvectiveFluxType>)
 struct IncompressibleNSVariable {
   static constexpr EquationModelEnum kEquationModel{EquationModelEnum::IncompressibleNS};
   static constexpr ThermodynamicModelEnum kThermodynamicModel{ThermodynamicModelType};
@@ -1703,22 +1677,11 @@ struct IncompressibleNSVariable {
   static constexpr ViscousFluxEnum kViscousFlux{ViscousFluxType};
 };
 
-template <ThermodynamicModelEnum ThermodynamicModelType, EquationOfStateEnum EquationOfStateType,
-          TransportModelEnum TransportModelType, TurbulenceModelEnum TurbulenceModelType,
-          ConvectiveFluxEnum ConvectiveFluxType, ViscousFluxEnum ViscousFluxType>
-  requires(ViscousFluxType != ViscousFluxEnum::None)
-struct CompressibleRANSVariable {
-  static constexpr EquationModelEnum kEquationModel{EquationModelEnum::CompressibleRANS};
-  static constexpr ThermodynamicModelEnum kThermodynamicModel{ThermodynamicModelType};
-  static constexpr EquationOfStateEnum kEquationOfState{EquationOfStateType};
-  static constexpr TransportModelEnum kTransportModel{TransportModelType};
-  static constexpr TurbulenceModelEnum kTurbulenceModel{TurbulenceModelType};
-  static constexpr ConvectiveFluxEnum kConvectiveFlux{ConvectiveFluxType};
-  static constexpr ViscousFluxEnum kViscousFlux{ViscousFluxType};
-};
-
 template <typename SolveControl, typename NumericalControl, typename EquationVariable>
 struct SimulationControl : SolveControl, NumericalControl, EquationVariable {
+  static_assert(IsSupportedConvectiveFlux<EquationVariable::kEquationModel, EquationVariable::kEquationOfState,
+                                          EquationVariable::kConvectiveFlux>,
+                "Unsupported equation model, equation of state, and convective flux combination.");
   static constexpr int kConservedVariableNumber{
       getConservedVariableNumber<SolveControl::kDimension, EquationVariable::kEquationModel>()};
   static constexpr int kComputationalVariableNumber{

@@ -13,8 +13,6 @@
 #ifndef SUBROSA_DG_PHYSICAL_MODEL_CPP_
 #define SUBROSA_DG_PHYSICAL_MODEL_CPP_
 
-#include <cmath>
-
 #include "Utils/BasicDataType.cpp"
 #include "Utils/Enum.cpp"
 
@@ -34,11 +32,7 @@ struct EquationOfState<PhysicalModelData, EquationOfStateEnum::IdealGas> {
   }
 
   [[nodiscard]] static Real computeSoundSpeedFromDensityPressure(const Real density, const Real pressure) {
-#ifndef __SYCL_DEVICE_ONLY__
-    return std::sqrt(kSpecificHeatRatio * pressure / density);
-#else   // __SYCL_DEVICE_ONLY__
-    return sycl::sqrt(kSpecificHeatRatio * pressure / density);
-#endif  // __SYCL_DEVICE_ONLY__
+    return Math::sqrt(kSpecificHeatRatio * pressure / density);
   }
 };
 
@@ -99,13 +93,8 @@ struct TransportModel<PhysicalModelData, TransportModelEnum::Sutherland> {
   static constexpr Real kSutherlandTemperature = static_cast<Real>(110.4 / 273.15);
 
   [[nodiscard]] static Real computeSutherlandRatio(const Real temperature) {
-#ifndef __SYCL_DEVICE_ONLY__
-    return std::sqrt(temperature * temperature * temperature) * (1.0_r + kSutherlandTemperature) /
+    return Math::sqrt(temperature * temperature * temperature) * (1.0_r + kSutherlandTemperature) /
            (temperature + kSutherlandTemperature);
-#else   // __SYCL_DEVICE_ONLY__
-    return sycl::sqrt(temperature * temperature * temperature) * (1.0_r + kSutherlandTemperature) /
-           (temperature + kSutherlandTemperature);
-#endif  // __SYCL_DEVICE_ONLY__
   }
 
   [[nodiscard]] static Real computeDynamicViscosity(const Real temperature) {
@@ -152,15 +141,9 @@ struct PhysicalModel {
   }
 
   [[nodiscard]] static Real computeEntropyFromDensityPressure(const Real density, const Real pressure) {
-#ifndef __SYCL_DEVICE_ONLY__
     return pressure /
-           std::pow(density,
-                    EquationOfState<PhysicalModelData, SimulationControl::kEquationOfState>::kSpecificHeatRatio);
-#else   // __SYCL_DEVICE_ONLY__
-    return pressure /
-           sycl::pow(density,
+           Math::pow(density,
                      EquationOfState<PhysicalModelData, SimulationControl::kEquationOfState>::kSpecificHeatRatio);
-#endif  // __SYCL_DEVICE_ONLY__
   }
 
   [[nodiscard]] static Real computeInternalEnergyFromTemperature(const Real temperature) {

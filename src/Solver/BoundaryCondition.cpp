@@ -16,13 +16,13 @@
 #include <oneapi/tbb.h>
 
 #include <Eigen/Core>
-#include <cmath>
 #ifdef SUBROSA_DG_GPU
 #include <sycl/sycl.hpp>
 #endif  // SUBROSA_DG_GPU
 
 #include "Mesh/ReadControl.cpp"
 #include "Solver/PhysicalModel.cpp"
+#include "Solver/RiemannSolver.cpp"
 #include "Solver/SolveControl.cpp"
 #include "Solver/VariableConvertor.cpp"
 #include "Utils/BasicDataType.cpp"
@@ -230,105 +230,16 @@ struct BoundaryConditionImpl<SimulationControl, BoundaryConditionEnum::RiemannFa
     : FlowBoundaryConditionBase<SimulationControl> {
   static void computeBoundaryVariable(
       const Eigen::Vector<Real, SimulationControl::kDimension>& normal_vector,
-      [[maybe_unused]] const Eigen::Vector<Real, SimulationControl::kDimension>& quadrature_node_rotation_velocity,
+      const Eigen::Vector<Real, SimulationControl::kDimension>& quadrature_node_rotation_velocity,
       const Eigen::Vector<Real, SimulationControl::kComputationalVariableNumber>&
           left_quadrature_node_computational_variable,
       const Eigen::Vector<Real, SimulationControl::kComputationalVariableNumber>&
           right_quadrature_node_computational_variable,
       Eigen::Vector<Real, SimulationControl::kComputationalVariableNumber>&
           boundary_quadrature_node_computational_variable) {
-    const Real left_density = Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-        left_quadrature_node_computational_variable);
-    const Real right_density = Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-        right_quadrature_node_computational_variable);
-    const Eigen::Ref<const Eigen::Vector<Real, SimulationControl::kDimension>> left_velocity =
-        Variable<SimulationControl>::template getVector<ComputationalVariableEnum::Velocity>(
-            left_quadrature_node_computational_variable);
-    const Eigen::Ref<const Eigen::Vector<Real, SimulationControl::kDimension>> right_velocity =
-        Variable<SimulationControl>::template getVector<ComputationalVariableEnum::Velocity>(
-            right_quadrature_node_computational_variable);
-    const Real left_pressure = Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
-        left_quadrature_node_computational_variable);
-    [[maybe_unused]] const Real right_pressure =
-        Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
-            right_quadrature_node_computational_variable);
-    const Real left_normal_velocity = left_velocity.transpose() * normal_vector;
-    const Real right_normal_velocity = right_velocity.transpose() * normal_vector;
-    const Real normal_mach_number =
-        left_normal_velocity /
-        PhysicalModel<SimulationControl, PhysicalModelData>::computeSoundSpeedFromDensityPressure(left_density,
-                                                                                                  left_pressure);
-    const bool is_inflow = normal_mach_number < 0.0_r;
-    if (std::fabs(normal_mach_number) > 1.0_r) {
-      if (is_inflow) {  // Supersonic inflow
-        boundary_quadrature_node_computational_variable = right_quadrature_node_computational_variable;
-      } else {  // Supersonic outflow
-        boundary_quadrature_node_computational_variable = left_quadrature_node_computational_variable;
-      }
-    } else {
-      const Eigen::Ref<const Eigen::Vector<Real, SimulationControl::kDimension>> reference_velocity =
-          is_inflow ? right_velocity : left_velocity;
-      const Real reference_normal_velocity = is_inflow ? right_normal_velocity : left_normal_velocity;
-      if constexpr (IsCompressible<SimulationControl::kEquationModel>) {
-        const Real specific_heat_ratio = PhysicalModel<SimulationControl, PhysicalModelData>::getSpecificHeatRatio();
-        const Real left_toward_riemann_invariant =
-            right_normal_velocity -
-            2.0_r *
-                PhysicalModel<SimulationControl, PhysicalModelData>::computeSoundSpeedFromDensityPressure(
-                    right_density, right_pressure) /
-                (specific_heat_ratio - 1.0_r);
-        const Real right_toward_riemann_invariant =
-            left_normal_velocity +
-            2.0_r *
-                PhysicalModel<SimulationControl, PhysicalModelData>::computeSoundSpeedFromDensityPressure(
-                    left_density, left_pressure) /
-                (specific_heat_ratio - 1.0_r);
-        const Real boundary_sound_speed =
-            (specific_heat_ratio - 1.0_r) * (right_toward_riemann_invariant - left_toward_riemann_invariant) / 4.0_r;
-        const Real boundary_entropy =
-            is_inflow ? PhysicalModel<SimulationControl, PhysicalModelData>::computeEntropyFromDensityPressure(
-                            right_density, right_pressure)
-                      : PhysicalModel<SimulationControl, PhysicalModelData>::computeEntropyFromDensityPressure(
-                            left_density, left_pressure);
-        const Real boundary_density =
-            std::pow(boundary_sound_speed * boundary_sound_speed / (specific_heat_ratio * boundary_entropy),
-                     1.0_r / (specific_heat_ratio - 1.0_r));
-        Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-            boundary_quadrature_node_computational_variable) = boundary_density;
-        const Real boundary_normal_velocity = (left_toward_riemann_invariant + right_toward_riemann_invariant) / 2.0_r;
-        Variable<SimulationControl>::template getVector<ComputationalVariableEnum::Velocity>(
-            boundary_quadrature_node_computational_variable) =
-            reference_velocity + (boundary_normal_velocity - reference_normal_velocity) * normal_vector;
-        const Real boundary_pressure =
-            boundary_density * boundary_sound_speed * boundary_sound_speed / specific_heat_ratio;
-        Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::InternalEnergy>(
-            boundary_quadrature_node_computational_variable) =
-            boundary_pressure / ((specific_heat_ratio - 1.0_r) * boundary_density);
-        Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
-            boundary_quadrature_node_computational_variable) = boundary_pressure;
-      } else if constexpr (IsIncompressible<SimulationControl::kEquationModel>) {
-        const Real boundary_internal_energy =
-            Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::InternalEnergy>(
-                is_inflow ? right_quadrature_node_computational_variable : left_quadrature_node_computational_variable);
-        const Real sound_speed =
-            PhysicalModel<SimulationControl, PhysicalModelData>::computeSoundSpeedFromDensityPressure(0.0_r, 0.0_r);
-        const Real boundary_density = std::sqrt(left_density * right_density *
-                                                std::exp((left_normal_velocity - right_normal_velocity) / sound_speed));
-        Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-            boundary_quadrature_node_computational_variable) = boundary_density;
-        const Real boundary_normal_velocity = (left_normal_velocity + right_normal_velocity) / 2.0_r +
-                                              std::log(left_density / right_density) * sound_speed / 2.0_r;
-        Variable<SimulationControl>::template getVector<ComputationalVariableEnum::Velocity>(
-            boundary_quadrature_node_computational_variable) =
-            reference_velocity + (boundary_normal_velocity - reference_normal_velocity) * normal_vector;
-        Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::InternalEnergy>(
-            boundary_quadrature_node_computational_variable) = boundary_internal_energy;
-        Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
-            boundary_quadrature_node_computational_variable) =
-            PhysicalModel<SimulationControl, PhysicalModelData>::computePressureFromDensityInternalEnergy(
-                boundary_density, boundary_internal_energy);
-      }
-    }
+    RiemannSolver<SimulationControl>::computeTRRSVariable(
+        normal_vector, quadrature_node_rotation_velocity, left_quadrature_node_computational_variable,
+        right_quadrature_node_computational_variable, boundary_quadrature_node_computational_variable);
   }
 };
 
@@ -336,125 +247,18 @@ struct BoundaryConditionImpl<SimulationControl, BoundaryConditionEnum::RiemannFa
 template <typename SimulationControl>
 struct BoundaryConditionDeviceImpl<SimulationControl, BoundaryConditionEnum::RiemannFarfield>
     : FlowBoundaryConditionDeviceBase<SimulationControl> {
-  static void computeBoundaryVariable(const Device::VectorView<const Real, SimulationControl::kDimension> normal_vector,
-                                      [[maybe_unused]] const Device::StaticVector<Real, SimulationControl::kDimension>&
-                                          quadrature_node_rotation_velocity,
-                                      const Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>&
-                                          left_quadrature_node_computational_variable,
-                                      const Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>&
-                                          right_quadrature_node_computational_variable,
-                                      Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>&
-                                          boundary_quadrature_node_computational_variable) {
-    const Real left_density = VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-        left_quadrature_node_computational_variable);
-    const Real right_density =
-        VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-            right_quadrature_node_computational_variable);
-    const Device::DenseVectorView<const Real, SimulationControl::kDimension> left_velocity =
-        VariableDevice<SimulationControl>::template getVector<ComputationalVariableEnum::Velocity>(
-            left_quadrature_node_computational_variable);
-    const Device::DenseVectorView<const Real, SimulationControl::kDimension> right_velocity =
-        VariableDevice<SimulationControl>::template getVector<ComputationalVariableEnum::Velocity>(
-            right_quadrature_node_computational_variable);
-    const Real left_pressure =
-        VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
-            left_quadrature_node_computational_variable);
-    [[maybe_unused]] const Real right_pressure =
-        VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
-            right_quadrature_node_computational_variable);
-    Real left_normal_velocity = 0.0_r;
-    Real right_normal_velocity = 0.0_r;
-    for (Isize m = 0; m < SimulationControl::kDimension; m++) {
-      left_normal_velocity += left_velocity(m) * normal_vector(m);
-      right_normal_velocity += right_velocity(m) * normal_vector(m);
-    }
-    const Real normal_mach_number =
-        left_normal_velocity /
-        PhysicalModel<SimulationControl, PhysicalModelData>::computeSoundSpeedFromDensityPressure(left_density,
-                                                                                                  left_pressure);
-    const bool is_inflow = normal_mach_number < 0.0_r;
-    if (sycl::fabs(normal_mach_number) > 1.0_r) {
-      if (is_inflow) {  // Supersonic inflow
-        for (Isize m = 0; m < SimulationControl::kComputationalVariableNumber; m++) {
-          boundary_quadrature_node_computational_variable(m) = right_quadrature_node_computational_variable(m);
-        }
-      } else {  // Supersonic outflow
-        for (Isize m = 0; m < SimulationControl::kComputationalVariableNumber; m++) {
-          boundary_quadrature_node_computational_variable(m) = left_quadrature_node_computational_variable(m);
-        }
-      }
-    } else {
-      const Device::DenseVectorView<const Real, SimulationControl::kDimension> reference_velocity =
-          is_inflow ? right_velocity : left_velocity;
-      const Real reference_normal_velocity = is_inflow ? right_normal_velocity : left_normal_velocity;
-      if constexpr (IsCompressible<SimulationControl::kEquationModel>) {
-        const Real specific_heat_ratio = PhysicalModel<SimulationControl, PhysicalModelData>::getSpecificHeatRatio();
-        const Real left_toward_riemann_invariant =
-            right_normal_velocity -
-            2.0_r *
-                PhysicalModel<SimulationControl, PhysicalModelData>::computeSoundSpeedFromDensityPressure(
-                    right_density, right_pressure) /
-                (specific_heat_ratio - 1.0_r);
-        const Real right_toward_riemann_invariant =
-            left_normal_velocity +
-            2.0_r *
-                PhysicalModel<SimulationControl, PhysicalModelData>::computeSoundSpeedFromDensityPressure(
-                    left_density, left_pressure) /
-                (specific_heat_ratio - 1.0_r);
-        const Real boundary_sound_speed =
-            (specific_heat_ratio - 1.0_r) * (right_toward_riemann_invariant - left_toward_riemann_invariant) / 4.0_r;
-        const Real boundary_entropy =
-            is_inflow ? PhysicalModel<SimulationControl, PhysicalModelData>::computeEntropyFromDensityPressure(
-                            right_density, right_pressure)
-                      : PhysicalModel<SimulationControl, PhysicalModelData>::computeEntropyFromDensityPressure(
-                            left_density, left_pressure);
-        const Real boundary_density =
-            sycl::pow(boundary_sound_speed * boundary_sound_speed / (specific_heat_ratio * boundary_entropy),
-                      1.0_r / (specific_heat_ratio - 1.0_r));
-        VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-            boundary_quadrature_node_computational_variable) = boundary_density;
-        const Real boundary_normal_velocity = (left_toward_riemann_invariant + right_toward_riemann_invariant) / 2.0_r;
-        const Device::DenseVectorView<Real, SimulationControl::kDimension> boundary_velocity =
-            VariableDevice<SimulationControl>::template getVector<ComputationalVariableEnum::Velocity>(
-                boundary_quadrature_node_computational_variable);
-        for (Isize m = 0; m < SimulationControl::kDimension; m++) {
-          boundary_velocity(m) =
-              reference_velocity(m) + (boundary_normal_velocity - reference_normal_velocity) * normal_vector(m);
-        }
-        const Real boundary_pressure =
-            boundary_density * boundary_sound_speed * boundary_sound_speed / specific_heat_ratio;
-        VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::InternalEnergy>(
-            boundary_quadrature_node_computational_variable) =
-            boundary_pressure / ((specific_heat_ratio - 1.0_r) * boundary_density);
-        VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
-            boundary_quadrature_node_computational_variable) = boundary_pressure;
-      } else if constexpr (IsIncompressible<SimulationControl::kEquationModel>) {
-        const Real boundary_internal_energy =
-            VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::InternalEnergy>(
-                is_inflow ? right_quadrature_node_computational_variable : left_quadrature_node_computational_variable);
-        const Real sound_speed =
-            PhysicalModel<SimulationControl, PhysicalModelData>::computeSoundSpeedFromDensityPressure(0.0_r, 0.0_r);
-        const Real boundary_density = sycl::sqrt(
-            left_density * right_density * sycl::exp((left_normal_velocity - right_normal_velocity) / sound_speed));
-        VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-            boundary_quadrature_node_computational_variable) = boundary_density;
-        const Real boundary_normal_velocity = (left_normal_velocity + right_normal_velocity) / 2.0_r +
-                                              sycl::log(left_density / right_density) * sound_speed / 2.0_r;
-        const Device::DenseVectorView<Real, SimulationControl::kDimension> boundary_velocity =
-            VariableDevice<SimulationControl>::template getVector<ComputationalVariableEnum::Velocity>(
-                boundary_quadrature_node_computational_variable);
-        for (Isize m = 0; m < SimulationControl::kDimension; m++) {
-          boundary_velocity(m) =
-              reference_velocity(m) + (boundary_normal_velocity - reference_normal_velocity) * normal_vector(m);
-        }
-        VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::InternalEnergy>(
-            boundary_quadrature_node_computational_variable) = boundary_internal_energy;
-        VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
-            boundary_quadrature_node_computational_variable) =
-            PhysicalModel<SimulationControl, PhysicalModelData>::computePressureFromDensityInternalEnergy(
-                boundary_density, boundary_internal_energy);
-      }
-    }
+  static void computeBoundaryVariable(
+      const Device::VectorView<const Real, SimulationControl::kDimension> normal_vector,
+      const Device::StaticVector<Real, SimulationControl::kDimension>& quadrature_node_rotation_velocity,
+      const Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>&
+          left_quadrature_node_computational_variable,
+      const Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>&
+          right_quadrature_node_computational_variable,
+      Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>&
+          boundary_quadrature_node_computational_variable) {
+    RiemannSolverDevice<SimulationControl>::computeTRRSVariable(
+        normal_vector, quadrature_node_rotation_velocity, left_quadrature_node_computational_variable,
+        right_quadrature_node_computational_variable, boundary_quadrature_node_computational_variable);
   }
 };
 #endif  // SUBROSA_DG_GPU
@@ -464,45 +268,16 @@ struct BoundaryConditionImpl<SimulationControl, BoundaryConditionEnum::VelocityI
     : FlowBoundaryConditionBase<SimulationControl> {
   static void computeBoundaryVariable(
       const Eigen::Vector<Real, SimulationControl::kDimension>& normal_vector,
-      [[maybe_unused]] const Eigen::Vector<Real, SimulationControl::kDimension>& quadrature_node_rotation_velocity,
+      const Eigen::Vector<Real, SimulationControl::kDimension>& quadrature_node_rotation_velocity,
       const Eigen::Vector<Real, SimulationControl::kComputationalVariableNumber>&
           left_quadrature_node_computational_variable,
       const Eigen::Vector<Real, SimulationControl::kComputationalVariableNumber>&
           right_quadrature_node_computational_variable,
       Eigen::Vector<Real, SimulationControl::kComputationalVariableNumber>&
           boundary_quadrature_node_computational_variable) {
-    const Real normal_velocity = Variable<SimulationControl>::template getVector<ComputationalVariableEnum::Velocity>(
-                                     left_quadrature_node_computational_variable)
-                                     .transpose() *
-                                 normal_vector;
-    const Real normal_mach_number =
-        normal_velocity / PhysicalModel<SimulationControl, PhysicalModelData>::computeSoundSpeedFromDensityPressure(
-                              Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-                                  left_quadrature_node_computational_variable),
-                              Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
-                                  left_quadrature_node_computational_variable));
-    boundary_quadrature_node_computational_variable = right_quadrature_node_computational_variable;
-    if (normal_mach_number > -1.0_r) {  // Subsonic inflow
-      const Real boundary_pressure =
-          Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
-              left_quadrature_node_computational_variable);
-      Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
-          boundary_quadrature_node_computational_variable) = boundary_pressure;
-      if constexpr (SimulationControl::kEquationOfState == EquationOfStateEnum::IdealGas) {
-        const Real specific_heat_ratio = PhysicalModel<SimulationControl, PhysicalModelData>::getSpecificHeatRatio();
-        const Real boundary_internal_energy =
-            Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::InternalEnergy>(
-                right_quadrature_node_computational_variable);
-        Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-            boundary_quadrature_node_computational_variable) =
-            boundary_pressure / ((specific_heat_ratio - 1.0_r) * boundary_internal_energy);
-      } else if constexpr (SimulationControl::kEquationOfState == EquationOfStateEnum::WeakCompressibleFluid) {
-        Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-            boundary_quadrature_node_computational_variable) =
-            Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-                left_quadrature_node_computational_variable);
-      }
-    }
+    RiemannSolver<SimulationControl>::computeVelocityInflowVariable(
+        normal_vector, quadrature_node_rotation_velocity, left_quadrature_node_computational_variable,
+        right_quadrature_node_computational_variable, boundary_quadrature_node_computational_variable);
   }
 };
 
@@ -510,53 +285,18 @@ struct BoundaryConditionImpl<SimulationControl, BoundaryConditionEnum::VelocityI
 template <typename SimulationControl>
 struct BoundaryConditionDeviceImpl<SimulationControl, BoundaryConditionEnum::VelocityInflow>
     : FlowBoundaryConditionDeviceBase<SimulationControl> {
-  static void computeBoundaryVariable(const Device::VectorView<const Real, SimulationControl::kDimension> normal_vector,
-                                      [[maybe_unused]] const Device::StaticVector<Real, SimulationControl::kDimension>&
-                                          quadrature_node_rotation_velocity,
-                                      const Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>&
-                                          left_quadrature_node_computational_variable,
-                                      const Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>&
-                                          right_quadrature_node_computational_variable,
-                                      Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>&
-                                          boundary_quadrature_node_computational_variable) {
-    const Device::DenseVectorView<const Real, SimulationControl::kDimension> left_velocity =
-        VariableDevice<SimulationControl>::template getVector<ComputationalVariableEnum::Velocity>(
-            left_quadrature_node_computational_variable);
-    Real normal_velocity = 0.0_r;
-    for (Isize m = 0; m < SimulationControl::kDimension; m++) {
-      normal_velocity += left_velocity(m) * normal_vector(m);
-    }
-    const Real normal_mach_number =
-        normal_velocity /
-        PhysicalModel<SimulationControl, PhysicalModelData>::computeSoundSpeedFromDensityPressure(
-            VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-                left_quadrature_node_computational_variable),
-            VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
-                left_quadrature_node_computational_variable));
-    for (Isize m = 0; m < SimulationControl::kComputationalVariableNumber; m++) {
-      boundary_quadrature_node_computational_variable(m) = right_quadrature_node_computational_variable(m);
-    }
-    if (normal_mach_number > -1.0_r) {  // Subsonic inflow
-      const Real boundary_pressure =
-          VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
-              left_quadrature_node_computational_variable);
-      VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
-          boundary_quadrature_node_computational_variable) = boundary_pressure;
-      if constexpr (SimulationControl::kEquationOfState == EquationOfStateEnum::IdealGas) {
-        const Real specific_heat_ratio = PhysicalModel<SimulationControl, PhysicalModelData>::getSpecificHeatRatio();
-        const Real boundary_internal_energy =
-            VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::InternalEnergy>(
-                right_quadrature_node_computational_variable);
-        VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-            boundary_quadrature_node_computational_variable) =
-            boundary_pressure / ((specific_heat_ratio - 1.0_r) * boundary_internal_energy);
-      } else if constexpr (SimulationControl::kEquationOfState == EquationOfStateEnum::WeakCompressibleFluid) {
-        VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-            boundary_quadrature_node_computational_variable) =
-            VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-                left_quadrature_node_computational_variable);
-      }
-    }
+  static void computeBoundaryVariable(
+      const Device::VectorView<const Real, SimulationControl::kDimension> normal_vector,
+      const Device::StaticVector<Real, SimulationControl::kDimension>& quadrature_node_rotation_velocity,
+      const Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>&
+          left_quadrature_node_computational_variable,
+      const Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>&
+          right_quadrature_node_computational_variable,
+      Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>&
+          boundary_quadrature_node_computational_variable) {
+    RiemannSolverDevice<SimulationControl>::computeVelocityInflowVariable(
+        normal_vector, quadrature_node_rotation_velocity, left_quadrature_node_computational_variable,
+        right_quadrature_node_computational_variable, boundary_quadrature_node_computational_variable);
   }
 };
 #endif  // SUBROSA_DG_GPU
@@ -566,45 +306,16 @@ struct BoundaryConditionImpl<SimulationControl, BoundaryConditionEnum::PressureO
     : FlowBoundaryConditionBase<SimulationControl> {
   static void computeBoundaryVariable(
       const Eigen::Vector<Real, SimulationControl::kDimension>& normal_vector,
-      [[maybe_unused]] const Eigen::Vector<Real, SimulationControl::kDimension>& quadrature_node_rotation_velocity,
+      const Eigen::Vector<Real, SimulationControl::kDimension>& quadrature_node_rotation_velocity,
       const Eigen::Vector<Real, SimulationControl::kComputationalVariableNumber>&
           left_quadrature_node_computational_variable,
       const Eigen::Vector<Real, SimulationControl::kComputationalVariableNumber>&
           right_quadrature_node_computational_variable,
       Eigen::Vector<Real, SimulationControl::kComputationalVariableNumber>&
           boundary_quadrature_node_computational_variable) {
-    const Real normal_velocity = Variable<SimulationControl>::template getVector<ComputationalVariableEnum::Velocity>(
-                                     left_quadrature_node_computational_variable)
-                                     .transpose() *
-                                 normal_vector;
-    const Real normal_mach_number =
-        normal_velocity / PhysicalModel<SimulationControl, PhysicalModelData>::computeSoundSpeedFromDensityPressure(
-                              Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-                                  left_quadrature_node_computational_variable),
-                              Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
-                                  left_quadrature_node_computational_variable));
-    boundary_quadrature_node_computational_variable = left_quadrature_node_computational_variable;
-    if (normal_mach_number < 1.0_r) {  // Subsonic outflow
-      const Real boundary_pressure =
-          Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
-              right_quadrature_node_computational_variable);
-      Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
-          boundary_quadrature_node_computational_variable) = boundary_pressure;
-      if constexpr (SimulationControl::kEquationOfState == EquationOfStateEnum::IdealGas) {
-        const Real specific_heat_ratio = PhysicalModel<SimulationControl, PhysicalModelData>::getSpecificHeatRatio();
-        const Real boundary_density =
-            Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-                left_quadrature_node_computational_variable);
-        Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::InternalEnergy>(
-            boundary_quadrature_node_computational_variable) =
-            boundary_pressure / ((specific_heat_ratio - 1.0_r) * boundary_density);
-      } else if constexpr (SimulationControl::kEquationOfState == EquationOfStateEnum::WeakCompressibleFluid) {
-        Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-            boundary_quadrature_node_computational_variable) =
-            Variable<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-                right_quadrature_node_computational_variable);
-      }
-    }
+    RiemannSolver<SimulationControl>::computePressureOutflowVariable(
+        normal_vector, quadrature_node_rotation_velocity, left_quadrature_node_computational_variable,
+        right_quadrature_node_computational_variable, boundary_quadrature_node_computational_variable);
   }
 };
 
@@ -612,53 +323,18 @@ struct BoundaryConditionImpl<SimulationControl, BoundaryConditionEnum::PressureO
 template <typename SimulationControl>
 struct BoundaryConditionDeviceImpl<SimulationControl, BoundaryConditionEnum::PressureOutflow>
     : FlowBoundaryConditionDeviceBase<SimulationControl> {
-  static void computeBoundaryVariable(const Device::VectorView<const Real, SimulationControl::kDimension> normal_vector,
-                                      [[maybe_unused]] const Device::StaticVector<Real, SimulationControl::kDimension>&
-                                          quadrature_node_rotation_velocity,
-                                      const Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>&
-                                          left_quadrature_node_computational_variable,
-                                      const Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>&
-                                          right_quadrature_node_computational_variable,
-                                      Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>&
-                                          boundary_quadrature_node_computational_variable) {
-    const Device::DenseVectorView<const Real, SimulationControl::kDimension> left_velocity =
-        VariableDevice<SimulationControl>::template getVector<ComputationalVariableEnum::Velocity>(
-            left_quadrature_node_computational_variable);
-    Real normal_velocity = 0.0_r;
-    for (Isize m = 0; m < SimulationControl::kDimension; m++) {
-      normal_velocity += left_velocity(m) * normal_vector(m);
-    }
-    const Real normal_mach_number =
-        normal_velocity /
-        PhysicalModel<SimulationControl, PhysicalModelData>::computeSoundSpeedFromDensityPressure(
-            VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-                left_quadrature_node_computational_variable),
-            VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
-                left_quadrature_node_computational_variable));
-    for (Isize m = 0; m < SimulationControl::kComputationalVariableNumber; m++) {
-      boundary_quadrature_node_computational_variable(m) = left_quadrature_node_computational_variable(m);
-    }
-    if (normal_mach_number < 1.0_r) {  // Subsonic outflow
-      const Real boundary_pressure =
-          VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
-              right_quadrature_node_computational_variable);
-      VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Pressure>(
-          boundary_quadrature_node_computational_variable) = boundary_pressure;
-      if constexpr (SimulationControl::kEquationOfState == EquationOfStateEnum::IdealGas) {
-        const Real specific_heat_ratio = PhysicalModel<SimulationControl, PhysicalModelData>::getSpecificHeatRatio();
-        const Real boundary_density =
-            VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-                left_quadrature_node_computational_variable);
-        VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::InternalEnergy>(
-            boundary_quadrature_node_computational_variable) =
-            boundary_pressure / ((specific_heat_ratio - 1.0_r) * boundary_density);
-      } else if constexpr (SimulationControl::kEquationOfState == EquationOfStateEnum::WeakCompressibleFluid) {
-        VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-            boundary_quadrature_node_computational_variable) =
-            VariableDevice<SimulationControl>::template getScalar<ComputationalVariableEnum::Density>(
-                right_quadrature_node_computational_variable);
-      }
-    }
+  static void computeBoundaryVariable(
+      const Device::VectorView<const Real, SimulationControl::kDimension> normal_vector,
+      const Device::StaticVector<Real, SimulationControl::kDimension>& quadrature_node_rotation_velocity,
+      const Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>&
+          left_quadrature_node_computational_variable,
+      const Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>&
+          right_quadrature_node_computational_variable,
+      Device::StaticVector<Real, SimulationControl::kComputationalVariableNumber>&
+          boundary_quadrature_node_computational_variable) {
+    RiemannSolverDevice<SimulationControl>::computePressureOutflowVariable(
+        normal_vector, quadrature_node_rotation_velocity, left_quadrature_node_computational_variable,
+        right_quadrature_node_computational_variable, boundary_quadrature_node_computational_variable);
   }
 };
 #endif  // SUBROSA_DG_GPU

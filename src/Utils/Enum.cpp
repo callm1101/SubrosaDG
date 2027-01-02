@@ -72,7 +72,6 @@ enum class EquationModelEnum : std::uint8_t {
   CompressibleNS,
   IncompressibleEuler,
   IncompressibleNS,
-  CompressibleRANS,
 
   Euler,
   NS,
@@ -118,7 +117,6 @@ enum class BoundaryTimeEnum : std::uint8_t {
 };
 
 enum class ConvectiveFluxEnum : std::uint8_t {
-  Central,
   LaxFriedrichs,
   HLLC,
   Roe,
@@ -150,10 +148,6 @@ enum class TimeIntegrationEnum : std::uint8_t {
   ForwardEuler,
   HeunRK2,
   SSPRK3,
-};
-
-enum class TurbulenceModelEnum : std::uint8_t {
-  SA,
 };
 
 enum class ConservedVariableEnum : std::uint8_t {

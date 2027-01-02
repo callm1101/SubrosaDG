@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <functional>
@@ -22,6 +23,9 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#ifdef SUBROSA_DG_GPU
+#include <sycl/sycl.hpp>
+#endif  // SUBROSA_DG_GPU
 
 namespace SubrosaDG {
 
@@ -112,6 +116,46 @@ template <std::integral ResultType, std::integral InputType>
   return static_cast<ResultType>(value);
 #endif
 }
+
+namespace Math {
+
+template <std::floating_point FloatType>
+[[nodiscard]] inline FloatType sqrt(const FloatType value) {
+#ifndef __SYCL_DEVICE_ONLY__
+  return std::sqrt(value);
+#else   // __SYCL_DEVICE_ONLY__
+  return sycl::sqrt(value);
+#endif  // __SYCL_DEVICE_ONLY__
+}
+
+template <std::floating_point FloatType>
+[[nodiscard]] inline FloatType exp(const FloatType value) {
+#ifndef __SYCL_DEVICE_ONLY__
+  return std::exp(value);
+#else   // __SYCL_DEVICE_ONLY__
+  return sycl::exp(value);
+#endif  // __SYCL_DEVICE_ONLY__
+}
+
+template <std::floating_point FloatType>
+[[nodiscard]] inline FloatType log(const FloatType value) {
+#ifndef __SYCL_DEVICE_ONLY__
+  return std::log(value);
+#else   // __SYCL_DEVICE_ONLY__
+  return sycl::log(value);
+#endif  // __SYCL_DEVICE_ONLY__
+}
+
+template <std::floating_point FloatType>
+[[nodiscard]] inline FloatType pow(const FloatType base, const FloatType exponent) {
+#ifndef __SYCL_DEVICE_ONLY__
+  return std::pow(base, exponent);
+#else   // __SYCL_DEVICE_ONLY__
+  return sycl::pow(base, exponent);
+#endif  // __SYCL_DEVICE_ONLY__
+}
+
+}  // namespace Math
 
 }  // namespace SubrosaDG
 
