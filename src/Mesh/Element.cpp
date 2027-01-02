@@ -57,12 +57,16 @@ inline std::pair<Isize, Isize> getAdjacencyElementParentAndSelfSequence(const Is
     } else if constexpr (VolumeElementTrait::kElementType == ElementEnum::Pyramid) {
       return std::make_pair(adjacency_number / (VolumeElementTrait::kAdjacencyNumber - 1),
                             adjacency_number % (VolumeElementTrait::kAdjacencyNumber - 1));
+    } else if constexpr (VolumeElementTrait::kElementType == ElementEnum::Prism) {
+      return std::make_pair(adjacency_number / 2, adjacency_number % 2);
     } else {
       static_assert(false, "Unsupported VolumeElementTrait for triangle adjacency.");
     }
   } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
     if constexpr (VolumeElementTrait::kElementType == ElementEnum::Pyramid) {
       return std::make_pair(adjacency_number, 4);
+    } else if constexpr (VolumeElementTrait::kElementType == ElementEnum::Prism) {
+      return std::make_pair(adjacency_number / 3, 2 + (adjacency_number % 3));
     } else if constexpr (VolumeElementTrait::kElementType == ElementEnum::Hexahedron) {
       return std::make_pair(adjacency_number / VolumeElementTrait::kAdjacencyNumber,
                             adjacency_number % VolumeElementTrait::kAdjacencyNumber);
@@ -464,37 +468,9 @@ template <typename AdjacencyElementTrait>
 template <MeshModelEnum MeshModelType>
 inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::getAdjacencyElementMeshSupplemental(
     const MeshPhysical& physical) {
-  if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Point) {
-    this->template getAdjacencyElementPerVolumeInformationMap<VolumeLineTrait<AdjacencyElementTrait::kPolynomialOrder>>(
-        physical);
-  } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Line) {
-    if constexpr (HasTriangle<MeshModelType>) {
-      this->template getAdjacencyElementPerVolumeInformationMap<
-          VolumeTriangleTrait<AdjacencyElementTrait::kPolynomialOrder>>(physical);
-    }
-    if constexpr (HasQuadrangle<MeshModelType>) {
-      this->template getAdjacencyElementPerVolumeInformationMap<
-          VolumeQuadrangleTrait<AdjacencyElementTrait::kPolynomialOrder>>(physical);
-    }
-  } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Triangle) {
-    if constexpr (HasTetrahedron<MeshModelType>) {
-      this->template getAdjacencyElementPerVolumeInformationMap<
-          VolumeTetrahedronTrait<AdjacencyElementTrait::kPolynomialOrder>>(physical);
-    }
-    if constexpr (HasPyramid<MeshModelType>) {
-      this->template getAdjacencyElementPerVolumeInformationMap<
-          VolumePyramidTrait<AdjacencyElementTrait::kPolynomialOrder>>(physical);
-    }
-  } else if constexpr (AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) {
-    if constexpr (HasPyramid<MeshModelType>) {
-      this->template getAdjacencyElementPerVolumeInformationMap<
-          VolumePyramidTrait<AdjacencyElementTrait::kPolynomialOrder>>(physical);
-    }
-    if constexpr (HasHexahedron<MeshModelType>) {
-      this->template getAdjacencyElementPerVolumeInformationMap<
-          VolumeHexahedronTrait<AdjacencyElementTrait::kPolynomialOrder>>(physical);
-    }
-  }
+  forEachAdjacencyParentVolumeElement<AdjacencyElementTrait, MeshModelType>([&]<typename VolumeElementTrait>() -> void {
+    this->template getAdjacencyElementPerVolumeInformationMap<VolumeElementTrait>(physical);
+  });
   this->fixAdjacencyElementInformationMap(physical);
   for (const auto& [adjacency_tag, per_adjacency_element_information] : this->information_map_) {
     if (per_adjacency_element_information.is_recorded_) {
@@ -522,13 +498,14 @@ inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::getAdjacenc
 template <typename AdjacencyElementTrait>
 inline void AdjacencyElementMeshSupplemental<AdjacencyElementTrait>::sortAdjacencyElementTag(
     const MeshPhysical& physical) {
-  const auto get_interior_sort_key = [&](const Isize tag) -> std::array<Isize, 4> {
+  const auto get_interior_sort_key = [&](const Isize tag) -> std::array<Isize, 5> {
     const PerAdjacencyElementInformation<AdjacencyElementTrait>& adjacency_element_information =
         this->information_map_.at(tag);
     const AdjacencyParentRecord& left_parent = adjacency_element_information.parents_[0];
     const AdjacencyParentRecord& right_parent = adjacency_element_information.parents_[1];
     return {
         left_parent.gmsh_type_,
+        right_parent.gmsh_type_,
         left_parent.adjacency_sequence_,
         physical.gmsh_tag_to_element_physical_information_.at(left_parent.gmsh_tag_).element_index_,
         physical.gmsh_tag_to_element_physical_information_.at(right_parent.gmsh_tag_).element_index_,

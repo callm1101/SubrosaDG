@@ -41,3 +41,10 @@ Inspect the relevant source and CMake files first. Prefer current code over olde
 - Never edit headers under `build/<preset>/generated/include/` directly. Update `cmake/source/` templates or `cmake/GlobFiles.cmake`. Preserve user customizations in CMake-generated VS Code and GDB configurations.
 - Change dependency versions or vcpkg overlays (`cmake/vcpkg-ports/`) only when required.
 - Preserve unrelated local edits. Avoid destructive Git commands unless explicitly requested.
+
+## Context budget and codebase research
+
+- Offload broad codebase research (touching >= 3 source files or inspecting any > 1,000-line file such as `MassOperator.cpp`, `SpatialDiscrete.cpp`, `SimulationControl.cpp`, `TensorOperator.cpp`, `TimeIntegration.cpp`, or `GradientReconstruction.cpp`) to a `research` subagent (`Gemini Helium (High)`). Return only a concise 1–2 KB brief with exact paths, line ranges, symbols, and invariants; keep raw code slices out of the main conversation until editing.
+- When inspecting > 1,000-line source files directly, extract a signature outline first (`rg -n "^(template|struct|inline|static)" <file>`) and read only the target function range.
+- For `.agent/docs/` files larger than 20 KB, list headings first (`rg -n "^#{1,3} " <file>`) and read only the relevant section; never read the whole document or re-read overlapping byte/line ranges in the main conversation. Keep active phase specs <= 15 KB and archive completed validation ledgers separately.
+- Scope source searches explicitly to `src/ examples/ lib/ cmake/` so ad-hoc `find` or scripts do not scan `worktree/` or `.agent/runs/`.

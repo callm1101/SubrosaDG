@@ -14,6 +14,8 @@
 #define SUBROSA_DG_CONCEPT_CPP_
 
 #include <concepts>
+#include <cstdint>
+#include <utility>
 
 #include "Utils/Enum.cpp"
 
@@ -35,52 +37,75 @@ concept Is2dElement =
 template <typename ElementTrait>
 concept Is3dElement =
     ElementTrait::kElementType == ElementEnum::Tetrahedron || ElementTrait::kElementType == ElementEnum::Pyramid ||
-    ElementTrait::kElementType == ElementEnum::Hexahedron;
+    ElementTrait::kElementType == ElementEnum::Prism || ElementTrait::kElementType == ElementEnum::Hexahedron;
 
 template <typename ElementTrait>
 concept IsTensorProductElement =
     ElementTrait::kElementType == ElementEnum::Quadrangle || ElementTrait::kElementType == ElementEnum::Hexahedron;
 
 template <typename ElementTrait>
+concept IsSemiTensorProductElement = ElementTrait::kElementType == ElementEnum::Prism;
+
+template <typename ElementTrait>
+concept IsFactorizedElement = IsTensorProductElement<ElementTrait> || IsSemiTensorProductElement<ElementTrait>;
+
+template <typename ElementTrait>
 concept IsSimplexElement =
     ElementTrait::kElementType == ElementEnum::Triangle || ElementTrait::kElementType == ElementEnum::Tetrahedron;
 
 template <typename ElementTrait>
-concept SupportsAffineGeometry = IsTensorProductElement<ElementTrait> || IsSimplexElement<ElementTrait>;
+concept SupportsAffineGeometry = IsFactorizedElement<ElementTrait> || IsSimplexElement<ElementTrait>;
 
 template <typename ElementTrait>
 concept UsesRecursiveWoodburyMassInverse =
     IsTensorProductElement<ElementTrait> && (ElementTrait::kPolynomialOrder >= 3);
 
 template <MeshModelEnum MeshModelType>
-concept HasTriangle = MeshModelType == MeshModelEnum::Triangle || MeshModelType == MeshModelEnum::TriangleQuadrangle;
+concept HasLine = hasMeshElement(MeshModelType, MeshModelEnum::Line);
 
 template <MeshModelEnum MeshModelType>
-concept HasQuadrangle =
-    MeshModelType == MeshModelEnum::Quadrangle || MeshModelType == MeshModelEnum::TriangleQuadrangle;
+concept HasTriangle = hasMeshElement(MeshModelType, MeshModelEnum::Triangle);
 
 template <MeshModelEnum MeshModelType>
-concept HasAdjacencyLine = MeshModelType == MeshModelEnum::Triangle || MeshModelType == MeshModelEnum::Quadrangle ||
-                           MeshModelType == MeshModelEnum::TriangleQuadrangle;
+concept HasQuadrangle = hasMeshElement(MeshModelType, MeshModelEnum::Quadrangle);
 
 template <MeshModelEnum MeshModelType>
-concept HasTetrahedron =
-    MeshModelType == MeshModelEnum::Tetrahedron || MeshModelType == MeshModelEnum::TetrahedronPyramidHexahedron;
+concept HasAdjacencyLine = HasTriangle<MeshModelType> || HasQuadrangle<MeshModelType>;
 
 template <MeshModelEnum MeshModelType>
-concept HasPyramid = MeshModelType == MeshModelEnum::TetrahedronPyramidHexahedron;
+concept HasTetrahedron = hasMeshElement(MeshModelType, MeshModelEnum::Tetrahedron);
 
 template <MeshModelEnum MeshModelType>
-concept HasHexahedron =
-    MeshModelType == MeshModelEnum::Hexahedron || MeshModelType == MeshModelEnum::TetrahedronPyramidHexahedron;
+concept HasPyramid = hasMeshElement(MeshModelType, MeshModelEnum::Pyramid);
 
 template <MeshModelEnum MeshModelType>
-concept HasAdjacencyTriangle =
-    MeshModelType == MeshModelEnum::Tetrahedron || MeshModelType == MeshModelEnum::TetrahedronPyramidHexahedron;
+concept HasPrism = hasMeshElement(MeshModelType, MeshModelEnum::Prism);
 
 template <MeshModelEnum MeshModelType>
-concept HasAdjacencyQuadrangle =
-    MeshModelType == MeshModelEnum::Hexahedron || MeshModelType == MeshModelEnum::TetrahedronPyramidHexahedron;
+concept HasHexahedron = hasMeshElement(MeshModelType, MeshModelEnum::Hexahedron);
+
+template <MeshModelEnum MeshModelType>
+concept HasAdjacencyTriangle = HasTetrahedron<MeshModelType> || HasPyramid<MeshModelType> || HasPrism<MeshModelType>;
+
+template <MeshModelEnum MeshModelType>
+concept HasAdjacencyQuadrangle = HasPyramid<MeshModelType> || HasPrism<MeshModelType> || HasHexahedron<MeshModelType>;
+
+template <int Dimension, MeshModelEnum MeshModelType>
+[[nodiscard]] consteval bool isValidMeshModelForDimension() {
+  const std::uint8_t mask = std::to_underlying(MeshModelType);
+  constexpr std::uint8_t kAllowedMask = []() consteval -> std::uint8_t {
+    if constexpr (Dimension == 1) {
+      return std::to_underlying(MeshModelEnum::Line);
+    } else if constexpr (Dimension == 2) {
+      return std::to_underlying(MeshModelEnum::TriangleQuadrangle);
+    } else if constexpr (Dimension == 3) {
+      return std::to_underlying(MeshModelEnum::TetrahedronPyramidPrismHexahedron);
+    } else {
+      return 0U;
+    }
+  }();
+  return (mask != 0U) && ((mask & static_cast<std::uint8_t>(~kAllowedMask)) == 0U);
+}
 
 template <EquationModelEnum EquationModelType>
 concept IsEuler = EquationModelType == EquationModelEnum::CompressibleEuler ||

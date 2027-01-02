@@ -76,6 +76,24 @@ std::vector<double> getLagrangePoints() {
       static_assert(false, "Unsupported tensor-product ElementEnum.");
     }
     return local_node_coord;
+  } else if constexpr (ElementType == ElementEnum::Prism) {
+    constexpr int kNodeNumberTri{getElementNodeNumber<ElementEnum::Triangle, PolynomialOrder>()};
+    constexpr int kNodeNumber{getElementNodeNumber<ElementEnum::Prism, PolynomialOrder>()};
+    constexpr std::array<int, kNodeNumber> kTensorToGmsh{
+        getElementTensorToGmshNodeIndex<ElementEnum::Prism, PolynomialOrder>()};
+    const std::vector<double> tri_points{getLagrangePoints<ElementEnum::Triangle, PolynomialOrder>()};
+    std::vector<double> local_node_coord(static_cast<Usize>(kNodeNumber * 3), 0.0);
+    for (int k = 0; k < Lagrange<PolynomialOrder, double>::kNodeNumber; k++) {
+      const double zeta = Lagrange<PolynomialOrder, double>::kNodes[static_cast<Usize>(k)];
+      for (int tri_node = 0; tri_node < kNodeNumberTri; tri_node++) {
+        const Usize tensor_node = static_cast<Usize>(tri_node + kNodeNumberTri * k);
+        const Usize gmsh_node = static_cast<Usize>(kTensorToGmsh[tensor_node]);
+        local_node_coord[gmsh_node * 3U] = tri_points[static_cast<Usize>(tri_node * 2)];
+        local_node_coord[gmsh_node * 3U + 1U] = tri_points[static_cast<Usize>(tri_node * 2 + 1)];
+        local_node_coord[gmsh_node * 3U + 2U] = zeta;
+      }
+    }
+    return local_node_coord;
   } else {
     constexpr int kElementGmshTypeNumber{getElementGmshTypeNumber<ElementType, PolynomialOrder>()};
     std::string element_name;
@@ -206,6 +224,60 @@ std::vector<double> getLagrangeBasisFunction(const std::vector<double>& local_co
       static_assert(false, "Unsupported tensor-product ElementEnum.");
     }
     return basis_functions;
+  } else if constexpr (ElementType == ElementEnum::Prism) {
+    constexpr int kNodeNumberTri{getElementNodeNumber<ElementEnum::Triangle, PolynomialOrder>()};
+    constexpr int kBasisFunctionNumber{getElementBasisFunctionNumber<ElementEnum::Prism, PolynomialOrder>()};
+    constexpr std::array<int, kBasisFunctionNumber> kTensorToGmsh{
+        getElementTensorToGmshNodeIndex<ElementEnum::Prism, PolynomialOrder>()};
+    const Usize point_number = static_cast<Usize>(local_coordinate.size() / 3);
+    const Usize component_number = is_gradient ? 3U : 1U;
+    std::vector<double> tri_coordinate(point_number * 3U, 0.0);
+    for (Usize point_index = 0; point_index < point_number; point_index++) {
+      tri_coordinate[point_index * 3U] = local_coordinate[point_index * 3U];
+      tri_coordinate[point_index * 3U + 1U] = local_coordinate[point_index * 3U + 1U];
+    }
+    const std::vector<double> tri_basis{
+        getLagrangeBasisFunction<ElementEnum::Triangle, PolynomialOrder>(tri_coordinate, false)};
+    std::vector<double> tri_gradient;
+    if (is_gradient) {
+      tri_gradient = getLagrangeBasisFunction<ElementEnum::Triangle, PolynomialOrder>(tri_coordinate, true);
+    }
+    std::vector<double> basis_functions(point_number * static_cast<Usize>(kBasisFunctionNumber) * component_number,
+                                        0.0);
+    std::array<double, Lagrange<PolynomialOrder, double>::kNodeNumber> basis_zeta{};
+    std::array<double, Lagrange<PolynomialOrder, double>::kNodeNumber> derivative_zeta{};
+    for (Usize point_index = 0; point_index < point_number; point_index++) {
+      const double zeta = local_coordinate[point_index * 3U + 2U];
+      if (is_gradient) {
+        Lagrange<PolynomialOrder, double>::valueAndDerivative(zeta, basis_zeta, derivative_zeta);
+        for (int k = 0; k < Lagrange<PolynomialOrder, double>::kNodeNumber; k++) {
+          const double basis_zeta_value = basis_zeta[static_cast<Usize>(k)];
+          const double derivative_zeta_value = derivative_zeta[static_cast<Usize>(k)];
+          for (int tri_node = 0; tri_node < kNodeNumberTri; tri_node++) {
+            const Usize tensor_node = static_cast<Usize>(tri_node + kNodeNumberTri * k);
+            const Usize gmsh_node = static_cast<Usize>(kTensorToGmsh[tensor_node]);
+            const Usize output_offset = (point_index * static_cast<Usize>(kBasisFunctionNumber) + gmsh_node) * 3U;
+            const Usize tri_offset = point_index * static_cast<Usize>(kNodeNumberTri) + static_cast<Usize>(tri_node);
+            basis_functions[output_offset] = tri_gradient[tri_offset * 3U] * basis_zeta_value;
+            basis_functions[output_offset + 1U] = tri_gradient[tri_offset * 3U + 1U] * basis_zeta_value;
+            basis_functions[output_offset + 2U] = tri_basis[tri_offset] * derivative_zeta_value;
+          }
+        }
+      } else {
+        Lagrange<PolynomialOrder, double>::value(zeta, basis_zeta);
+        for (int k = 0; k < Lagrange<PolynomialOrder, double>::kNodeNumber; k++) {
+          const double basis_zeta_value = basis_zeta[static_cast<Usize>(k)];
+          for (int tri_node = 0; tri_node < kNodeNumberTri; tri_node++) {
+            const Usize tensor_node = static_cast<Usize>(tri_node + kNodeNumberTri * k);
+            const Usize gmsh_node = static_cast<Usize>(kTensorToGmsh[tensor_node]);
+            const Usize tri_offset = point_index * static_cast<Usize>(kNodeNumberTri) + static_cast<Usize>(tri_node);
+            basis_functions[point_index * static_cast<Usize>(kBasisFunctionNumber) + gmsh_node] =
+                tri_basis[tri_offset] * basis_zeta_value;
+          }
+        }
+      }
+    }
+    return basis_functions;
   } else {
     constexpr int kElementGmshTypeNumber{getElementGmshTypeNumber<ElementType, PolynomialOrder>()};
     int num_components;
@@ -241,28 +313,22 @@ struct VolumeElementBasisFunctionData {
 };
 
 template <typename VolumeElementTrait>
-  requires IsTensorProductElement<VolumeElementTrait>
-struct VolumeElementBasisFunctionData<VolumeElementTrait> {
+  requires IsFactorizedElement<VolumeElementTrait>
+struct VolumeElement1dBasisFunctionData {
   Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d> basis_1d_;
   Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d> gradient_basis_1d_;
   Eigen::Vector<Real, VolumeElementTrait::kQuadratureNumber1d> quadrature_weight_1d_;
   Eigen::Matrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d> mass_matrix_1d_;
   Eigen::Matrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d> mass_matrix_inverse_1d_;
   Eigen::Matrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d> stiffness_matrix_1d_;
-  Eigen::Matrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d>
-      recursive_woodbury_transform_1d_;
   // Retained in double precision so FP32 builds still run affine geometry/GCL and Recursive Woodbury preprocessing in
   // FP64.
   Eigen::Matrix<double, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d> basis_1d_double_;
   Eigen::Matrix<double, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d>
       gradient_basis_1d_double_;
   Eigen::Vector<double, VolumeElementTrait::kQuadratureNumber1d> quadrature_weight_1d_double_;
-  Eigen::Matrix<double, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d>
-      recursive_woodbury_transform_1d_double_;
-  Eigen::Vector<int, VolumeElementTrait::kNodeNumber1d> recursive_woodbury_keep_quadrature_index_;
-  Eigen::Vector<double, VolumeElementTrait::kNodeNumber1d> recursive_woodbury_extra_interpolation_weight_;
 
-  void initializeBasisFunctionData() {
+  void initialize1dBasisFunctionData() {
 #ifndef __SYCL_DEVICE_ONLY__
     const auto [nodes_1d, weights_1d] = getGaussQuadrature1d<VolumeElementTrait::kQuadratureOrder>();
     for (Isize quadrature_index = 0; quadrature_index < VolumeElementTrait::kQuadratureNumber1d; quadrature_index++) {
@@ -287,15 +353,98 @@ struct VolumeElementBasisFunctionData<VolumeElementTrait> {
         mass_matrix_inverse_1d_double;
     Eigen::Matrix<double, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d>
         stiffness_matrix_1d_double;
-    MassOperator<VolumeElementTrait>::computeReference1dOperators(
+    MassOperator<VolumeElementTrait>::computeReference1dMassAndStiffness(
         this->basis_1d_double_, this->gradient_basis_1d_double_, this->quadrature_weight_1d_double_,
-        mass_matrix_1d_double, mass_matrix_inverse_1d_double, stiffness_matrix_1d_double,
-        this->recursive_woodbury_keep_quadrature_index_, this->recursive_woodbury_extra_interpolation_weight_,
-        this->recursive_woodbury_transform_1d_double_);
+        mass_matrix_1d_double, mass_matrix_inverse_1d_double, stiffness_matrix_1d_double);
     this->mass_matrix_1d_ = mass_matrix_1d_double.template cast<Real>();
     this->mass_matrix_inverse_1d_ = mass_matrix_inverse_1d_double.template cast<Real>();
     this->stiffness_matrix_1d_ = stiffness_matrix_1d_double.template cast<Real>();
+#endif  // __SYCL_DEVICE_ONLY__
+  }
+};
+
+template <typename VolumeElementTrait>
+  requires IsTensorProductElement<VolumeElementTrait>
+struct VolumeElementBasisFunctionData<VolumeElementTrait> : VolumeElement1dBasisFunctionData<VolumeElementTrait> {
+  Eigen::Matrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d>
+      recursive_woodbury_transform_1d_;
+  Eigen::Matrix<double, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d>
+      recursive_woodbury_transform_1d_double_;
+  Eigen::Vector<int, VolumeElementTrait::kNodeNumber1d> recursive_woodbury_keep_quadrature_index_;
+  Eigen::Vector<double, VolumeElementTrait::kNodeNumber1d> recursive_woodbury_extra_interpolation_weight_;
+
+  void initializeBasisFunctionData() {
+#ifndef __SYCL_DEVICE_ONLY__
+    this->initialize1dBasisFunctionData();
+    MassOperator<VolumeElementTrait>::computeReference1dRecursiveWoodburyTransform(
+        this->basis_1d_double_, this->recursive_woodbury_keep_quadrature_index_,
+        this->recursive_woodbury_extra_interpolation_weight_, this->recursive_woodbury_transform_1d_double_);
     this->recursive_woodbury_transform_1d_ = this->recursive_woodbury_transform_1d_double_.template cast<Real>();
+#endif  // __SYCL_DEVICE_ONLY__
+  }
+};
+
+template <typename VolumeElementTrait>
+  requires IsSemiTensorProductElement<VolumeElementTrait>
+struct VolumeElementBasisFunctionData<VolumeElementTrait> : VolumeElement1dBasisFunctionData<VolumeElementTrait> {
+  Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumberTri, VolumeElementTrait::kNodeNumberTri> basis_tri_;
+  Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumberTri, VolumeElementTrait::kNodeNumberTri>
+      gradient_basis_tri_u_;
+  Eigen::Matrix<Real, VolumeElementTrait::kQuadratureNumberTri, VolumeElementTrait::kNodeNumberTri>
+      gradient_basis_tri_v_;
+  Eigen::Vector<Real, VolumeElementTrait::kQuadratureNumberTri> quadrature_weight_tri_;
+  Eigen::Matrix<Real, VolumeElementTrait::kNodeNumberTri, VolumeElementTrait::kNodeNumberTri> mass_matrix_tri_;
+  Eigen::Matrix<Real, VolumeElementTrait::kNodeNumberTri, VolumeElementTrait::kNodeNumberTri> mass_matrix_inverse_tri_;
+  Eigen::Matrix<Real, VolumeElementTrait::kNodeNumberTri, VolumeElementTrait::kNodeNumberTri> stiffness_matrix_tri_u_;
+  Eigen::Matrix<Real, VolumeElementTrait::kNodeNumberTri, VolumeElementTrait::kNodeNumberTri> stiffness_matrix_tri_v_;
+  Eigen::Matrix<double, VolumeElementTrait::kQuadratureNumberTri, VolumeElementTrait::kNodeNumberTri> basis_tri_double_;
+  Eigen::Matrix<double, VolumeElementTrait::kQuadratureNumberTri, VolumeElementTrait::kNodeNumberTri>
+      gradient_basis_tri_u_double_;
+  Eigen::Matrix<double, VolumeElementTrait::kQuadratureNumberTri, VolumeElementTrait::kNodeNumberTri>
+      gradient_basis_tri_v_double_;
+  Eigen::Vector<double, VolumeElementTrait::kQuadratureNumberTri> quadrature_weight_tri_double_;
+
+  void initializeBasisFunctionData() {
+#ifndef __SYCL_DEVICE_ONLY__
+    this->initialize1dBasisFunctionData();
+    const auto [tri_coordinate, tri_weights] =
+        getGaussQuadrature<ElementEnum::Triangle, VolumeElementTrait::kQuadratureOrder>();
+    const std::vector<double> tri_basis_values{
+        getLagrangeBasisFunction<ElementEnum::Triangle, VolumeElementTrait::kPolynomialOrder>(tri_coordinate, false)};
+    const std::vector<double> tri_gradient_values{
+        getLagrangeBasisFunction<ElementEnum::Triangle, VolumeElementTrait::kPolynomialOrder>(tri_coordinate, true)};
+    for (Isize quadrature_index = 0; quadrature_index < VolumeElementTrait::kQuadratureNumberTri; quadrature_index++) {
+      this->quadrature_weight_tri_double_(quadrature_index) = tri_weights[static_cast<Usize>(quadrature_index)];
+      this->quadrature_weight_tri_(quadrature_index) =
+          static_cast<Real>(tri_weights[static_cast<Usize>(quadrature_index)]);
+      for (Isize node_index = 0; node_index < VolumeElementTrait::kNodeNumberTri; node_index++) {
+        const Usize flat_index = static_cast<Usize>(quadrature_index * VolumeElementTrait::kNodeNumberTri + node_index);
+        this->basis_tri_double_(quadrature_index, node_index) = tri_basis_values[flat_index];
+        this->gradient_basis_tri_u_double_(quadrature_index, node_index) = tri_gradient_values[flat_index * 3U];
+        this->gradient_basis_tri_v_double_(quadrature_index, node_index) = tri_gradient_values[flat_index * 3U + 1U];
+        this->basis_tri_(quadrature_index, node_index) = static_cast<Real>(tri_basis_values[flat_index]);
+        this->gradient_basis_tri_u_(quadrature_index, node_index) =
+            static_cast<Real>(tri_gradient_values[flat_index * 3U]);
+        this->gradient_basis_tri_v_(quadrature_index, node_index) =
+            static_cast<Real>(tri_gradient_values[flat_index * 3U + 1U]);
+      }
+    }
+    Eigen::Matrix<double, VolumeElementTrait::kNodeNumberTri, VolumeElementTrait::kNodeNumberTri>
+        mass_matrix_tri_double;
+    Eigen::Matrix<double, VolumeElementTrait::kNodeNumberTri, VolumeElementTrait::kNodeNumberTri>
+        mass_matrix_inverse_tri_double;
+    Eigen::Matrix<double, VolumeElementTrait::kNodeNumberTri, VolumeElementTrait::kNodeNumberTri>
+        stiffness_matrix_tri_u_double;
+    Eigen::Matrix<double, VolumeElementTrait::kNodeNumberTri, VolumeElementTrait::kNodeNumberTri>
+        stiffness_matrix_tri_v_double;
+    MassOperator<VolumeElementTrait>::computeReferenceTriOperators(
+        this->basis_tri_double_, this->gradient_basis_tri_u_double_, this->gradient_basis_tri_v_double_,
+        this->quadrature_weight_tri_double_, mass_matrix_tri_double, mass_matrix_inverse_tri_double,
+        stiffness_matrix_tri_u_double, stiffness_matrix_tri_v_double);
+    this->mass_matrix_tri_ = mass_matrix_tri_double.template cast<Real>();
+    this->mass_matrix_inverse_tri_ = mass_matrix_inverse_tri_double.template cast<Real>();
+    this->stiffness_matrix_tri_u_ = stiffness_matrix_tri_u_double.template cast<Real>();
+    this->stiffness_matrix_tri_v_ = stiffness_matrix_tri_v_double.template cast<Real>();
 #endif  // __SYCL_DEVICE_ONLY__
   }
 };
@@ -541,21 +690,19 @@ struct VolumeElementBasisFunctionDataDevice<VolumeElementTrait>
   }
 };
 
-// Tensor-product volume elements (Quadrangle/Hexahedron) use compact 1D Lagrange and reference mass/stiffness/transform
-// tables in sum-factorization, Affine/Recursive-Woodbury, and residual kernels, omitting all four dense volume tables.
+// Shared 1D Lagrange and reference mass/stiffness tables on the device for factorized (tensor and semi-tensor)
+// volume elements, omitting all four dense volume tables on the device.
 template <typename VolumeElementTrait>
-  requires IsTensorProductElement<VolumeElementTrait>
-struct VolumeElementBasisFunctionDataDevice<VolumeElementTrait> {
+  requires IsFactorizedElement<VolumeElementTrait>
+struct VolumeElement1dBasisFunctionDataDevice {
   Device::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d> basis_1d_;
   Device::Matrix<Real, VolumeElementTrait::kQuadratureNumber1d, VolumeElementTrait::kNodeNumber1d> gradient_basis_1d_;
   Device::Vector<Real, VolumeElementTrait::kQuadratureNumber1d> quadrature_weight_1d_;
   Device::Matrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d> mass_matrix_1d_;
   Device::Matrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d> mass_matrix_inverse_1d_;
   Device::Matrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d> stiffness_matrix_1d_;
-  Device::Matrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d>
-      recursive_woodbury_transform_1d_;
 
-  void transferBasisFunctionDataToDevice(
+  void transfer1dBasisFunctionDataToDevice(
       const VolumeElementBasisFunction<VolumeElementTrait>& volume_element_basis_function) {
     Utils::transferToDevice(volume_element_basis_function.basis_1d_, this->basis_1d_);
     Utils::transferToDevice(volume_element_basis_function.gradient_basis_1d_, this->gradient_basis_1d_);
@@ -563,8 +710,54 @@ struct VolumeElementBasisFunctionDataDevice<VolumeElementTrait> {
     Utils::transferToDevice(volume_element_basis_function.mass_matrix_1d_, this->mass_matrix_1d_);
     Utils::transferToDevice(volume_element_basis_function.mass_matrix_inverse_1d_, this->mass_matrix_inverse_1d_);
     Utils::transferToDevice(volume_element_basis_function.stiffness_matrix_1d_, this->stiffness_matrix_1d_);
+  }
+};
+
+// Tensor-product volume elements (Quadrangle/Hexahedron) extend the 1D device tables with the Recursive Woodbury
+// transform matrix.
+template <typename VolumeElementTrait>
+  requires IsTensorProductElement<VolumeElementTrait>
+struct VolumeElementBasisFunctionDataDevice<VolumeElementTrait>
+    : VolumeElement1dBasisFunctionDataDevice<VolumeElementTrait> {
+  Device::Matrix<Real, VolumeElementTrait::kNodeNumber1d, VolumeElementTrait::kNodeNumber1d>
+      recursive_woodbury_transform_1d_;
+
+  void transferBasisFunctionDataToDevice(
+      const VolumeElementBasisFunction<VolumeElementTrait>& volume_element_basis_function) {
+    this->transfer1dBasisFunctionDataToDevice(volume_element_basis_function);
     Utils::transferToDevice(volume_element_basis_function.recursive_woodbury_transform_1d_,
                             this->recursive_woodbury_transform_1d_);
+  }
+};
+
+// Semi-tensor-product volume elements (Prism) extend the 1D device tables with compact triangular Lagrange, mass, and
+// stiffness tables.
+template <typename VolumeElementTrait>
+  requires IsSemiTensorProductElement<VolumeElementTrait>
+struct VolumeElementBasisFunctionDataDevice<VolumeElementTrait>
+    : VolumeElement1dBasisFunctionDataDevice<VolumeElementTrait> {
+  Device::Matrix<Real, VolumeElementTrait::kQuadratureNumberTri, VolumeElementTrait::kNodeNumberTri> basis_tri_;
+  Device::Matrix<Real, VolumeElementTrait::kQuadratureNumberTri, VolumeElementTrait::kNodeNumberTri>
+      gradient_basis_tri_u_;
+  Device::Matrix<Real, VolumeElementTrait::kQuadratureNumberTri, VolumeElementTrait::kNodeNumberTri>
+      gradient_basis_tri_v_;
+  Device::Vector<Real, VolumeElementTrait::kQuadratureNumberTri> quadrature_weight_tri_;
+  Device::Matrix<Real, VolumeElementTrait::kNodeNumberTri, VolumeElementTrait::kNodeNumberTri> mass_matrix_tri_;
+  Device::Matrix<Real, VolumeElementTrait::kNodeNumberTri, VolumeElementTrait::kNodeNumberTri> mass_matrix_inverse_tri_;
+  Device::Matrix<Real, VolumeElementTrait::kNodeNumberTri, VolumeElementTrait::kNodeNumberTri> stiffness_matrix_tri_u_;
+  Device::Matrix<Real, VolumeElementTrait::kNodeNumberTri, VolumeElementTrait::kNodeNumberTri> stiffness_matrix_tri_v_;
+
+  void transferBasisFunctionDataToDevice(
+      const VolumeElementBasisFunction<VolumeElementTrait>& volume_element_basis_function) {
+    this->transfer1dBasisFunctionDataToDevice(volume_element_basis_function);
+    Utils::transferToDevice(volume_element_basis_function.basis_tri_, this->basis_tri_);
+    Utils::transferToDevice(volume_element_basis_function.gradient_basis_tri_u_, this->gradient_basis_tri_u_);
+    Utils::transferToDevice(volume_element_basis_function.gradient_basis_tri_v_, this->gradient_basis_tri_v_);
+    Utils::transferToDevice(volume_element_basis_function.quadrature_weight_tri_, this->quadrature_weight_tri_);
+    Utils::transferToDevice(volume_element_basis_function.mass_matrix_tri_, this->mass_matrix_tri_);
+    Utils::transferToDevice(volume_element_basis_function.mass_matrix_inverse_tri_, this->mass_matrix_inverse_tri_);
+    Utils::transferToDevice(volume_element_basis_function.stiffness_matrix_tri_u_, this->stiffness_matrix_tri_u_);
+    Utils::transferToDevice(volume_element_basis_function.stiffness_matrix_tri_v_, this->stiffness_matrix_tri_v_);
   }
 };
 

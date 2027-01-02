@@ -14,6 +14,7 @@
 #define SUBROSA_DG_ENUM_CPP_
 
 #include <cstdint>
+#include <utility>
 
 namespace SubrosaDG {
 
@@ -46,18 +47,33 @@ enum class ElementEnum : std::uint8_t {
   Quadrangle,
   Tetrahedron,
   Pyramid,
+  Prism,
   Hexahedron,
 };
 
 enum class MeshModelEnum : std::uint8_t {
-  Line,
-  Triangle,
-  Quadrangle,
-  TriangleQuadrangle,
-  Tetrahedron,
-  Hexahedron,
-  TetrahedronPyramidHexahedron,
+  Line = 1U << 0U,
+  Triangle = 1U << 1U,
+  Quadrangle = 1U << 2U,
+  Tetrahedron = 1U << 3U,
+  Pyramid = 1U << 4U,
+  Prism = 1U << 5U,
+  Hexahedron = 1U << 6U,
+
+  TriangleQuadrangle = (1U << 1U) | (1U << 2U),
+  TetrahedronPrism = (1U << 3U) | (1U << 5U),
+  PrismHexahedron = (1U << 5U) | (1U << 6U),
+  TetrahedronPyramidHexahedron = (1U << 3U) | (1U << 4U) | (1U << 6U),
+  TetrahedronPyramidPrismHexahedron = (1U << 3U) | (1U << 4U) | (1U << 5U) | (1U << 6U),
 };
+
+[[nodiscard]] consteval MeshModelEnum operator|(const MeshModelEnum left, const MeshModelEnum right) {
+  return static_cast<MeshModelEnum>(static_cast<std::uint8_t>(std::to_underlying(left) | std::to_underlying(right)));
+}
+
+[[nodiscard]] consteval bool hasMeshElement(const MeshModelEnum mesh_model, const MeshModelEnum element) {
+  return (std::to_underlying(mesh_model) & std::to_underlying(element)) != 0U;
+}
 
 enum class PolynomialOrderEnum : std::uint8_t {
   P1 = 1,

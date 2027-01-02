@@ -968,6 +968,7 @@ template <typename SimulationControl>
 struct MeshData<SimulationControl, 3> : MeshDataBase<SimulationControl> {
   VolumeElementMesh<VolumeTetrahedronTrait<SimulationControl::kPolynomialOrder>> tetrahedron_;
   VolumeElementMesh<VolumePyramidTrait<SimulationControl::kPolynomialOrder>> pyramid_;
+  VolumeElementMesh<VolumePrismTrait<SimulationControl::kPolynomialOrder>> prism_;
   VolumeElementMesh<VolumeHexahedronTrait<SimulationControl::kPolynomialOrder>> hexahedron_;
   AdjacencyElementMesh<AdjacencyTriangleTrait<SimulationControl::kPolynomialOrder>> triangle_;
   AdjacencyElementMesh<AdjacencyQuadrangleTrait<SimulationControl::kPolynomialOrder>> quadrangle_;
@@ -994,6 +995,7 @@ template <typename SimulationControl>
 struct MeshDataDevice<SimulationControl, 3> : MeshDataDeviceBase<SimulationControl> {
   VolumeElementMeshDevice<VolumeTetrahedronTrait<SimulationControl::kPolynomialOrder>> tetrahedron_;
   VolumeElementMeshDevice<VolumePyramidTrait<SimulationControl::kPolynomialOrder>> pyramid_;
+  VolumeElementMeshDevice<VolumePrismTrait<SimulationControl::kPolynomialOrder>> prism_;
   VolumeElementMeshDevice<VolumeHexahedronTrait<SimulationControl::kPolynomialOrder>> hexahedron_;
   AdjacencyElementMeshDevice<AdjacencyTriangleTrait<SimulationControl::kPolynomialOrder>> triangle_;
   AdjacencyElementMeshDevice<AdjacencyQuadrangleTrait<SimulationControl::kPolynomialOrder>> quadrangle_;
@@ -1015,6 +1017,8 @@ struct Mesh : MeshData<SimulationControl> {
       return &Mesh::tetrahedron_;
     } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Pyramid) {
       return &Mesh::pyramid_;
+    } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Prism) {
+      return &Mesh::prism_;
     } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Hexahedron) {
       return &Mesh::hexahedron_;
     } else {
@@ -1118,6 +1122,8 @@ struct MeshDevice : MeshDataDevice<SimulationControl> {
       return &MeshDevice::tetrahedron_;
     } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Pyramid) {
       return &MeshDevice::pyramid_;
+    } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Prism) {
+      return &MeshDevice::prism_;
     } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Hexahedron) {
       return &MeshDevice::hexahedron_;
     } else {

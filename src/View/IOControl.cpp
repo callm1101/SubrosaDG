@@ -80,6 +80,7 @@ struct ViewSolverData<SimulationControl, 3> {
       quadrangle_;
   VolumeElementViewSolver<VolumeTetrahedronTrait<SimulationControl::kPolynomialOrder>, SimulationControl> tetrahedron_;
   VolumeElementViewSolver<VolumePyramidTrait<SimulationControl::kPolynomialOrder>, SimulationControl> pyramid_;
+  VolumeElementViewSolver<VolumePrismTrait<SimulationControl::kPolynomialOrder>, SimulationControl> prism_;
   VolumeElementViewSolver<VolumeHexahedronTrait<SimulationControl::kPolynomialOrder>, SimulationControl> hexahedron_;
 };
 
@@ -100,6 +101,8 @@ struct ViewSolver : ViewSolverData<SimulationControl, SimulationControl::kDimens
       return &ViewSolver::tetrahedron_;
     } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Pyramid) {
       return &ViewSolver::pyramid_;
+    } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Prism) {
+      return &ViewSolver::prism_;
     } else if constexpr (SimulationControl::kDimension == 3 && VolumeElementTrait::kElementType == Hexahedron) {
       return &ViewSolver::hexahedron_;
     } else {

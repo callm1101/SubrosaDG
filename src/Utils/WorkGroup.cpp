@@ -182,13 +182,19 @@ consteval int getVolumeThreadPerElement() {
 template <int BasisFunctionNumber, int SharedRows = 0>
 using VolumeWorkGroup = ElementWorkGroup<kAoSoABlockSize, getVolumeThreadPerElement<BasisFunctionNumber, SharedRows>()>;
 
-// Align tensor-product volume work-groups to AoSoA kAoSoABlockSize = 4 and map each 2D (i_q, j_q) slice to one
-// thread per slice quadrature point rounded up to a warp tier (32 for P1-P3, 64 for P4-P5).
+// Align factorized volume work-groups to AoSoA kAoSoABlockSize = 4 and map each 2D slice (i_q x j_q for
+// Quadrangle/Hexahedron, or triangular cross-section for Prism) to one thread per slice quadrature point rounded up to
+// a warp tier.
 template <typename VolumeElementTrait>
-  requires IsTensorProductElement<VolumeElementTrait>
-consteval int getTensorVolumeThreadPerElement() {
-  constexpr int kSliceQuadratureNumber{VolumeElementTrait::kQuadratureNumber1d *
-                                       VolumeElementTrait::kQuadratureNumber1d};
+  requires IsFactorizedElement<VolumeElementTrait>
+consteval int getFactorizedVolumeThreadPerElement() {
+  constexpr int kSliceQuadratureNumber = []() consteval -> int {
+    if constexpr (IsTensorProductElement<VolumeElementTrait>) {
+      return VolumeElementTrait::kQuadratureNumber1d * VolumeElementTrait::kQuadratureNumber1d;
+    } else {
+      return VolumeElementTrait::kQuadratureNumberTri;
+    }
+  }();
   if constexpr (kSliceQuadratureNumber <= 32) {
     return 32;
   } else if constexpr (kSliceQuadratureNumber <= 64) {
@@ -199,15 +205,16 @@ consteval int getTensorVolumeThreadPerElement() {
 }
 
 template <typename VolumeElementTrait>
-  requires IsTensorProductElement<VolumeElementTrait>
-using TensorVolumeWorkGroup = ElementWorkGroup<kAoSoABlockSize, getTensorVolumeThreadPerElement<VolumeElementTrait>()>;
+  requires IsFactorizedElement<VolumeElementTrait>
+using FactorizedVolumeWorkGroup =
+    ElementWorkGroup<kAoSoABlockSize, getFactorizedVolumeThreadPerElement<VolumeElementTrait>()>;
 
-// Keep per-thread node accumulators minimal (1 node/thread for P1-P4, 2 nodes/thread at P5 Hex) so (C * d)-row
-// tensor volume gradient quadrature stays within the <= 128 register tier with high occupancy and zero spills.
+// Keep per-thread node accumulators minimal so (C * d)-row factorized volume gradient quadrature stays within the
+// <= 128 register tier with high occupancy and zero spills across P1-P5.
 template <typename VolumeElementTrait>
-  requires IsTensorProductElement<VolumeElementTrait>
-consteval int getTensorVolumeGradientThreadPerElement() {
-  constexpr int kBaseThreads{getTensorVolumeThreadPerElement<VolumeElementTrait>()};
+  requires IsFactorizedElement<VolumeElementTrait>
+consteval int getFactorizedVolumeGradientThreadPerElement() {
+  constexpr int kBaseThreads{getFactorizedVolumeThreadPerElement<VolumeElementTrait>()};
   if constexpr (VolumeElementTrait::kBasisFunctionNumber > kBaseThreads && kBaseThreads < 128) {
     return 2 * kBaseThreads;
   } else {
@@ -216,9 +223,9 @@ consteval int getTensorVolumeGradientThreadPerElement() {
 }
 
 template <typename VolumeElementTrait>
-  requires IsTensorProductElement<VolumeElementTrait>
-using TensorVolumeGradientWorkGroup =
-    ElementWorkGroup<kAoSoABlockSize, getTensorVolumeGradientThreadPerElement<VolumeElementTrait>()>;
+  requires IsFactorizedElement<VolumeElementTrait>
+using FactorizedVolumeGradientWorkGroup =
+    ElementWorkGroup<kAoSoABlockSize, getFactorizedVolumeGradientThreadPerElement<VolumeElementTrait>()>;
 
 // Tensor-product operators (slice streaming, Affine, Recursive Woodbury, and residual plans) use the full device
 // shared-memory limit minus alignment headroom (capped at 32 KiB in Develop builds).
@@ -293,6 +300,88 @@ struct SharedBasis1d {
   [[nodiscard]] ScalarType gradientBasis(const Isize quadrature_index, const Isize node_index) const {
     return this
         ->buffer_[this->base_offset_ + static_cast<Usize>(kTableSize + quadrature_index * kNodeNumber1d + node_index)];
+  }
+};
+
+// Group-shared semi-tensor Lagrange basis and derivative tables (1D axial + 2D triangular cross-section, shared across
+// all elements in ElementBlock).
+template <typename ScalarType, int QuadratureNumber1d, int NodeNumber1d, int QuadratureNumberTri, int NodeNumberTri>
+struct SharedSemiTensorBasis {
+  using Scalar = ScalarType;
+  static constexpr int kTableSize1d{QuadratureNumber1d * NodeNumber1d};
+  static constexpr int kTableSizeTri{QuadratureNumberTri * NodeNumberTri};
+  static constexpr Usize kBasis1dOffset{0};
+  static constexpr Usize kGradientBasis1dOffset{static_cast<Usize>(kTableSize1d)};
+  static constexpr Usize kBasisTriOffset{static_cast<Usize>(2 * kTableSize1d)};
+  static constexpr Usize kGradientBasisTriUOffset{kBasisTriOffset + static_cast<Usize>(kTableSizeTri)};
+  static constexpr Usize kGradientBasisTriVOffset{kGradientBasisTriUOffset + static_cast<Usize>(kTableSizeTri)};
+  static constexpr Usize kBufferSize{static_cast<Usize>(2 * kTableSize1d + 3 * kTableSizeTri)};
+  static constexpr Usize kBufferBytes{kBufferSize * sizeof(ScalarType)};
+
+  const sycl::local_accessor<ScalarType, 1>& buffer_;
+  const Usize base_offset_{0};
+
+  SharedSemiTensorBasis(const sycl::local_accessor<ScalarType, 1>& buffer, const Usize base_offset = 0)
+      : buffer_(buffer), base_offset_(base_offset) {}
+
+  // Load 1D and triangular tables cooperatively across all work-items (unconditional on work_item.isValid() so tail
+  // groups populate every entry). Caller must execute work_item.barrier() before reading.
+  template <int ElementBlock, int ThreadPerElement>
+  void load(const ElementWorkItem<ElementBlock, ThreadPerElement>& work_item,
+            const DenseMatrixView<const ScalarType, QuadratureNumber1d, NodeNumber1d> basis_1d,
+            const DenseMatrixView<const ScalarType, QuadratureNumber1d, NodeNumber1d> gradient_basis_1d,
+            const DenseMatrixView<const ScalarType, QuadratureNumberTri, NodeNumberTri> basis_tri,
+            const DenseMatrixView<const ScalarType, QuadratureNumberTri, NodeNumberTri> gradient_basis_tri_u,
+            const DenseMatrixView<const ScalarType, QuadratureNumberTri, NodeNumberTri> gradient_basis_tri_v) const {
+    const Isize local_id = work_item.localId();
+    for (Isize entry_index = local_id; entry_index < kTableSize1d;
+         entry_index += ElementWorkItem<ElementBlock, ThreadPerElement>::kWorkGroupSize) {
+      const Isize quadrature_index = entry_index / NodeNumber1d;
+      const Isize node_index = entry_index % NodeNumber1d;
+      this->buffer_[this->base_offset_ + kBasis1dOffset + static_cast<Usize>(entry_index)] =
+          basis_1d(quadrature_index, node_index);
+      this->buffer_[this->base_offset_ + kGradientBasis1dOffset + static_cast<Usize>(entry_index)] =
+          gradient_basis_1d(quadrature_index, node_index);
+    }
+    for (Isize entry_index = local_id; entry_index < kTableSizeTri;
+         entry_index += ElementWorkItem<ElementBlock, ThreadPerElement>::kWorkGroupSize) {
+      const Isize quadrature_index = entry_index / NodeNumberTri;
+      const Isize node_index = entry_index % NodeNumberTri;
+      this->buffer_[this->base_offset_ + kBasisTriOffset + static_cast<Usize>(entry_index)] =
+          basis_tri(quadrature_index, node_index);
+      this->buffer_[this->base_offset_ + kGradientBasisTriUOffset + static_cast<Usize>(entry_index)] =
+          gradient_basis_tri_u(quadrature_index, node_index);
+      this->buffer_[this->base_offset_ + kGradientBasisTriVOffset + static_cast<Usize>(entry_index)] =
+          gradient_basis_tri_v(quadrature_index, node_index);
+    }
+  }
+
+  [[nodiscard]] [[gnu::always_inline]] ScalarType basis1d(const Isize quadrature_index, const Isize node_index) const {
+    return this->buffer_[this->base_offset_ + kBasis1dOffset +
+                         static_cast<Usize>(quadrature_index * NodeNumber1d + node_index)];
+  }
+
+  [[nodiscard]] [[gnu::always_inline]] ScalarType gradientBasis1d(const Isize quadrature_index,
+                                                                  const Isize node_index) const {
+    return this->buffer_[this->base_offset_ + kGradientBasis1dOffset +
+                         static_cast<Usize>(quadrature_index * NodeNumber1d + node_index)];
+  }
+
+  [[nodiscard]] [[gnu::always_inline]] ScalarType basisTri(const Isize quadrature_index, const Isize node_index) const {
+    return this->buffer_[this->base_offset_ + kBasisTriOffset +
+                         static_cast<Usize>(quadrature_index * NodeNumberTri + node_index)];
+  }
+
+  [[nodiscard]] [[gnu::always_inline]] ScalarType gradientBasisTriU(const Isize quadrature_index,
+                                                                    const Isize node_index) const {
+    return this->buffer_[this->base_offset_ + kGradientBasisTriUOffset +
+                         static_cast<Usize>(quadrature_index * NodeNumberTri + node_index)];
+  }
+
+  [[nodiscard]] [[gnu::always_inline]] ScalarType gradientBasisTriV(const Isize quadrature_index,
+                                                                    const Isize node_index) const {
+    return this->buffer_[this->base_offset_ + kGradientBasisTriVOffset +
+                         static_cast<Usize>(quadrature_index * NodeNumberTri + node_index)];
   }
 };
 

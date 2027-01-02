@@ -68,8 +68,9 @@ getGaussQuadrature1d() {
 }
 
 // Single source of truth for element quadrature points. Tensor-product volume elements (Quadrangle/Hexahedron) use
-// ascending column-major 1D Gauss-Legendre products; AdjacencyElementTrait always keeps Gmsh's native ordering so
-// kRightQuadratureSequence remains exact.
+// ascending column-major 1D Gauss-Legendre products; semi-tensor-product volume elements (Prism) use Tri(2p+2) x
+// Line(2p+2) with Gmsh triangle inner and ascending 1D outer. AdjacencyElementTrait always keeps Gmsh's native
+// ordering so kRightQuadratureSequence remains exact.
 template <typename ElementTrait>
 static std::pair<std::vector<double>, std::vector<double>> getElementGaussQuadrature() {
   if constexpr (IsVolumeElementTrait<ElementTrait> && IsTensorProductElement<ElementTrait>) {
@@ -105,6 +106,26 @@ static std::pair<std::vector<double>, std::vector<double>> getElementGaussQuadra
       }
     } else {
       static_assert(false, "Unsupported tensor-product volume ElementEnum.");
+    }
+    return std::make_pair(std::move(local_coordinate), std::move(weights));
+  } else if constexpr (IsVolumeElementTrait<ElementTrait> && IsSemiTensorProductElement<ElementTrait>) {
+    const auto [tri_coordinate, tri_weights] =
+        getGaussQuadrature<ElementEnum::Triangle, ElementTrait::kQuadratureOrder>();
+    const auto [nodes_1d, weights_1d] = getGaussQuadrature1d<ElementTrait::kQuadratureOrder>();
+    assert(tri_weights.size() == static_cast<Usize>(ElementTrait::kQuadratureNumberTri) &&
+           tri_coordinate.size() == static_cast<Usize>(3 * ElementTrait::kQuadratureNumberTri));
+    std::vector<double> local_coordinate(static_cast<Usize>(3 * ElementTrait::kQuadratureNumber), 0.0);
+    std::vector<double> weights(static_cast<Usize>(ElementTrait::kQuadratureNumber), 0.0);
+    for (Isize quadrature_line = 0; quadrature_line < ElementTrait::kQuadratureNumber1d; quadrature_line++) {
+      for (Isize quadrature_tri = 0; quadrature_tri < ElementTrait::kQuadratureNumberTri; quadrature_tri++) {
+        const Usize quadrature_index =
+            static_cast<Usize>(quadrature_tri + ElementTrait::kQuadratureNumberTri * quadrature_line);
+        local_coordinate[3 * quadrature_index] = tri_coordinate[static_cast<Usize>(3 * quadrature_tri)];
+        local_coordinate[3 * quadrature_index + 1] = tri_coordinate[static_cast<Usize>(3 * quadrature_tri + 1)];
+        local_coordinate[3 * quadrature_index + 2] = nodes_1d[static_cast<Usize>(quadrature_line)];
+        weights[quadrature_index] =
+            tri_weights[static_cast<Usize>(quadrature_tri)] * weights_1d[static_cast<Usize>(quadrature_line)];
+      }
     }
     return std::make_pair(std::move(local_coordinate), std::move(weights));
   } else {

@@ -39,8 +39,8 @@
 namespace SubrosaDG {
 
 // Translation-invariant double-precision evaluation of Jacobian variation and discrete GCL residual for
-// affine-capable volume elements (1D sum-factorization for Quadrangle/Hexahedron, dense reference gradients for
-// Triangle/Tetrahedron).
+// affine-capable volume elements (1D sum-factorization for Quadrangle/Hexahedron, semi-tensor factorization for Prism,
+// dense reference gradients for Triangle/Tetrahedron).
 template <typename VolumeElementTrait>
 inline AffineGeometryMetrics<VolumeElementTrait::kDimension>
 VolumeElementMesh<VolumeElementTrait>::evaluateAffineGeometryMetrics(
@@ -82,6 +82,23 @@ VolumeElementMesh<VolumeElementTrait>::evaluateAffineGeometryMetrics(
         quadrature_weight *= this->quadrature_weight_1d_double_(quadrature_k);
       }
       weight_list(quadrature_index) = quadrature_weight;
+    }
+  } else if constexpr (IsSemiTensorProductElement<VolumeElementTrait>) {
+    std::array<Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kQuadratureNumber>,
+               VolumeElementTrait::kDimension>
+        jacobian_axis;
+    TensorOperator<VolumeElementTrait>::evaluateReferenceGradientFromGmsh(
+        shifted_gmsh_coordinate, this->basis_1d_double_, this->gradient_basis_1d_double_, this->basis_tri_double_,
+        this->gradient_basis_tri_u_double_, this->gradient_basis_tri_v_double_, jacobian_axis);
+    for (Isize quadrature_index = 0; quadrature_index < VolumeElementTrait::kQuadratureNumber; quadrature_index++) {
+      for (Isize reference_axis = 0; reference_axis < VolumeElementTrait::kDimension; reference_axis++) {
+        jacobian_list(quadrature_index).col(reference_axis) =
+            jacobian_axis[static_cast<Usize>(reference_axis)].col(quadrature_index);
+      }
+      const Isize quadrature_tri = quadrature_index % VolumeElementTrait::kQuadratureNumberTri;
+      const Isize quadrature_line = quadrature_index / VolumeElementTrait::kQuadratureNumberTri;
+      weight_list(quadrature_index) =
+          this->quadrature_weight_tri_double_(quadrature_tri) * this->quadrature_weight_1d_double_(quadrature_line);
     }
   } else if constexpr (IsSimplexElement<VolumeElementTrait>) {
     for (Isize quadrature_index = 0; quadrature_index < VolumeElementTrait::kQuadratureNumber; quadrature_index++) {
@@ -142,7 +159,7 @@ VolumeElementMesh<VolumeElementTrait>::evaluateAffineGeometryMetrics(
   metrics.jacobian_variation_ = (jacobian_norm > 0.0) ? (max_jacobian_diff / jacobian_norm) : 1.0;
   if (compute_gcl_error && metrics.min_determinant_ > 0.0 && metrics.jacobian_variation_ <= variation_tolerance) {
     Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kBasisFunctionNumber> gcl_residual;
-    if constexpr (IsTensorProductElement<VolumeElementTrait>) {
+    if constexpr (IsFactorizedElement<VolumeElementTrait>) {
       std::array<Eigen::Matrix<double, VolumeElementTrait::kDimension, VolumeElementTrait::kQuadratureNumber>,
                  VolumeElementTrait::kDimension>
           weighted_cofactor_error;
@@ -154,8 +171,14 @@ VolumeElementMesh<VolumeElementTrait>::evaluateAffineGeometryMetrics(
               cofactor_diff.col(reference_axis);
         }
       }
-      TensorOperator<VolumeElementTrait>::projectFluxToTensor(weighted_cofactor_error, this->basis_1d_double_,
-                                                              this->gradient_basis_1d_double_, gcl_residual);
+      if constexpr (IsTensorProductElement<VolumeElementTrait>) {
+        TensorOperator<VolumeElementTrait>::projectFluxToTensor(weighted_cofactor_error, this->basis_1d_double_,
+                                                                this->gradient_basis_1d_double_, gcl_residual);
+      } else {
+        TensorOperator<VolumeElementTrait>::projectFluxToSemiTensor(
+            weighted_cofactor_error, this->basis_1d_double_, this->gradient_basis_1d_double_, this->basis_tri_double_,
+            this->gradient_basis_tri_u_double_, this->gradient_basis_tri_v_double_, gcl_residual);
+      }
     } else if constexpr (IsSimplexElement<VolumeElementTrait>) {
       Eigen::Matrix<double, VolumeElementTrait::kDimension,
                     VolumeElementTrait::kDimension * VolumeElementTrait::kQuadratureNumber>

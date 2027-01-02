@@ -35,6 +35,7 @@ inline constexpr std::array<int, 5> kTriangleGmshTypeNumber{2, 9, 21, 23, 25};
 inline constexpr std::array<int, 5> kQuadrangleGmshTypeNumber{3, 10, 36, 37, 38};
 inline constexpr std::array<int, 5> kTetrahedronGmshTypeNumber{4, 11, 29, 30, 31};
 inline constexpr std::array<int, 5> kPyramidGmshTypeNumber{7, 14, 118, 119, 120};
+inline constexpr std::array<int, 5> kPrismGmshTypeNumber{6, 13, 90, 91, 106};
 inline constexpr std::array<int, 5> kHexahedronGmshTypeNumber{5, 12, 92, 93, 94};
 
 template <ElementEnum ElementType>
@@ -46,7 +47,8 @@ consteval int getElementDimension() {
     return 1;
   } else if constexpr (ElementType == Triangle || ElementType == Quadrangle) {
     return 2;
-  } else if constexpr (ElementType == Tetrahedron || ElementType == Pyramid || ElementType == Hexahedron) {
+  } else if constexpr (ElementType == Tetrahedron || ElementType == Pyramid || ElementType == Prism ||
+                       ElementType == Hexahedron) {
     return 3;
   } else {
     static_assert(false, "Unsupported ElementEnum.");
@@ -68,6 +70,8 @@ consteval int getElementGmshTypeNumber() {
     return kTetrahedronGmshTypeNumber[PolynomialOrder - 1];
   } else if constexpr (ElementType == Pyramid) {
     return kPyramidGmshTypeNumber[PolynomialOrder - 1];
+  } else if constexpr (ElementType == Prism) {
+    return kPrismGmshTypeNumber[PolynomialOrder - 1];
   } else if constexpr (ElementType == Hexahedron) {
     return kHexahedronGmshTypeNumber[PolynomialOrder - 1];
   } else {
@@ -90,6 +94,8 @@ consteval int getElementNodeNumber() {
     return (PolynomialOrder + 1) * (PolynomialOrder + 2) * (PolynomialOrder + 3) / 6;
   } else if constexpr (ElementType == Pyramid) {
     return (PolynomialOrder + 1) * (PolynomialOrder + 2) * (2 * PolynomialOrder + 3) / 6;
+  } else if constexpr (ElementType == Prism) {
+    return (PolynomialOrder + 1) * (PolynomialOrder + 1) * (PolynomialOrder + 2) / 2;
   } else if constexpr (ElementType == Hexahedron) {
     return (PolynomialOrder + 1) * (PolynomialOrder + 1) * (PolynomialOrder + 1);
   } else {
@@ -108,7 +114,7 @@ consteval int getVolumeElementAdjacencyNumber() {
     return 3;
   } else if constexpr (ElementType == Quadrangle || ElementType == Tetrahedron) {
     return 4;
-  } else if constexpr (ElementType == Pyramid) {
+  } else if constexpr (ElementType == Pyramid || ElementType == Prism) {
     return 5;
   } else if constexpr (ElementType == Hexahedron) {
     return 6;
@@ -120,7 +126,8 @@ consteval int getVolumeElementAdjacencyNumber() {
 template <ElementEnum ElementType>
 consteval std::array<Real, getElementDimension<ElementType>()> getVolumeElementReferenceAxisLength() {
   using enum ElementEnum;
-  // Gmsh reference intervals: [-1, 1] for line/quad/hex and pyramid base; [0, 1] for tri/tet and pyramid height.
+  // Gmsh reference intervals: [-1, 1] for line/quad/hex, pyramid base, and prism height; [0, 1] for tri/tet, pyramid
+  // height, and prism triangular base.
   if constexpr (ElementType == Line) {
     return {2.0_r};
   } else if constexpr (ElementType == Triangle) {
@@ -131,6 +138,8 @@ consteval std::array<Real, getElementDimension<ElementType>()> getVolumeElementR
     return {1.0_r, 1.0_r, 1.0_r};
   } else if constexpr (ElementType == Pyramid) {
     return {2.0_r, 2.0_r, 1.0_r};
+  } else if constexpr (ElementType == Prism) {
+    return {1.0_r, 1.0_r, 2.0_r};
   } else if constexpr (ElementType == Hexahedron) {
     return {2.0_r, 2.0_r, 2.0_r};
   } else {
@@ -151,6 +160,8 @@ consteval Real getVolumeElementReferenceVolume() {
     return 1.0_r / 6.0_r;
   } else if constexpr (ElementType == Pyramid) {
     return 4.0_r / 3.0_r;
+  } else if constexpr (ElementType == Prism) {
+    return 1.0_r;
   } else if constexpr (ElementType == Hexahedron) {
     return 8.0_r;
   } else {
@@ -171,6 +182,8 @@ consteval std::array<ElementEnum, getVolumeElementAdjacencyNumber<ElementType>()
     return {Triangle, Triangle, Triangle, Triangle};
   } else if constexpr (ElementType == Pyramid) {
     return {Triangle, Triangle, Triangle, Triangle, Quadrangle};
+  } else if constexpr (ElementType == Prism) {
+    return {Triangle, Triangle, Quadrangle, Quadrangle, Quadrangle};
   } else if constexpr (ElementType == Hexahedron) {
     return {Quadrangle, Quadrangle, Quadrangle, Quadrangle, Quadrangle, Quadrangle};
   } else {
@@ -195,6 +208,10 @@ consteval std::array<int, getVolumeElementAdjacencyNumber<ElementType>()> getVol
   } else if constexpr (ElementType == Pyramid) {
     return {getElementNodeNumber<Triangle, PolynomialOrder>(), getElementNodeNumber<Triangle, PolynomialOrder>(),
             getElementNodeNumber<Triangle, PolynomialOrder>(), getElementNodeNumber<Triangle, PolynomialOrder>(),
+            getElementNodeNumber<Quadrangle, PolynomialOrder>()};
+  } else if constexpr (ElementType == Prism) {
+    return {getElementNodeNumber<Triangle, PolynomialOrder>(), getElementNodeNumber<Triangle, PolynomialOrder>(),
+            getElementNodeNumber<Quadrangle, PolynomialOrder>(), getElementNodeNumber<Quadrangle, PolynomialOrder>(),
             getElementNodeNumber<Quadrangle, PolynomialOrder>()};
   } else if constexpr (ElementType == Hexahedron) {
     return {getElementNodeNumber<Quadrangle, PolynomialOrder>(), getElementNodeNumber<Quadrangle, PolynomialOrder>(),
@@ -345,6 +362,43 @@ getVolumeElementPerAdjacencyNodeIndex() {
               0,  3,  2,  1,  9,  10, 11, 12, 28, 27, 26, 25, 20, 19, 18, 17, 8,  7,  6,  5,  61, 62, 63, 64, 65, 66,
                   67, 68, 69, 70, 71, 72, 73, 74, 75, 76};
     }
+  } else if constexpr (ElementType == Prism) {
+    if constexpr (PolynomialOrder == 1) {
+      return {0, 2, 1,
+              3, 4, 5,
+              0, 1, 4, 3,
+              0, 3, 5, 2,
+              1, 2, 5, 4};
+    } else if constexpr (PolynomialOrder == 2) {
+      return {0, 2, 1, 7,  9,  6,
+              3, 4, 5, 12, 14, 13,
+              0, 1, 4, 3,  6,  10, 12, 8,  15,
+              0, 3, 5, 2,  8,  13, 11, 7,  16,
+              1, 2, 5, 4,  9,  11, 14, 10, 17};
+    } else if constexpr (PolynomialOrder == 3) {
+      return {0, 2, 1, 8,  9,  13, 12, 7,  6,  24,
+              3, 4, 5, 18, 19, 22, 23, 21, 20, 25,
+              0, 1, 4, 3,  6,  7,  14, 15, 19, 18, 11, 10, 26, 27, 28, 29,
+              0, 3, 5, 2,  10, 11, 20, 21, 17, 16, 9,  8,  30, 31, 32, 33,
+              1, 2, 5, 4,  12, 13, 16, 17, 23, 22, 15, 14, 34, 35, 36, 37};
+    } else if constexpr (PolynomialOrder == 4) {
+      return {0, 2, 1, 9,  10, 11, 17, 16, 15, 8,  7,  6,  33, 34, 35,
+              3, 4, 5, 24, 25, 26, 30, 31, 32, 29, 28, 27, 36, 37, 38,
+              0, 1, 4, 3,  6,  7,  8,  18, 19, 20, 26, 25, 24, 14, 13, 12, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+              0, 3, 5, 2,  12, 13, 14, 27, 28, 29, 23, 22, 21, 11, 10, 9,  48, 49, 50, 51, 52, 53, 54, 55, 56,
+              1, 2, 5, 4,  15, 16, 17, 21, 22, 23, 32, 31, 30, 20, 19, 18, 57, 58, 59, 60, 61, 62, 63, 64, 65};
+    } else if constexpr (PolynomialOrder == 5) {
+      return {0, 2, 1, 10, 11, 12, 13, 21, 20, 19, 18, 9,  8,  7,  6,  42, 43, 44, 45, 46, 47,
+              3, 4, 5, 30, 31, 32, 33, 38, 39, 40, 41, 37, 36, 35, 34, 48, 49, 50, 51, 52, 53,
+              0, 1, 4, 3,  6,  7,  8,  9,  22, 23, 24, 25, 33, 32, 31, 30, 17, 16, 15, 14, 54, 55, 56, 57, 58, 59, 60,
+                  61, 62, 63, 64, 65, 66, 67, 68, 69,
+              0, 3, 5, 2,  14, 15, 16, 17, 34, 35, 36, 37, 29, 28, 27, 26, 13, 12, 11, 10, 70, 71, 72, 73, 74, 75, 76,
+                  77, 78, 79, 80, 81, 82, 83, 84, 85,
+              1, 2, 5, 4,  18, 19, 20, 21, 26, 27, 28, 29, 41, 40, 39, 38, 25, 24, 23, 22, 86, 87, 88, 89, 90, 91, 92,
+                  93, 94, 95, 96, 97, 98, 99, 100, 101};
+    } else {
+      static_assert(false, "Unsupported PolynomialOrder.");
+    }
   } else if constexpr (ElementType == Hexahedron) {
     if constexpr (PolynomialOrder == 1) {
       return {0, 3, 2, 1,
@@ -409,6 +463,8 @@ consteval int getElementBasisFunctionNumber() {
     return (PolynomialOrder + 1) * (PolynomialOrder + 2) * (PolynomialOrder + 3) / 6;
   } else if constexpr (ElementType == Pyramid) {
     return (PolynomialOrder + 1) * (PolynomialOrder + 2) * (2 * PolynomialOrder + 3) / 6;
+  } else if constexpr (ElementType == Prism) {
+    return (PolynomialOrder + 1) * (PolynomialOrder + 1) * (PolynomialOrder + 2) / 2;
   } else if constexpr (ElementType == Hexahedron) {
     return (PolynomialOrder + 1) * (PolynomialOrder + 1) * (PolynomialOrder + 1);
   } else {
@@ -481,6 +537,9 @@ consteval int getVolumeElementQuadratureNumber() {
     return kTetrahedronQuadratureNumber[static_cast<Usize>(getVolumeElementQuadratureOrder<PolynomialOrder>())];
   } else if constexpr (ElementType == Pyramid) {
     return kPyramidQuadratureNumber[static_cast<Usize>(getVolumeElementQuadratureOrder<PolynomialOrder>())];
+  } else if constexpr (ElementType == Prism) {
+    return kTriangleQuadratureNumber[static_cast<Usize>(getVolumeElementQuadratureOrder<PolynomialOrder>())] *
+           kLineQuadratureNumber[static_cast<Usize>(getVolumeElementQuadratureOrder<PolynomialOrder>())];
   } else if constexpr (ElementType == Hexahedron) {
     return kHexahedronQuadratureNumber[static_cast<Usize>(getVolumeElementQuadratureOrder<PolynomialOrder>())];
   } else {
@@ -528,6 +587,13 @@ getVolumeElementPerAdjacencyQuadratureNumber() {
     constexpr int kQuadrangleQuadrature{
         kQuadrangleQuadratureNumber[static_cast<Usize>(getAdjacencyElementQuadratureOrder<PolynomialOrder>())]};
     return {kTriangleQuadrature, kTriangleQuadrature, kTriangleQuadrature, kTriangleQuadrature, kQuadrangleQuadrature};
+  } else if constexpr (ElementType == Prism) {
+    constexpr int kTriangleQuadrature{
+        kTriangleQuadratureNumber[static_cast<Usize>(getAdjacencyElementQuadratureOrder<PolynomialOrder>())]};
+    constexpr int kQuadrangleQuadrature{
+        kQuadrangleQuadratureNumber[static_cast<Usize>(getAdjacencyElementQuadratureOrder<PolynomialOrder>())]};
+    return {kTriangleQuadrature, kTriangleQuadrature, kQuadrangleQuadrature, kQuadrangleQuadrature,
+            kQuadrangleQuadrature};
   } else if constexpr (ElementType == Hexahedron) {
     constexpr int kQuadrangleQuadrature{
         kQuadrangleQuadratureNumber[static_cast<Usize>(getAdjacencyElementQuadratureOrder<PolynomialOrder>())]};
@@ -1142,6 +1208,8 @@ consteval std::array<int, getElementVtkElementNumber<ElementType>()> getElementV
     return {71};
   } else if constexpr (ElementType == Pyramid) {
     return {71, 71};
+  } else if constexpr (ElementType == Prism) {
+    return {73};
   } else if constexpr (ElementType == Hexahedron) {
     return {72};
   } else {
@@ -1250,6 +1318,28 @@ consteval std::array<int, getElementVtkAllNodeNumber<ElementType, PolynomialOrde
     } else {
       static_assert(false, "Unsupported PolynomialOrder.");
     }
+  } else if constexpr (ElementType == Prism) {
+    if constexpr (PolynomialOrder == 1) {
+      return {0, 1, 2, 3, 4, 5};
+    } else if constexpr (PolynomialOrder == 2) {
+      return {0, 1, 2, 3, 4, 5, 6, 9, 7, 12, 14, 13, 8, 10, 11, 15, 17, 16};
+    } else if constexpr (PolynomialOrder == 3) {
+      return {0,  1,  2,  3,  4,  5,  6,  7,  12, 13, 9,  8,  18, 19, 22, 23, 21, 20, 10, 11,
+              14, 15, 16, 17, 24, 25, 26, 27, 29, 28, 34, 35, 37, 36, 33, 30, 32, 31, 38, 39};
+    } else if constexpr (PolynomialOrder == 4) {
+      return {0,  1,  2,  3,  4,  5,  6,  7,  8,  15, 16, 17, 11, 10, 9,  24, 25, 26, 30, 31, 32, 29, 28, 27, 12,
+              13, 14, 18, 19, 20, 21, 22, 23, 33, 35, 34, 36, 37, 38, 39, 43, 40, 46, 47, 44, 42, 45, 41, 57, 61,
+              58, 64, 65, 62, 60, 63, 59, 51, 55, 48, 54, 56, 52, 50, 53, 49, 66, 69, 72, 68, 71, 74, 67, 70, 73};
+    } else if constexpr (PolynomialOrder == 5) {
+      return {0,   1,   2,   3,   4,   5,   6,   7,   8,   9,   18,  19,  20,  21,  13,  12,  11,  10,  30,  31,  32,
+              33,  38,  39,  40,  41,  37,  36,  35,  34,  14,  15,  16,  17,  22,  23,  24,  25,  26,  27,  28,  29,
+              42,  47,  44,  45,  46,  43,  48,  51,  49,  53,  52,  50,  54,  58,  59,  55,  65,  66,  67,  60,  64,
+              69,  68,  61,  57,  63,  62,  56,  86,  90,  91,  87,  97,  98,  99,  92,  96,  101, 100, 93,  89,  95,
+              94,  88,  73,  80,  81,  70,  79,  85,  82,  74,  78,  84,  83,  75,  72,  77,  76,  71,  102, 114, 106,
+              122, 118, 110, 104, 116, 108, 124, 120, 112, 105, 117, 109, 125, 121, 113, 103, 115, 107, 123, 119, 111};
+    } else {
+      static_assert(false, "Unsupported PolynomialOrder.");
+    }
   } else if constexpr (ElementType == Hexahedron) {
     if constexpr (PolynomialOrder == 1) {
       return {0, 1, 2, 3, 4, 5, 6, 7};
@@ -1289,24 +1379,25 @@ consteval std::array<int, getElementVtkAllNodeNumber<ElementType, PolynomialOrde
 template <ElementEnum ElementType, int PolynomialOrder>
 consteval int getElementNodeNumber1d() {
   using enum ElementEnum;
-  if constexpr (ElementType == Quadrangle || ElementType == Hexahedron) {
+  if constexpr (ElementType == Quadrangle || ElementType == Prism || ElementType == Hexahedron) {
     return PolynomialOrder + 1;
   } else {
-    static_assert(false, "Unsupported tensor-product ElementEnum.");
+    static_assert(false, "Unsupported tensor-product or semi-tensor-product ElementEnum.");
   }
 }
 
 template <ElementEnum ElementType, int PolynomialOrder>
 consteval int getVolumeElementQuadratureNumber1d() {
   using enum ElementEnum;
-  if constexpr (ElementType == Quadrangle || ElementType == Hexahedron) {
+  if constexpr (ElementType == Quadrangle || ElementType == Prism || ElementType == Hexahedron) {
     return kLineQuadratureNumber[static_cast<Usize>(getVolumeElementQuadratureOrder<PolynomialOrder>())];
   } else {
-    static_assert(false, "Unsupported tensor-product volume ElementEnum.");
+    static_assert(false, "Unsupported tensor-product or semi-tensor-product volume ElementEnum.");
   }
 }
 
-// Column-major lexicographic tensor node index (i, i + n1 * j, or i + n1 * (j + n1 * k)) to Gmsh node index.
+// Column-major lexicographic tensor or semi-tensor node index (i, i + n1 * j, i + n1 * (j + n1 * k), or tri + m * k)
+// to Gmsh node index.
 template <ElementEnum ElementType, int PolynomialOrder>
 consteval std::array<int, getElementNodeNumber<ElementType, PolynomialOrder>()> getElementTensorToGmshNodeIndex() {
   using enum ElementEnum;
@@ -1330,6 +1421,28 @@ consteval std::array<int, getElementNodeNumber<ElementType, PolynomialOrder>()> 
     } else if constexpr (PolynomialOrder == 5) {
       return {0,  4,  5,  6,  7,  1,  19, 20, 24, 25, 21, 8,  18, 31, 32, 33, 26, 9,
               17, 30, 35, 34, 27, 10, 16, 23, 29, 28, 22, 11, 3,  15, 14, 13, 12, 2};
+    } else {
+      static_assert(false, "Unsupported PolynomialOrder.");
+    }
+  } else if constexpr (ElementType == Prism) {
+    if constexpr (PolynomialOrder == 1) {
+      return {0, 1, 2, 3, 4, 5};
+    } else if constexpr (PolynomialOrder == 2) {
+      return {0, 1, 2, 6, 9, 7, 8, 10, 11, 15, 17, 16, 3, 4, 5, 12, 14, 13};
+    } else if constexpr (PolynomialOrder == 3) {
+      return {0,  1,  2,  6,  7,  12, 13, 9,  8,  24, 10, 14, 16, 26, 27, 34, 35, 33, 30, 38,
+              11, 15, 17, 29, 28, 37, 36, 32, 31, 39, 3,  4,  5,  18, 19, 22, 23, 21, 20, 25};
+    } else if constexpr (PolynomialOrder == 4) {
+      return {0,  1,  2,  6,  7,  8,  15, 16, 17, 11, 10, 9,  33, 35, 34, 12, 18, 21, 39, 43, 40, 57, 61, 58, 51,
+              55, 48, 66, 69, 72, 13, 19, 22, 46, 47, 44, 64, 65, 62, 54, 56, 52, 68, 71, 74, 14, 20, 23, 42, 45,
+              41, 60, 63, 59, 50, 53, 49, 67, 70, 73, 3,  4,  5,  24, 25, 26, 30, 31, 32, 29, 28, 27, 36, 37, 38};
+    } else if constexpr (PolynomialOrder == 5) {
+      return {0,  1,  2,  6,  7,  8,  9,  18, 19,  20,  21, 13, 12, 11, 10, 42,  44,  43,  47,  46,  45,
+              14, 22, 26, 54, 58, 59, 55, 86, 90,  91,  87, 73, 80, 81, 70, 102, 106, 110, 114, 118, 122,
+              15, 23, 27, 65, 66, 67, 60, 97, 98,  99,  92, 79, 85, 82, 74, 104, 108, 112, 116, 120, 124,
+              16, 24, 28, 64, 69, 68, 61, 96, 101, 100, 93, 78, 84, 83, 75, 105, 109, 113, 117, 121, 125,
+              17, 25, 29, 57, 63, 62, 56, 89, 95,  94,  88, 72, 77, 76, 71, 103, 107, 111, 115, 119, 123,
+              3,  4,  5,  30, 31, 32, 33, 38, 39,  40,  41, 37, 36, 35, 34, 48,  49,  50,  51,  52,  53};
     } else {
       static_assert(false, "Unsupported PolynomialOrder.");
     }
@@ -1468,6 +1581,77 @@ getVolumeElementFaceTensorToAdjacencyNodeIndex() {
   return face_tensor_to_adjacency;
 }
 
+template <int PolynomialOrder>
+consteval std::array<int, 3 * getElementNodeNumber1d<ElementEnum::Prism, PolynomialOrder>()>
+getPrismQuadFaceEdgeToTriangleNodeIndex() {
+  using enum ElementEnum;
+  constexpr int kNodeNumber1d{getElementNodeNumber1d<Prism, PolynomialOrder>()};
+  constexpr int kNodeNumberTri{getElementNodeNumber<Triangle, PolynomialOrder>()};
+  constexpr int kBasisFunctionNumber{getElementNodeNumber<Prism, PolynomialOrder>()};
+  constexpr std::array<int, kBasisFunctionNumber> kTensorToGmsh{
+      getElementTensorToGmshNodeIndex<Prism, PolynomialOrder>()};
+  constexpr std::array<int, getVolumeElementAdjacencyNumber<Prism>() * kBasisFunctionNumber> kVolumeToAdjacency{
+      getVolumeElementToAdjacencyNodeIndex<Prism, PolynomialOrder>()};
+  std::array<int, 3 * kNodeNumber1d> edge_to_tri_node{};
+  for (int quad_face = 0; quad_face < 3; quad_face++) {
+    const int face = 2 + quad_face;
+    int edge_count = 0;
+    for (int tri_node = 0; tri_node < kNodeNumberTri; tri_node++) {
+      // Bottom triangle layer (line_node = 0) has semi-tensor index equal to tri_node.
+      const int gmsh_volume_node = kTensorToGmsh[static_cast<Usize>(tri_node)];
+      if (kVolumeToAdjacency[static_cast<Usize>(face * kBasisFunctionNumber + gmsh_volume_node)] >= 0) {
+        edge_to_tri_node[static_cast<Usize>(quad_face * kNodeNumber1d + edge_count++)] = tri_node;
+      }
+    }
+  }
+  return edge_to_tri_node;
+}
+
+template <int PolynomialOrder>
+consteval std::array<int, getVolumeElementAllAdjacencyNodeNumber<ElementEnum::Prism, PolynomialOrder>()>
+getPrismFaceTensorToAdjacencyNodeIndex() {
+  using enum ElementEnum;
+  constexpr int kNodeNumber1d{getElementNodeNumber1d<Prism, PolynomialOrder>()};
+  constexpr int kNodeNumberTri{getElementNodeNumber<Triangle, PolynomialOrder>()};
+  constexpr int kBasisFunctionNumber{getElementNodeNumber<Prism, PolynomialOrder>()};
+  constexpr std::array<int, getVolumeElementAdjacencyNumber<Prism>() + 1> kNodeSequence{
+      getVolumeElementAdjacencyNodeSequence<Prism, PolynomialOrder>()};
+  constexpr std::array<int, kBasisFunctionNumber> kTensorToGmsh{
+      getElementTensorToGmshNodeIndex<Prism, PolynomialOrder>()};
+  constexpr std::array<int, getVolumeElementAdjacencyNumber<Prism>() * kBasisFunctionNumber> kVolumeToAdjacency{
+      getVolumeElementToAdjacencyNodeIndex<Prism, PolynomialOrder>()};
+  constexpr std::array<int, 3 * kNodeNumber1d> kQuadEdgeToTri{
+      getPrismQuadFaceEdgeToTriangleNodeIndex<PolynomialOrder>()};
+  std::array<int, getVolumeElementAllAdjacencyNodeNumber<Prism, PolynomialOrder>()> face_tensor_to_adjacency{};
+  face_tensor_to_adjacency.fill(-1);
+  // Faces 0 and 1: triangular caps at line_node = 0 (bottom) and line_node = kNodeNumber1d - 1 (top).
+  for (int tri_face = 0; tri_face < 2; tri_face++) {
+    const int face_offset = kNodeSequence[static_cast<Usize>(tri_face)];
+    const int line_node = (tri_face == 0) ? 0 : (kNodeNumber1d - 1);
+    for (int tri_node = 0; tri_node < kNodeNumberTri; tri_node++) {
+      const int tensor_node = tri_node + kNodeNumberTri * line_node;
+      const int gmsh_volume_node = kTensorToGmsh[static_cast<Usize>(tensor_node)];
+      face_tensor_to_adjacency[static_cast<Usize>(face_offset + tri_node)] =
+          kVolumeToAdjacency[static_cast<Usize>(tri_face * kBasisFunctionNumber + gmsh_volume_node)];
+    }
+  }
+  // Faces 2, 3, and 4: quadrilateral lateral faces indexed by face_tensor = edge_node + kNodeNumber1d * line_node.
+  for (int quad_face = 0; quad_face < 3; quad_face++) {
+    const int face = 2 + quad_face;
+    const int face_offset = kNodeSequence[static_cast<Usize>(face)];
+    for (int line_node = 0; line_node < kNodeNumber1d; line_node++) {
+      for (int edge_node = 0; edge_node < kNodeNumber1d; edge_node++) {
+        const int tri_node = kQuadEdgeToTri[static_cast<Usize>(quad_face * kNodeNumber1d + edge_node)];
+        const int tensor_node = tri_node + kNodeNumberTri * line_node;
+        const int gmsh_volume_node = kTensorToGmsh[static_cast<Usize>(tensor_node)];
+        face_tensor_to_adjacency[static_cast<Usize>(face_offset + edge_node + kNodeNumber1d * line_node)] =
+            kVolumeToAdjacency[static_cast<Usize>(face * kBasisFunctionNumber + gmsh_volume_node)];
+      }
+    }
+  }
+  return face_tensor_to_adjacency;
+}
+
 template <ElementEnum ElementType, int PolynomialOrder>
 struct ElementTrait {
   static constexpr int kDimension{getElementDimension<ElementType>()};
@@ -1497,6 +1681,25 @@ struct VolumeElementTensorTrait<ElementType, PolynomialOrder> {
       kFaceNodeToTensorNodeIndex{getVolumeElementFaceNodeToTensorNodeIndex<ElementType, PolynomialOrder>()};
   static constexpr std::array<int, getVolumeElementAllAdjacencyNodeNumber<ElementType, PolynomialOrder>()>
       kFaceTensorToAdjacencyNodeIndex{getVolumeElementFaceTensorToAdjacencyNodeIndex<ElementType, PolynomialOrder>()};
+};
+
+template <int PolynomialOrder>
+struct VolumeElementTensorTrait<ElementEnum::Prism, PolynomialOrder> {
+  static constexpr int kNodeNumber1d{getElementNodeNumber1d<ElementEnum::Prism, PolynomialOrder>()};
+  static constexpr int kQuadratureNumber1d{getVolumeElementQuadratureNumber1d<ElementEnum::Prism, PolynomialOrder>()};
+  static constexpr int kNodeNumberTri{getElementNodeNumber<ElementEnum::Triangle, PolynomialOrder>()};
+  static constexpr int kQuadratureNumberTri{
+      kTriangleQuadratureNumber[static_cast<Usize>(getVolumeElementQuadratureOrder<PolynomialOrder>())]};
+  static constexpr std::array<int, getElementNodeNumber<ElementEnum::Prism, PolynomialOrder>()> kTensorToGmshNodeIndex{
+      getElementTensorToGmshNodeIndex<ElementEnum::Prism, PolynomialOrder>()};
+  static constexpr std::array<int, getElementNodeNumber<ElementEnum::Prism, PolynomialOrder>()> kGmshToTensorNodeIndex{
+      getElementGmshToTensorNodeIndex<ElementEnum::Prism, PolynomialOrder>()};
+  static constexpr std::array<int, getVolumeElementAllAdjacencyNodeNumber<ElementEnum::Prism, PolynomialOrder>()>
+      kFaceNodeToTensorNodeIndex{getVolumeElementFaceNodeToTensorNodeIndex<ElementEnum::Prism, PolynomialOrder>()};
+  static constexpr std::array<int, 3 * kNodeNumber1d> kQuadFaceEdgeToTriangleNodeIndex{
+      getPrismQuadFaceEdgeToTriangleNodeIndex<PolynomialOrder>()};
+  static constexpr std::array<int, getVolumeElementAllAdjacencyNodeNumber<ElementEnum::Prism, PolynomialOrder>()>
+      kFaceTensorToAdjacencyNodeIndex{getPrismFaceTensorToAdjacencyNodeIndex<PolynomialOrder>()};
 };
 
 template <ElementEnum ElementType, int PolynomialOrder>
@@ -1566,6 +1769,9 @@ using VolumeTetrahedronTrait = VolumeElementTrait<ElementEnum::Tetrahedron, Poly
 
 template <int PolynomialOrder>
 using VolumePyramidTrait = VolumeElementTrait<ElementEnum::Pyramid, PolynomialOrder>;
+
+template <int PolynomialOrder>
+using VolumePrismTrait = VolumeElementTrait<ElementEnum::Prism, PolynomialOrder>;
 
 template <int PolynomialOrder>
 using VolumeHexahedronTrait = VolumeElementTrait<ElementEnum::Hexahedron, PolynomialOrder>;
@@ -1687,6 +1893,8 @@ struct IncompressibleNSVariable {
 
 template <typename SolveControl, typename NumericalControl, typename EquationVariable>
 struct SimulationControl : SolveControl, NumericalControl, EquationVariable {
+  static_assert(isValidMeshModelForDimension<SolveControl::kDimension, NumericalControl::kMeshModel>(),
+                "MeshModelEnum must be non-empty and match SimulationControl dimension.");
   static_assert(IsSupportedConvectiveFlux<EquationVariable::kEquationModel, EquationVariable::kEquationOfState,
                                           EquationVariable::kConvectiveFlux>,
                 "Unsupported equation model, equation of state, and convective flux combination.");
@@ -1703,11 +1911,12 @@ template <typename SimulationControl>
   using enum ElementEnum;
   constexpr MeshModelEnum kMeshModel = SimulationControl::kMeshModel;
   return std::max({
-      kMeshModel == MeshModelEnum::Line ? getVolumeElementAdjacencyNumber<Line>() : 0,
+      HasLine<kMeshModel> ? getVolumeElementAdjacencyNumber<Line>() : 0,
       HasTriangle<kMeshModel> ? getVolumeElementAdjacencyNumber<Triangle>() : 0,
       HasQuadrangle<kMeshModel> ? getVolumeElementAdjacencyNumber<Quadrangle>() : 0,
       HasTetrahedron<kMeshModel> ? getVolumeElementAdjacencyNumber<Tetrahedron>() : 0,
       HasPyramid<kMeshModel> ? getVolumeElementAdjacencyNumber<Pyramid>() : 0,
+      HasPrism<kMeshModel> ? getVolumeElementAdjacencyNumber<Prism>() : 0,
       HasHexahedron<kMeshModel> ? getVolumeElementAdjacencyNumber<Hexahedron>() : 0,
   });
 }
@@ -1718,7 +1927,8 @@ using OptionalElementTagTuple =
 
 template <typename SimulationControl>
 using ActiveVolumeElementTuple = decltype(std::tuple_cat(
-    OptionalElementTagTuple<SimulationControl::kDimension == 1, VolumeLineTrait<SimulationControl::kPolynomialOrder>>{},
+    OptionalElementTagTuple<SimulationControl::kDimension == 1 && HasLine<SimulationControl::kMeshModel>,
+                            VolumeLineTrait<SimulationControl::kPolynomialOrder>>{},
     OptionalElementTagTuple<SimulationControl::kDimension == 2 && HasTriangle<SimulationControl::kMeshModel>,
                             VolumeTriangleTrait<SimulationControl::kPolynomialOrder>>{},
     OptionalElementTagTuple<SimulationControl::kDimension == 2 && HasQuadrangle<SimulationControl::kMeshModel>,
@@ -1727,19 +1937,44 @@ using ActiveVolumeElementTuple = decltype(std::tuple_cat(
                             VolumeTetrahedronTrait<SimulationControl::kPolynomialOrder>>{},
     OptionalElementTagTuple<SimulationControl::kDimension == 3 && HasPyramid<SimulationControl::kMeshModel>,
                             VolumePyramidTrait<SimulationControl::kPolynomialOrder>>{},
+    OptionalElementTagTuple<SimulationControl::kDimension == 3 && HasPrism<SimulationControl::kMeshModel>,
+                            VolumePrismTrait<SimulationControl::kPolynomialOrder>>{},
     OptionalElementTagTuple<SimulationControl::kDimension == 3 && HasHexahedron<SimulationControl::kMeshModel>,
                             VolumeHexahedronTrait<SimulationControl::kPolynomialOrder>>{}));
 
 template <typename SimulationControl>
 using ActiveAdjacencyElementTuple = decltype(std::tuple_cat(
-    OptionalElementTagTuple<SimulationControl::kDimension == 1,
+    OptionalElementTagTuple<SimulationControl::kDimension == 1 && HasLine<SimulationControl::kMeshModel>,
                             AdjacencyPointTrait<SimulationControl::kPolynomialOrder>>{},
-    OptionalElementTagTuple<SimulationControl::kDimension == 2,
+    OptionalElementTagTuple<SimulationControl::kDimension == 2 && HasAdjacencyLine<SimulationControl::kMeshModel>,
                             AdjacencyLineTrait<SimulationControl::kPolynomialOrder>>{},
     OptionalElementTagTuple<SimulationControl::kDimension == 3 && HasAdjacencyTriangle<SimulationControl::kMeshModel>,
                             AdjacencyTriangleTrait<SimulationControl::kPolynomialOrder>>{},
     OptionalElementTagTuple<SimulationControl::kDimension == 3 && HasAdjacencyQuadrangle<SimulationControl::kMeshModel>,
                             AdjacencyQuadrangleTrait<SimulationControl::kPolynomialOrder>>{}));
+
+template <typename AdjacencyElementTrait, MeshModelEnum MeshModelType>
+using ActiveAdjacencyParentVolumeTuple = decltype(std::tuple_cat(
+    OptionalElementTagTuple<AdjacencyElementTrait::kElementType == ElementEnum::Point && HasLine<MeshModelType>,
+                            VolumeLineTrait<AdjacencyElementTrait::kPolynomialOrder>>{},
+    OptionalElementTagTuple<AdjacencyElementTrait::kElementType == ElementEnum::Line && HasTriangle<MeshModelType>,
+                            VolumeTriangleTrait<AdjacencyElementTrait::kPolynomialOrder>>{},
+    OptionalElementTagTuple<AdjacencyElementTrait::kElementType == ElementEnum::Line && HasQuadrangle<MeshModelType>,
+                            VolumeQuadrangleTrait<AdjacencyElementTrait::kPolynomialOrder>>{},
+    OptionalElementTagTuple<AdjacencyElementTrait::kElementType == ElementEnum::Triangle &&
+                                HasTetrahedron<MeshModelType>,
+                            VolumeTetrahedronTrait<AdjacencyElementTrait::kPolynomialOrder>>{},
+    OptionalElementTagTuple<AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle &&
+                                HasHexahedron<MeshModelType>,
+                            VolumeHexahedronTrait<AdjacencyElementTrait::kPolynomialOrder>>{},
+    OptionalElementTagTuple<(AdjacencyElementTrait::kElementType == ElementEnum::Triangle ||
+                             AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) &&
+                                HasPrism<MeshModelType>,
+                            VolumePrismTrait<AdjacencyElementTrait::kPolynomialOrder>>{},
+    OptionalElementTagTuple<(AdjacencyElementTrait::kElementType == ElementEnum::Triangle ||
+                             AdjacencyElementTrait::kElementType == ElementEnum::Quadrangle) &&
+                                HasPyramid<MeshModelType>,
+                            VolumePyramidTrait<AdjacencyElementTrait::kPolynomialOrder>>{}));
 
 template <typename SimulationControl, typename Callback>
 inline void forEachVolumeElementType(Callback&& callback) {
@@ -1764,75 +1999,40 @@ inline void forEachAdjacencyElementType(Callback&& callback) {
 template <typename AdjacencyElementTrait, typename SimulationControl, typename Callback>
 inline decltype(auto) dispatchAdjacencyParentVolumeElement([[maybe_unused]] const Isize parent_gmsh_type_number,
                                                            Callback&& callback) {
-  using enum ElementEnum;
-  if constexpr (AdjacencyElementTrait::kElementType == Point) {
-    return callback.template operator()<VolumeLineTrait<SimulationControl::kPolynomialOrder>>();
-  } else if constexpr (AdjacencyElementTrait::kElementType == Line) {
-    if constexpr (HasTriangle<SimulationControl::kMeshModel> && HasQuadrangle<SimulationControl::kMeshModel>) {
-      if (parent_gmsh_type_number == VolumeTriangleTrait<SimulationControl::kPolynomialOrder>::kGmshTypeNumber) {
-        return callback.template operator()<VolumeTriangleTrait<SimulationControl::kPolynomialOrder>>();
-      }
-      return callback.template operator()<VolumeQuadrangleTrait<SimulationControl::kPolynomialOrder>>();
-    } else if constexpr (HasTriangle<SimulationControl::kMeshModel>) {
-      return callback.template operator()<VolumeTriangleTrait<SimulationControl::kPolynomialOrder>>();
-    } else if constexpr (HasQuadrangle<SimulationControl::kMeshModel>) {
-      return callback.template operator()<VolumeQuadrangleTrait<SimulationControl::kPolynomialOrder>>();
-    } else {
-      static_assert(false, "Unsupported 2D MeshModelEnum for AdjacencyLineTrait.");
+  using ActiveParents = ActiveAdjacencyParentVolumeTuple<AdjacencyElementTrait, SimulationControl::kMeshModel>;
+  constexpr Usize kParentCount{std::tuple_size_v<ActiveParents>};
+  if constexpr (kParentCount == 1) {
+    using FirstTrait = std::tuple_element_t<0, ActiveParents>::type;
+    return callback.template operator()<FirstTrait>();
+  } else if constexpr (kParentCount == 2) {
+    using FirstTrait = std::tuple_element_t<0, ActiveParents>::type;
+    using SecondTrait = std::tuple_element_t<1, ActiveParents>::type;
+    if (parent_gmsh_type_number == FirstTrait::kGmshTypeNumber) {
+      return callback.template operator()<FirstTrait>();
     }
-  } else if constexpr (AdjacencyElementTrait::kElementType == Triangle) {
-    if constexpr (HasTetrahedron<SimulationControl::kMeshModel> && HasPyramid<SimulationControl::kMeshModel>) {
-      if (parent_gmsh_type_number == VolumeTetrahedronTrait<SimulationControl::kPolynomialOrder>::kGmshTypeNumber) {
-        return callback.template operator()<VolumeTetrahedronTrait<SimulationControl::kPolynomialOrder>>();
-      }
-      return callback.template operator()<VolumePyramidTrait<SimulationControl::kPolynomialOrder>>();
-    } else if constexpr (HasTetrahedron<SimulationControl::kMeshModel>) {
-      return callback.template operator()<VolumeTetrahedronTrait<SimulationControl::kPolynomialOrder>>();
-    } else {
-      static_assert(false, "Unsupported 3D MeshModelEnum for AdjacencyTriangleTrait.");
+    return callback.template operator()<SecondTrait>();
+  } else if constexpr (kParentCount == 3) {
+    using FirstTrait = std::tuple_element_t<0, ActiveParents>::type;
+    using SecondTrait = std::tuple_element_t<1, ActiveParents>::type;
+    using ThirdTrait = std::tuple_element_t<2, ActiveParents>::type;
+    if (parent_gmsh_type_number == FirstTrait::kGmshTypeNumber) {
+      return callback.template operator()<FirstTrait>();
     }
-  } else if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
-    if constexpr (HasPyramid<SimulationControl::kMeshModel> && HasHexahedron<SimulationControl::kMeshModel>) {
-      if (parent_gmsh_type_number == VolumePyramidTrait<SimulationControl::kPolynomialOrder>::kGmshTypeNumber) {
-        return callback.template operator()<VolumePyramidTrait<SimulationControl::kPolynomialOrder>>();
-      }
-      return callback.template operator()<VolumeHexahedronTrait<SimulationControl::kPolynomialOrder>>();
-    } else if constexpr (HasHexahedron<SimulationControl::kMeshModel>) {
-      return callback.template operator()<VolumeHexahedronTrait<SimulationControl::kPolynomialOrder>>();
-    } else {
-      static_assert(false, "Unsupported 3D MeshModelEnum for AdjacencyQuadrangleTrait.");
+    if (parent_gmsh_type_number == SecondTrait::kGmshTypeNumber) {
+      return callback.template operator()<SecondTrait>();
     }
+    return callback.template operator()<ThirdTrait>();
   } else {
-    static_assert(false, "Unsupported AdjacencyElementTrait.");
+    static_assert(false, "Unsupported active parent volume count for AdjacencyElementTrait.");
   }
 }
 
-template <typename AdjacencyElementTrait, typename SimulationControl, typename Callback>
+template <typename AdjacencyElementTrait, MeshModelEnum MeshModelType, typename Callback>
 inline void forEachAdjacencyParentVolumeElement(Callback&& callback) {
-  using enum ElementEnum;
-  if constexpr (AdjacencyElementTrait::kElementType == Point) {
-    callback.template operator()<VolumeLineTrait<SimulationControl::kPolynomialOrder>>();
-  } else if constexpr (AdjacencyElementTrait::kElementType == Line) {
-    if constexpr (HasTriangle<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumeTriangleTrait<SimulationControl::kPolynomialOrder>>();
-    }
-    if constexpr (HasQuadrangle<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumeQuadrangleTrait<SimulationControl::kPolynomialOrder>>();
-    }
-  } else if constexpr (AdjacencyElementTrait::kElementType == Triangle) {
-    if constexpr (HasTetrahedron<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumeTetrahedronTrait<SimulationControl::kPolynomialOrder>>();
-    }
-    if constexpr (HasPyramid<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumePyramidTrait<SimulationControl::kPolynomialOrder>>();
-    }
-  } else if constexpr (AdjacencyElementTrait::kElementType == Quadrangle) {
-    if constexpr (HasPyramid<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumePyramidTrait<SimulationControl::kPolynomialOrder>>();
-    }
-    if constexpr (HasHexahedron<SimulationControl::kMeshModel>) {
-      callback.template operator()<VolumeHexahedronTrait<SimulationControl::kPolynomialOrder>>();
-    }
+  using ActiveParents = ActiveAdjacencyParentVolumeTuple<AdjacencyElementTrait, MeshModelType>;
+  template for ([[maybe_unused]] const auto element_tag : ActiveParents{}) {
+    using VolumeElementTrait = decltype(element_tag)::type;
+    callback.template operator()<VolumeElementTrait>();
   }
 }
 

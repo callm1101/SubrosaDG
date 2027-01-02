@@ -446,24 +446,19 @@ inline void loadVolumeFaceNodesToShared(
   }
 }
 
-template <typename AdjacencyElementTrait, typename VolumeElementTrait, int RowCount, int ElementBlock>
+template <typename AdjacencyElementTrait, int RowCount, int ElementBlock>
 inline void interpolateFaceFromShared(
-    const Device::DenseVectorView<const Real, VolumeElementTrait::kAllAdjacencyBasisValueNumber>
-        nodal_adjacency_basis_function,
+    const Real* const face_basis_function,
     const Device::SharedMatrix<Real, RowCount, AdjacencyElementTrait::kBasisFunctionNumber, ElementBlock>&
         shared_coefficient,
-    Device::StaticVector<Real, RowCount>& quadrature_node_variable, const Isize adjacency_sequence_in_parent,
-    const Isize quadrature_sequence) {
-  const Isize value_offset =
-      VolumeElementTrait::kAdjacencyBasisValueSequence[static_cast<Usize>(adjacency_sequence_in_parent)] +
-      quadrature_sequence;
+    Device::StaticVector<Real, RowCount>& quadrature_node_variable, const Isize quadrature_sequence) {
 #pragma unroll
   for (Isize component = 0; component < RowCount; component++) {
     quadrature_node_variable(component) = 0.0_r;
   }
   for (Isize face_node = 0; face_node < AdjacencyElementTrait::kBasisFunctionNumber; face_node++) {
     const Real basis_value =
-        nodal_adjacency_basis_function(value_offset + face_node * AdjacencyElementTrait::kQuadratureNumber);
+        face_basis_function[quadrature_sequence + face_node * AdjacencyElementTrait::kQuadratureNumber];
 #pragma unroll
     for (Isize component = 0; component < RowCount; component++) {
       quadrature_node_variable(component) += shared_coefficient(component, face_node) * basis_value;
@@ -499,14 +494,9 @@ struct AdjacencyElementVariableDevice {
                                  AdjacencyElementTrait::kBasisFunctionNumber, ElementBlock>& shared_conserved,
       Device::StaticVector<Real, SimulationControl::kConservedVariableNumber>& quadrature_node_conserved_variable,
       const AdjacencyParent& parent, const Isize quadrature_sequence) {
-    parent_pack.dispatch(
-        parent.gmsh_type_,
-        [&]<typename VolumeElementTrait>(
-            const AdjacencyFluxParentViewDevice<VolumeElementTrait, SimulationControl>& parent_view) -> void {
-          interpolateFaceFromShared<AdjacencyElementTrait, VolumeElementTrait>(
-              parent_view.nodal_adjacency_basis_function_, shared_conserved, quadrature_node_conserved_variable,
-              parent.adjacency_sequence_, quadrature_sequence);
-        });
+    const Real* const face_basis_function = parent_pack.getAdjacencyBasisFunctionSlice(parent);
+    interpolateFaceFromShared<AdjacencyElementTrait>(face_basis_function, shared_conserved,
+                                                     quadrature_node_conserved_variable, quadrature_sequence);
   }
 
   template <int ElementBlock, int ThreadPerElement>
@@ -534,14 +524,9 @@ struct AdjacencyElementVariableDevice {
                                  ElementBlock>& shared_velocity,
       Device::StaticVector<Real, SimulationControl::kDimension>& quadrature_node_rotation_velocity,
       const AdjacencyParent& parent, const Isize quadrature_sequence) {
-    parent_pack.dispatch(
-        parent.gmsh_type_,
-        [&]<typename VolumeElementTrait>(
-            const AdjacencyFluxParentViewDevice<VolumeElementTrait, SimulationControl>& parent_view) -> void {
-          interpolateFaceFromShared<AdjacencyElementTrait, VolumeElementTrait>(
-              parent_view.nodal_adjacency_basis_function_, shared_velocity, quadrature_node_rotation_velocity,
-              parent.adjacency_sequence_, quadrature_sequence);
-        });
+    const Real* const face_basis_function = parent_pack.getAdjacencyBasisFunctionSlice(parent);
+    interpolateFaceFromShared<AdjacencyElementTrait>(face_basis_function, shared_velocity,
+                                                     quadrature_node_rotation_velocity, quadrature_sequence);
   }
 
   // Callers must insert a work-group barrier before reusing shared_buffer for another load.
@@ -860,11 +845,11 @@ struct AdjacencyElementVariableGradientDevice {
                          AdjacencyElementTrait::kBasisFunctionNumber, ElementBlock>
         shared_gradient{shared_buffer, work_item.local_element_};
     if (work_item.isValid()) {
-      parent_pack.dispatch(
-          parent.gmsh_type_,
-          [&]<typename VolumeElementTrait>(
-              const AdjacencyFluxParentViewDevice<VolumeElementTrait, SimulationControl>& parent_view) -> void {
-            if constexpr (ViscousFluxType == ViscousFluxEnum::BR1) {
+      if constexpr (ViscousFluxType == ViscousFluxEnum::BR1) {
+        parent_pack.dispatch(
+            parent.gmsh_type_,
+            [&]<typename VolumeElementTrait>(
+                const AdjacencyFluxParentViewDevice<VolumeElementTrait, SimulationControl>& parent_view) -> void {
               const Device::MatrixView<const Real,
                                        SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
                                        VolumeElementTrait::kBasisFunctionNumber>
@@ -872,33 +857,26 @@ struct AdjacencyElementVariableGradientDevice {
                       parent_view.variable_gradient_basis_function_coefficient_.view(parent.index_);
               loadVolumeFaceNodesToShared<AdjacencyElementTrait, VolumeElementTrait>(
                   variable_gradient_basis_function_coefficient, work_item, parent.adjacency_sequence_, shared_gradient);
-            } else if constexpr (ViscousFluxType == ViscousFluxEnum::BR2) {
-              const Device::FaceMatrixView<const Real,
-                                           SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
-                                           AdjacencyElementTrait::kBasisFunctionNumber>
-                  face_gradient = parent_view.variable_interface_gradient_basis_function_coefficient_
-                                      .template face<AdjacencyElementTrait::kBasisFunctionNumber>(
-                                          parent.index_, parent.adjacency_sequence_);
-              constexpr Isize kTotalCount = SimulationControl::kConservedVariableNumber *
-                                            SimulationControl::kDimension * AdjacencyElementTrait::kBasisFunctionNumber;
-              for (Isize index = work_item.local_thread_; index < kTotalCount; index += ThreadPerElement) {
-                const Isize component = index / AdjacencyElementTrait::kBasisFunctionNumber;
-                const Isize face_node = index % AdjacencyElementTrait::kBasisFunctionNumber;
-                shared_gradient(component, face_node) = face_gradient(component, face_node);
-              }
-            }
-          });
+            });
+      } else if constexpr (ViscousFluxType == ViscousFluxEnum::BR2) {
+        const Device::FaceMatrixView<const Real,
+                                     SimulationControl::kConservedVariableNumber * SimulationControl::kDimension,
+                                     AdjacencyElementTrait::kBasisFunctionNumber>
+            face_gradient = parent_pack.getVariableInterfaceGradientFace(parent);
+        constexpr Isize kTotalCount = SimulationControl::kConservedVariableNumber * SimulationControl::kDimension *
+                                      AdjacencyElementTrait::kBasisFunctionNumber;
+        for (Isize index = work_item.local_thread_; index < kTotalCount; index += ThreadPerElement) {
+          const Isize component = index / AdjacencyElementTrait::kBasisFunctionNumber;
+          const Isize face_node = index % AdjacencyElementTrait::kBasisFunctionNumber;
+          shared_gradient(component, face_node) = face_gradient(component, face_node);
+        }
+      }
     }
     work_item.barrier();
     if (valid_quadrature) {
-      parent_pack.dispatch(
-          parent.gmsh_type_,
-          [&]<typename VolumeElementTrait>(
-              const AdjacencyFluxParentViewDevice<VolumeElementTrait, SimulationControl>& parent_view) -> void {
-            interpolateFaceFromShared<AdjacencyElementTrait, VolumeElementTrait>(
-                parent_view.nodal_adjacency_basis_function_, shared_gradient,
-                quadrature_node_conserved_variable_gradient, parent.adjacency_sequence_, quadrature_sequence);
-          });
+      const Real* const face_basis_function = parent_pack.getAdjacencyBasisFunctionSlice(parent);
+      interpolateFaceFromShared<AdjacencyElementTrait>(
+          face_basis_function, shared_gradient, quadrature_node_conserved_variable_gradient, quadrature_sequence);
     }
   }
 };
