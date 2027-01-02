@@ -40,7 +40,7 @@ SubrosaDG is an open-source computational fluid dynamics (CFD) solver built on t
     <td align="center" width="50%">
       <img src="https://github.com/user-attachments/assets/d56101ec-c702-4ea8-b705-58c431f97e00" alt="3D Slender Delta Wing Leading-Edge Vortices (P3 Compressible NS, Q-Criterion, Helical Streamlines, and Mach Slices)" width="100%" /><br />
       <strong>3D Slender Delta Wing</strong> (<a href="examples/delta_3d_cns.cpp"><code>delta_3d_cns.cpp</code></a>)<br />
-      <sub>3D P3 Compressible NS · Q-Criterion, Streamlines &amp; Mach Slices · Ma = 0.3, AoA = 12.5°, Re = 4000 (LaxFriedrichs + BR2)</sub>
+      <sub>3D P3 Compressible NS · Q-Criterion, Streamlines &amp; Mach Slices · Ma = 0.3, AoA = 12.5°, Re = 4000 (HLLC + BR2)</sub>
     </td>
     <td align="center" width="50%">
       <img src="https://github.com/user-attachments/assets/9c9888e2-6efb-4892-884e-c11a366951b8" alt="Interactive Braille TUI Residual Monitor on RTX 4090" width="100%" /><br />

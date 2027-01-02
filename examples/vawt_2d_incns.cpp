@@ -76,6 +76,8 @@ inline void SubrosaDG::BoundaryCondition<SimulationControl>::computePrimitiveFro
 }
 
 int main(int argc, char* argv[]) {
+  static_cast<void>(argc);
+  static_cast<void>(argv);
   SubrosaDG::System<SimulationControl> system;
   system.setMesh(kExampleDirectory / std::format("{}.msh", kExampleName), generateMesh);
   system.setRotation(Eigen::Vector<SubrosaDG::Real, SimulationControl::kDimension>{0.0_r, 0.0_r},
@@ -163,7 +165,7 @@ void generateMesh(const std::filesystem::path& mesh_file_path) {
         gmsh::model::geo::addCircleArc(interface_point_tag(i), center_point_tag, interface_point_tag((i + 1) % 4));
     gmsh::model::geo::mesh::setTransfiniteCurve(interface_curve_tag(i), kInterfaceCells / 4 + 1);
   }
-  for (int i = 0; i < 3; i++) {
+  for (std::size_t i = 0; i < 3; i++) {
     const double angle = kInitialAzimuth + static_cast<double>(i) * 2.0 * std::numbers::pi_v<double> / 3.0;
     const double cosine = std::cos(angle);
     const double sine = std::sin(angle);
@@ -176,7 +178,7 @@ void generateMesh(const std::filesystem::path& mesh_file_path) {
                                                                    trailing_edge_x * sine + kRotorRadius * cosine, 0.0);
     trailing_edge_point_tags.emplace_back(trailing_edge_point_tag);
     std::array<std::vector<int>, 2> airfoil_point_tag;
-    for (int j = 0; j < 2; j++) {
+    for (std::size_t j = 0; j < 2; j++) {
       airfoil_point_tag[j].emplace_back(leading_edge_point_tag);
       for (int k = 1; k < kProfileSamples; k++) {
         const double x = 0.5 * (1.0 - std::cos(static_cast<double>(k) * std::numbers::pi_v<double> / kProfileSamples));
@@ -214,7 +216,8 @@ void generateMesh(const std::filesystem::path& mesh_file_path) {
   physical_group_tag[1] = {farfield_curve_tag(1)};
   physical_group_tag[2] = {farfield_curve_tag(0), farfield_curve_tag(2)};
   for (int i = 0; i < 4; i++) {
-    gmsh::model::addPhysicalGroup(1, physical_group_tag[i], i + 1, std::format("bc-{}", i + 1));
+    gmsh::model::addPhysicalGroup(1, physical_group_tag[static_cast<std::size_t>(i)], i + 1,
+                                  std::format("bc-{}", i + 1));
   }
   gmsh::model::addPhysicalGroup(2, physical_group_tag[4], 5, "vc-1");
   gmsh::model::addPhysicalGroup(2, physical_group_tag[5], 6, "rc-1");
@@ -265,10 +268,12 @@ void generateMesh(const std::filesystem::path& mesh_file_path) {
   gmsh::option::setNumber("Mesh.MeshSizeFromPoints", 0);
   gmsh::option::setNumber("Mesh.MeshSizeFromCurvature", 0);
   gmsh::option::setNumber("Mesh.MeshSizeMax", kFarfieldSize);
-  gmsh::option::setNumber("Mesh.Algorithm", 6);
+  gmsh::option::setString("Mesh.Algorithm", "frontal");
   gmsh::model::mesh::generate(SimulationControl::kDimension);
   gmsh::model::mesh::removeSizeCallback();
   gmsh::model::mesh::setOrder(SimulationControl::kPolynomialOrder);
-  gmsh::model::mesh::optimize("HighOrder");
+  if constexpr (SimulationControl::kPolynomialOrder > 1) {
+    gmsh::model::mesh::optimize("HighOrder");
+  }
   gmsh::write(mesh_file_path);
 }

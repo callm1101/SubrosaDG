@@ -552,6 +552,8 @@ void generateMesh(const std::filesystem::path& mesh_file_path) {
   generateGeometry();
   gmsh::model::mesh::generate(SimulationControl::kDimension);
   gmsh::model::mesh::setOrder(SimulationControl::kPolynomialOrder);
-  gmsh::model::mesh::optimize("HighOrder");
+  if constexpr (SimulationControl::kPolynomialOrder > 1) {
+    gmsh::model::mesh::optimize("HighOrder");
+  }
   gmsh::write(mesh_file_path);
 }

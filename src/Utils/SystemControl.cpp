@@ -90,7 +90,7 @@ struct System {
   }
 
   void setMesh(const std::filesystem::path& previous_mesh_file_path, const std::filesystem::path& mesh_file_path,
-               const std::function_ref<void()> generate_geometry_function)
+               const std::function_ref<void()> generate_geometry_function, const bool optimize_high_order = true)
     requires(SimulationControl::kInitialCondition == InitialConditionEnum::LowOrder &&
              SimulationControl::kPolynomialOrder > 1)
   {
@@ -101,7 +101,9 @@ struct System {
     gmsh::model::removePhysicalGroups();
     gmsh::merge(previous_mesh_file_path);
     gmsh::model::mesh::setOrder(SimulationControl::kPolynomialOrder);
-    gmsh::model::mesh::optimize("HighOrder");
+    if (optimize_high_order) {
+      gmsh::model::mesh::optimize("HighOrder");
+    }
     if (mesh_file_path.has_parent_path()) {
       std::filesystem::create_directories(mesh_file_path.parent_path());
     }
@@ -111,6 +113,7 @@ struct System {
     static_cast<void>(previous_mesh_file_path);
     static_cast<void>(mesh_file_path);
     static_cast<void>(generate_geometry_function);
+    static_cast<void>(optimize_high_order);
 #endif  // __SYCL_DEVICE_ONLY__
   }
 

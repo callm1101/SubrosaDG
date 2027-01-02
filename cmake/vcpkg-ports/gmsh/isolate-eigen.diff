@@ -1,0 +1,15 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -485,6 +485,11 @@ if(ENABLE_EIGEN)
+     set_config_option(HAVE_EIGEN "Eigen[contrib]")
+     set(HAVE_CONTRIB_EIGEN TRUE)
+   endif()
++  if(HAVE_EIGEN AND NOT ENABLE_PRIVATE_API)
++    # Isolate Gmsh's internal Eigen symbols from consumers compiled with different
++    # Eigen versions, compile definitions, or SIMD/alignment flags (e.g. -march=native).
++    add_compile_definitions($<$<COMPILE_LANGUAGE:CXX>:Eigen=GmshEigen>)
++  endif()
+   # We could also add an option to use BLAS with Eigen
+   # add_definitions(-DEIGEN_USE_BLAS)
+ endif()

@@ -106,7 +106,7 @@ void generateMesh(const std::filesystem::path& mesh_file_path) {
   }
   for (int i = 0; i < 3; i++) {
     for (int j = 0; j < 2; j++) {
-      surface_filling_tag(j, i) = gmsh::model::geo::addSurfaceFilling({curve_loop_tag(j, i)});
+      surface_filling_tag(j, i) = gmsh::model::geo::addPlaneSurface({curve_loop_tag(j, i)});
     }
   }
   int surface_loop_tag = gmsh::model::geo::addSurfaceLoop({surface_filling_tag(0, 0), surface_filling_tag(0, 1),
@@ -142,6 +142,5 @@ void generateMesh(const std::filesystem::path& mesh_file_path) {
   gmsh::model::addPhysicalGroup(3, {volume_tag}, 2, "vc-1");
   gmsh::model::mesh::generate(SimulationControl::kDimension);
   gmsh::model::mesh::setOrder(SimulationControl::kPolynomialOrder);
-  gmsh::model::mesh::optimize("HighOrder");
   gmsh::write(mesh_file_path);
 }

@@ -9,6 +9,7 @@ vcpkg_extract_source_archive(
     PATCHES
         installdirs.diff
         linking-and-naming.diff
+        isolate-eigen.diff
 )
 
 string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "static" BUILD_LIB)

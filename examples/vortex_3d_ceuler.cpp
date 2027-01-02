@@ -125,8 +125,9 @@ int main(int argc, char* argv[]) {
   system.setRotation(Eigen::Vector<SubrosaDG::Real, SimulationControl::kDimension>{0.0_r, 0.0_r, 0.0_r},
                      Eigen::Vector<SubrosaDG::Real, 3>{0.0_r, 0.0_r, 1.0_r});
   system.template addBoundaryCondition<SubrosaDG::BoundaryConditionEnum::RiemannFarfield>(1);
-  system.template addVolumeCondition<SubrosaDG::InteriorConditionEnum::Static>(2);
-  system.template addVolumeCondition<SubrosaDG::InteriorConditionEnum::Rotate>(3);
+  system.template addBoundaryCondition<SubrosaDG::BoundaryConditionEnum::AdiabaticSlipWall>(2);
+  system.template addVolumeCondition<SubrosaDG::InteriorConditionEnum::Static>(3);
+  system.template addVolumeCondition<SubrosaDG::InteriorConditionEnum::Rotate>(4);
   system.setTimeIntegration(0.5_r, {0, 2000}, 1e-3_r);
   system.setViewConfig(kExampleDirectory, kExampleName, 2000);
   system.addViewVariable({SubrosaDG::ViewVariableEnum::Density, SubrosaDG::ViewVariableEnum::Velocity,
@@ -137,107 +138,183 @@ int main(int argc, char* argv[]) {
   return EXIT_SUCCESS;
 }
 
-// The short rotating cylinder is embedded in a longer static farfield cylinder.
-inline constexpr double kFarfieldRadius = 1.5;
+// The short rotating cylinder is embedded in a static Cartesian far-field box.
+inline constexpr double kFarfieldHalfWidth = 1.5;
 inline constexpr double kFarfieldHalfLength = 1.5;
 inline constexpr double kInterfaceRadius = 0.6;
 inline constexpr double kInterfaceHalfLength = 0.3;
+inline constexpr double kTransitionHalfLength = 0.45;
 inline constexpr double kCoreHalfWidth = 0.15;
+inline constexpr double kStaticRingHalfWidth = 0.5;
 inline constexpr int kCircumferentialCellsPerQuadrant = 8;
 inline constexpr int kInnerRadialCells = 4;
 inline constexpr int kOuterRadialCells = 8;
 inline constexpr int kStaticAxialCells = 8;
+inline constexpr int kTransitionAxialCells = 1;
+inline constexpr int kFarfieldAxialCells = kStaticAxialCells - kTransitionAxialCells;
 inline constexpr int kRotatingAxialCells = 4;
-inline constexpr double kTargetMeshSize = 2.0 * kCoreHalfWidth / kCircumferentialCellsPerQuadrant;
 
-void generateMesh(const std::filesystem::path& mesh_file_path) {
-  Eigen::Matrix<double, 4, 2, Eigen::RowMajor> point_direction;
+void generateGeometry() {
+  constexpr int kLayerNumber = 6;
+  constexpr int kSlabNumber = kLayerNumber - 1;
+  constexpr int kRotatingSlabIndex = 2;
+  Eigen::Matrix<int, 4, 2, Eigen::RowMajor> point_direction;
   // clang-format off
-  point_direction << -1.0, -1.0,
-                      1.0, -1.0,
-                      1.0,  1.0,
-                     -1.0,  1.0;
+  point_direction << -1, -1,
+                      1, -1,
+                      1,  1,
+                     -1,  1;
   // clang-format on
-  const Eigen::Vector<double, 3> ring_coordinate{kCoreHalfWidth, kInterfaceRadius / std::numbers::sqrt2_v<double>,
-                                                 kFarfieldRadius / std::numbers::sqrt2_v<double>};
-  const Eigen::Vector<double, 4> axial_coordinate{-kFarfieldHalfLength, -kInterfaceHalfLength, kInterfaceHalfLength,
-                                                  kFarfieldHalfLength};
-  const Eigen::Vector<int, 3> axial_cells{kStaticAxialCells, kRotatingAxialCells, kStaticAxialCells};
-  Eigen::Array<int, 4, 3, Eigen::RowMajor> point_tag;
-  Eigen::Array<int, 4, 3, Eigen::RowMajor> circumferential_line_tag;
-  Eigen::Array<int, 4, 2, Eigen::RowMajor> radial_line_tag;
-  Eigen::Array<int, 9, 1> curve_loop_tag;
-  Eigen::Array<int, 9, 1> plane_surface_tag;
-  std::array<std::vector<int>, 3> physical_group_tag;
-  gmsh::vectorpair volume_tag;
+  const double interface_ring_half_width = kInterfaceRadius / std::numbers::sqrt2_v<double>;
+  const Eigen::Vector<double, kLayerNumber> axial_coordinate{-kFarfieldHalfLength,  -kTransitionHalfLength,
+                                                             -kInterfaceHalfLength, kInterfaceHalfLength,
+                                                             kTransitionHalfLength, kFarfieldHalfLength};
+  const Eigen::Vector<int, kSlabNumber> axial_cells{kFarfieldAxialCells, kTransitionAxialCells, kRotatingAxialCells,
+                                                    kTransitionAxialCells, kFarfieldAxialCells};
+  const Eigen::Vector<int, 2> radial_cells{kInnerRadialCells, kOuterRadialCells};
+  Eigen::Array<int, kLayerNumber, 1> axis_point_tag;
+  Eigen::Tensor<int, 3> point_tag(4, 3, kLayerNumber);
+  Eigen::Tensor<int, 3> circumferential_line_tag(4, 3, kLayerNumber);
+  Eigen::Tensor<int, 3> radial_line_tag(4, 2, kLayerNumber);
+  Eigen::Tensor<int, 3> axial_line_tag(4, 3, kSlabNumber);
+  Eigen::Array<int, 9, kLayerNumber> plane_surface_tag;
+  Eigen::Tensor<int, 3> circumferential_surface_tag(4, 3, kSlabNumber);
+  Eigen::Tensor<int, 3> radial_surface_tag(4, 2, kSlabNumber);
+  std::array<std::vector<int>, 4> physical_group_tag;
   gmsh::model::add("vortex_3d");
-  const int center_point_tag = gmsh::model::geo::addPoint(0.0, 0.0, axial_coordinate(0), kTargetMeshSize);
-  for (int i = 0; i < 4; i++) {
-    for (int j = 0; j < 3; j++) {
-      point_tag(i, j) =
-          gmsh::model::geo::addPoint(point_direction(i, 0) * ring_coordinate(j),
-                                     point_direction(i, 1) * ring_coordinate(j), axial_coordinate(0), kTargetMeshSize);
+  for (int layer = 0; layer < kLayerNumber; layer++) {
+    const bool is_interface_endcap = (layer == kRotatingSlabIndex || layer == kRotatingSlabIndex + 1);
+    const Eigen::Vector<double, 3> ring_coordinate{
+        kCoreHalfWidth, is_interface_endcap ? interface_ring_half_width : kStaticRingHalfWidth, kFarfieldHalfWidth};
+    axis_point_tag(layer) = gmsh::model::geo::addPoint(0.0, 0.0, axial_coordinate(layer));
+    for (int ring = 0; ring < 3; ring++) {
+      for (int i = 0; i < 4; i++) {
+        point_tag(i, ring, layer) =
+            gmsh::model::geo::addPoint(point_direction(i, 0) * ring_coordinate(ring),
+                                       point_direction(i, 1) * ring_coordinate(ring), axial_coordinate(layer));
+      }
     }
   }
-  for (int i = 0; i < 4; i++) {
-    circumferential_line_tag(i, 0) = gmsh::model::geo::addLine(point_tag(i, 0), point_tag((i + 1) % 4, 0));
-    for (int j = 1; j < 3; j++) {
-      circumferential_line_tag(i, j) =
-          gmsh::model::geo::addCircleArc(point_tag(i, j), center_point_tag, point_tag((i + 1) % 4, j));
-    }
-    for (int j = 0; j < 3; j++) {
-      gmsh::model::geo::mesh::setTransfiniteCurve(circumferential_line_tag(i, j), kCircumferentialCellsPerQuadrant + 1);
-    }
-    for (int j = 0; j < 2; j++) {
-      radial_line_tag(i, j) = gmsh::model::geo::addLine(point_tag(i, j), point_tag(i, j + 1));
-      gmsh::model::geo::mesh::setTransfiniteCurve(radial_line_tag(i, j),
-                                                  (j == 0 ? kInnerRadialCells : kOuterRadialCells) + 1);
-    }
-  }
-  // A central square avoids degenerate hexahedra on the rotation axis.
-  curve_loop_tag(0) = gmsh::model::geo::addCurveLoop({circumferential_line_tag(0, 0), circumferential_line_tag(1, 0),
-                                                      circumferential_line_tag(2, 0), circumferential_line_tag(3, 0)});
-  for (int j = 0; j < 2; j++) {
+  // Keep circular arcs exclusively on the two sliding cylinder endcaps.
+  for (int layer = 0; layer < kLayerNumber; layer++) {
+    const bool is_interface_endcap = (layer == kRotatingSlabIndex || layer == kRotatingSlabIndex + 1);
     for (int i = 0; i < 4; i++) {
-      curve_loop_tag(1 + 4 * j + i) =
-          gmsh::model::geo::addCurveLoop({circumferential_line_tag(i, j + 1), -radial_line_tag((i + 1) % 4, j),
-                                          -circumferential_line_tag(i, j), radial_line_tag(i, j)});
+      const int next = (i + 1) % 4;
+      for (int ring = 0; ring < 3; ring++) {
+        if (ring == 1 && is_interface_endcap) {
+          circumferential_line_tag(i, ring, layer) = gmsh::model::geo::addCircleArc(
+              point_tag(i, ring, layer), axis_point_tag(layer), point_tag(next, ring, layer));
+        } else {
+          circumferential_line_tag(i, ring, layer) =
+              gmsh::model::geo::addLine(point_tag(i, ring, layer), point_tag(next, ring, layer));
+        }
+        gmsh::model::geo::mesh::setTransfiniteCurve(circumferential_line_tag(i, ring, layer),
+                                                    kCircumferentialCellsPerQuadrant + 1);
+      }
+      for (int ring = 0; ring < 2; ring++) {
+        radial_line_tag(i, ring, layer) =
+            gmsh::model::geo::addLine(point_tag(i, ring, layer), point_tag(i, ring + 1, layer));
+        gmsh::model::geo::mesh::setTransfiniteCurve(radial_line_tag(i, ring, layer), radial_cells(ring) + 1);
+      }
+    }
+    // A central square avoids degenerate hexahedra on the rotation axis.
+    const int center_curve_loop_tag =
+        gmsh::model::geo::addCurveLoop({circumferential_line_tag(0, 0, layer), circumferential_line_tag(1, 0, layer),
+                                        circumferential_line_tag(2, 0, layer), circumferential_line_tag(3, 0, layer)});
+    plane_surface_tag(0, layer) = gmsh::model::geo::addPlaneSurface({center_curve_loop_tag});
+    for (int ring = 0; ring < 2; ring++) {
+      for (int i = 0; i < 4; i++) {
+        const int next = (i + 1) % 4;
+        const int curve_loop_tag = gmsh::model::geo::addCurveLoop(
+            {circumferential_line_tag(i, ring + 1, layer), -radial_line_tag(next, ring, layer),
+             -circumferential_line_tag(i, ring, layer), radial_line_tag(i, ring, layer)});
+        plane_surface_tag(1 + 4 * ring + i, layer) = gmsh::model::geo::addPlaneSurface({curve_loop_tag});
+      }
+    }
+  }
+  // Shared initial faces let the mesh reader identify both cylindrical and endcap sliding interfaces.
+  for (int layer = 0; layer < kSlabNumber; layer++) {
+    for (int ring = 0; ring < 3; ring++) {
+      for (int i = 0; i < 4; i++) {
+        axial_line_tag(i, ring, layer) =
+            gmsh::model::geo::addLine(point_tag(i, ring, layer), point_tag(i, ring, layer + 1));
+        gmsh::model::geo::mesh::setTransfiniteCurve(axial_line_tag(i, ring, layer), axial_cells(layer) + 1);
+      }
+    }
+    const bool has_curved_ring = (layer >= kRotatingSlabIndex - 1 && layer <= kRotatingSlabIndex + 1);
+    for (int ring = 0; ring < 3; ring++) {
+      for (int i = 0; i < 4; i++) {
+        const int next = (i + 1) % 4;
+        const int curve_loop_tag = gmsh::model::geo::addCurveLoop(
+            {circumferential_line_tag(i, ring, layer), axial_line_tag(next, ring, layer),
+             -circumferential_line_tag(i, ring, layer + 1), -axial_line_tag(i, ring, layer)});
+        if (ring == 1 && has_curved_ring) {
+          circumferential_surface_tag(i, ring, layer) = gmsh::model::geo::addSurfaceFilling({curve_loop_tag});
+        } else {
+          circumferential_surface_tag(i, ring, layer) = gmsh::model::geo::addPlaneSurface({curve_loop_tag});
+        }
+      }
+    }
+    for (int ring = 0; ring < 2; ring++) {
+      for (int i = 0; i < 4; i++) {
+        const int curve_loop_tag =
+            gmsh::model::geo::addCurveLoop({radial_line_tag(i, ring, layer), axial_line_tag(i, ring + 1, layer),
+                                            -radial_line_tag(i, ring, layer + 1), -axial_line_tag(i, ring, layer)});
+        radial_surface_tag(i, ring, layer) = gmsh::model::geo::addPlaneSurface({curve_loop_tag});
+      }
+    }
+    const int center_surface_loop_tag = gmsh::model::geo::addSurfaceLoop(
+        {plane_surface_tag(0, layer), plane_surface_tag(0, layer + 1), circumferential_surface_tag(0, 0, layer),
+         circumferential_surface_tag(1, 0, layer), circumferential_surface_tag(2, 0, layer),
+         circumferential_surface_tag(3, 0, layer)});
+    physical_group_tag[layer == kRotatingSlabIndex ? 3 : 2].emplace_back(
+        gmsh::model::geo::addVolume({center_surface_loop_tag}));
+    for (int ring = 0; ring < 2; ring++) {
+      for (int i = 0; i < 4; i++) {
+        const int next = (i + 1) % 4;
+        const int surface_loop_tag = gmsh::model::geo::addSurfaceLoop(
+            {plane_surface_tag(1 + 4 * ring + i, layer), plane_surface_tag(1 + 4 * ring + i, layer + 1),
+             circumferential_surface_tag(i, ring, layer), circumferential_surface_tag(i, ring + 1, layer),
+             radial_surface_tag(i, ring, layer), radial_surface_tag(next, ring, layer)});
+        physical_group_tag[layer == kRotatingSlabIndex && ring == 0 ? 3 : 2].emplace_back(
+            gmsh::model::geo::addVolume({surface_loop_tag}));
+      }
+    }
+  }
+  gmsh::vectorpair surface_tag;
+  gmsh::model::geo::synchronize();
+  gmsh::model::getEntities(surface_tag, 2);
+  for (const auto& [dimension, tag] : surface_tag) {
+    static_cast<void>(dimension);
+    gmsh::model::mesh::setTransfiniteSurface(tag);
+    gmsh::model::mesh::setRecombine(2, tag);
+  }
+  for (int layer = 0; layer < kSlabNumber; layer++) {
+    for (int i = 0; i < 4; i++) {
+      physical_group_tag[0].emplace_back(circumferential_surface_tag(i, 2, layer));
     }
   }
   for (int i = 0; i < 9; i++) {
-    plane_surface_tag(i) = gmsh::model::geo::addPlaneSurface({curve_loop_tag(i)});
-    gmsh::model::geo::mesh::setTransfiniteSurface(plane_surface_tag(i));
-    gmsh::model::geo::mesh::setRecombine(2, plane_surface_tag(i));
+    physical_group_tag[1].emplace_back(plane_surface_tag(i, 0));
+    physical_group_tag[1].emplace_back(plane_surface_tag(i, kLayerNumber - 1));
   }
-  // Shared initial faces let the mesh reader identify both cylindrical and endcap sliding interfaces.
-  for (int layer = 0; layer < 3; layer++) {
-    gmsh::vectorpair surface_tag;
-    gmsh::vectorpair extruded_tag;
-    for (int i = 0; i < 9; i++) {
-      surface_tag.emplace_back(2, plane_surface_tag(i));
+  for (int group = 2; group < 4; group++) {
+    for (const int tag : physical_group_tag[static_cast<std::size_t>(group)]) {
+      gmsh::model::mesh::setTransfiniteVolume(tag);
     }
-    gmsh::model::geo::extrude(surface_tag, 0.0, 0.0, axial_coordinate(layer + 1) - axial_coordinate(layer),
-                              extruded_tag, {axial_cells(layer)}, {}, true);
-    for (int i = 0; i < 9; i++) {
-      // Each four-sided surface produces its top face, volume and four lateral faces.
-      plane_surface_tag(i) = extruded_tag[static_cast<std::size_t>(6 * i)].second;
-      const int tag = extruded_tag[static_cast<std::size_t>(6 * i + 1)].second;
-      volume_tag.emplace_back(3, tag);
-      physical_group_tag[layer == 1 && i < 5 ? 2 : 1].emplace_back(tag);
-    }
-  }
-  gmsh::model::geo::synchronize();
-  gmsh::vectorpair boundary_surface_tag;
-  gmsh::model::getBoundary(volume_tag, boundary_surface_tag, true, false, false);
-  for (const auto& [dimension, tag] : boundary_surface_tag) {
-    static_cast<void>(dimension);
-    physical_group_tag[0].emplace_back(tag);
   }
   gmsh::model::addPhysicalGroup(2, physical_group_tag[0], 1, "bc-1");
-  gmsh::model::addPhysicalGroup(3, physical_group_tag[1], 2, "vc-1");
-  gmsh::model::addPhysicalGroup(3, physical_group_tag[2], 3, "rc-1");
+  gmsh::model::addPhysicalGroup(2, physical_group_tag[1], 2, "bc-2");
+  gmsh::model::addPhysicalGroup(3, physical_group_tag[2], 3, "vc-1");
+  gmsh::model::addPhysicalGroup(3, physical_group_tag[3], 4, "rc-1");
+}
+
+void generateMesh(const std::filesystem::path& mesh_file_path) {
+  generateGeometry();
   gmsh::model::mesh::generate(SimulationControl::kDimension);
   gmsh::model::mesh::setOrder(SimulationControl::kPolynomialOrder);
-  gmsh::model::mesh::optimize("HighOrder");
+  if constexpr (SimulationControl::kPolynomialOrder > 1) {
+    gmsh::model::mesh::optimize("HighOrder");
+  }
   gmsh::write(mesh_file_path);
 }

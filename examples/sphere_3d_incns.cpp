@@ -84,10 +84,11 @@ int main(int argc, char* argv[]) {
 
 void generateGeometry() {
   const double x = std::numbers::sqrt3_v<double> / 6.0;
+  constexpr double kInnerCubeHalfWidth = 1.0;
   Eigen::Vector<double, 4> farfield_point_coordinate;
   Eigen::Vector<double, 2> sphere_point_coordinate;
   // clang-format off
-  farfield_point_coordinate << -10.0, -2.0 * x, 2.0 * x, 10.0;
+  farfield_point_coordinate << -10.0, -kInnerCubeHalfWidth, kInnerCubeHalfWidth, 10.0;
   sphere_point_coordinate << -x, x;
   // clang-format on
   Eigen::Tensor<int, 3> farfield_point_tag(4, 4, 4);
@@ -127,21 +128,12 @@ void generateGeometry() {
   for (int i = 0; i < 4; i++) {
     for (int j = 0; j < 4; j++) {
       for (int k = 0; k < 3; k++) {
-        if ((i == 1 || i == 2) && (j == 1 || j == 2) && (k == 1)) {
-          farfield_line_tag(k, j, i, 0) = gmsh::model::geo::addCircleArc(farfield_point_tag(k, j, i), center_point_tag,
-                                                                         farfield_point_tag(k + 1, j, i));
-          farfield_line_tag(k, j, i, 1) = gmsh::model::geo::addCircleArc(farfield_point_tag(j, k, i), center_point_tag,
-                                                                         farfield_point_tag(j, k + 1, i));
-          farfield_line_tag(k, j, i, 2) = gmsh::model::geo::addCircleArc(farfield_point_tag(j, i, k), center_point_tag,
-                                                                         farfield_point_tag(j, i, k + 1));
-        } else {
-          farfield_line_tag(k, j, i, 0) =
-              gmsh::model::geo::addLine(farfield_point_tag(k, j, i), farfield_point_tag(k + 1, j, i));
-          farfield_line_tag(k, j, i, 1) =
-              gmsh::model::geo::addLine(farfield_point_tag(j, k, i), farfield_point_tag(j, k + 1, i));
-          farfield_line_tag(k, j, i, 2) =
-              gmsh::model::geo::addLine(farfield_point_tag(j, i, k), farfield_point_tag(j, i, k + 1));
-        }
+        farfield_line_tag(k, j, i, 0) =
+            gmsh::model::geo::addLine(farfield_point_tag(k, j, i), farfield_point_tag(k + 1, j, i));
+        farfield_line_tag(k, j, i, 1) =
+            gmsh::model::geo::addLine(farfield_point_tag(j, k, i), farfield_point_tag(j, k + 1, i));
+        farfield_line_tag(k, j, i, 2) =
+            gmsh::model::geo::addLine(farfield_point_tag(j, i, k), farfield_point_tag(j, i, k + 1));
       }
     }
   }
@@ -213,7 +205,7 @@ void generateGeometry() {
       for (int k = 0; k < 3; k++) {
         for (int l = 0; l < 3; l++) {
           farfield_surface_filling_tag(l, k, j, i) =
-              gmsh::model::geo::addSurfaceFilling({farfield_curve_loop_tag(l, k, j, i)});
+              gmsh::model::geo::addPlaneSurface({farfield_curve_loop_tag(l, k, j, i)});
         }
       }
     }
@@ -222,9 +214,9 @@ void generateGeometry() {
     for (int j = 0; j < 1; j++) {
       for (int k = 0; k < 1; k++) {
         sphere_surface_filling_tag(k, j, 0, i) =
-            gmsh::model::geo::addSurfaceFilling({sphere_curve_loop_tag(k, j, 0, i)});
+            gmsh::model::geo::addSurfaceFilling({sphere_curve_loop_tag(k, j, 0, i)}, -1, center_point_tag);
         sphere_surface_filling_tag(k, j, 1, i) =
-            gmsh::model::geo::addSurfaceFilling({-sphere_curve_loop_tag(k, j, 1, i)});
+            gmsh::model::geo::addSurfaceFilling({-sphere_curve_loop_tag(k, j, 1, i)}, -1, center_point_tag);
       }
     }
   }
@@ -394,6 +386,8 @@ void generateMesh(const std::filesystem::path& mesh_file_path) {
   generateGeometry();
   gmsh::model::mesh::generate(SimulationControl::kDimension);
   gmsh::model::mesh::setOrder(SimulationControl::kPolynomialOrder);
-  gmsh::model::mesh::optimize("HighOrder");
+  if constexpr (SimulationControl::kPolynomialOrder > 1) {
+    gmsh::model::mesh::optimize("HighOrder");
+  }
   gmsh::write(mesh_file_path);
 }

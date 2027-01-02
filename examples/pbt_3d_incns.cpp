@@ -676,8 +676,9 @@ void generateMesh(const std::filesystem::path& mesh_file_path) {
   gmsh::option::setNumber("Mesh.MeshSizeExtendFromBoundary", 0);
   gmsh::option::setNumber("Mesh.MeshSizeFromPoints", 0);
   gmsh::option::setNumber("Mesh.MeshSizeFromCurvature", 0);
-  gmsh::option::setNumber("Mesh.Algorithm", 6);
-  gmsh::option::setNumber("Mesh.Algorithm3D", 1);
+  gmsh::option::setString("Mesh.Algorithm", "frontal");
+  // Keep serial Delaunay for reproducible multithreaded tetrahedralization and higher affine Tet quality.
+  gmsh::option::setString("Mesh.Algorithm3D", "del3d");
   gmsh::option::setNumber("Mesh.Optimize", 1);
   gmsh::option::setNumber("Mesh.OptimizeThreshold", 0.5);
   gmsh::option::setNumber("Mesh.Renumber", 0);
@@ -922,6 +923,8 @@ void generateMesh(const std::filesystem::path& mesh_file_path) {
   gmsh::model::mesh::renumberElements();
   gmsh::model::mesh::removeSizeCallback();
   gmsh::model::mesh::setOrder(SimulationControl::kPolynomialOrder);
-  gmsh::model::mesh::optimize("HighOrder");
+  if constexpr (SimulationControl::kPolynomialOrder > 1) {
+    gmsh::model::mesh::optimize("HighOrder");
+  }
   gmsh::write(mesh_file_path);
 }
